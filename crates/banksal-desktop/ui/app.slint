@@ -85,6 +85,7 @@ export component MainWindow inherits Window {
     in-out property <string> selected-device: "Default Output";
     in-out property <[DacDeviceRowData]> dac-devices: [];
     in-out property <string> selected-dac: "auto";
+    in-out property <string> active-output-label: "Shared · Default Output";
     in-out property <bool> exclusive-bit-perfect: false;
     in-out property <bool> bit-perfect-app-volume: false;
     in-out property <bool> bit-perfect-active: false;
@@ -248,7 +249,7 @@ export component MainWindow inherits Window {
                 offline-tracks: root.offline-tracks;
                 offline-summary: root.offline-summary;
                 show-inspector: root.show-inspector;
-                dac-footer: "Output · " + root.selected-device + " (" + root.cur-quality-badge + ")";
+                dac-footer: root.active-output-label + " (" + root.cur-quality-badge + ")";
                 scope-changed(s) => { root.scope-changed(s); }
                 search-submitted(q) => { root.search-submitted(q); }
                 open-album(i) => { root.open-album(i); }
@@ -396,7 +397,7 @@ export component MainWindow inherits Window {
         pipe-api: root.pipe-api;
         pipe-os-mixer: root.pipe-os-mixer;
         spec-modal-open <=> root.turntable-spec-open;
-        dac-pill: root.selected-device;
+        dac-pill: root.active-output-label;
         time-elapsed: root.time-elapsed;
         time-total: root.time-total;
         track-pos-str: root.cur-pos-str;

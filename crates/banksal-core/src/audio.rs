@@ -143,6 +143,19 @@ impl AudioSnapshot {
             self.channels, self.output_channels, self.output_format
         )
     }
+
+    /// Label singkat output aktif untuk badge bar atas (`DAC · <nama>` atau `Shared · <nama>`).
+    pub fn short_output_label(&self) -> String {
+        let dev = self.output_device.trim();
+        if self.direct_exclusive_active {
+            let clean = dev.strip_prefix("ALSA Direct · ").unwrap_or(dev);
+            format!("DAC · {clean}")
+        } else if dev.starts_with("Shared · ") {
+            dev.to_string()
+        } else {
+            format!("Shared · {dev}")
+        }
+    }
 }
 
 /// Sumber audio yang dapat dibuka oleh decoder `symphonia`.
@@ -1123,7 +1136,22 @@ fn open_output_sink(
             sink, out_rate, out_ch, out_bits, fmt_label, api_label, dev_name, buf_frames, true, rsn,
         )
     } else {
-        let (device, dev_name) = pick_output_device(preferred_device.as_deref())?;
+        let (device, raw_dev_name) = pick_output_device(preferred_device.as_deref())?;
+        #[cfg(target_os = "linux")]
+        let dev_name = {
+            let lower = raw_dev_name.trim().to_ascii_lowercase();
+            if matches!(lower.as_str(), "default" | "default output" | "pipewire" | "pulse") {
+                if let Some(pw_name) = crate::linux_alsa::active_pipewire_sink_label() {
+                    format!("Shared · {pw_name}")
+                } else {
+                    format!("Shared · {raw_dev_name}")
+                }
+            } else {
+                format!("Shared · {raw_dev_name}")
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let dev_name = format!("Shared · {raw_dev_name}");
         let (config, sample_format) = select_stream_config(
             &device,
             src_rate,

@@ -219,6 +219,51 @@ pub(crate) fn wait_for_pipewire_restore(prefer_usb: bool) {
     }
 }
 
+/// Mengambil nama deskriptif perangkat output default PipeWire/Pulse saat mode Shared aktif
+/// agar UI tidak hanya menampilkan "default".
+pub fn active_pipewire_sink_label() -> Option<String> {
+    let def_out = std::process::Command::new("pactl")
+        .args(["get-default-sink"])
+        .output()
+        .ok()?;
+    if !def_out.status.success() {
+        return None;
+    }
+    let default_name = String::from_utf8_lossy(&def_out.stdout).trim().to_string();
+    if default_name.is_empty() || default_name == "auto_null" {
+        return None;
+    }
+
+    if let Ok(list_out) = std::process::Command::new("pactl")
+        .args(["list", "sinks"])
+        .output()
+    {
+        if list_out.status.success() {
+            let text = String::from_utf8_lossy(&list_out.stdout);
+            let mut in_target = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(name) = t.strip_prefix("Name:") {
+                    in_target = name.trim() == default_name;
+                } else if in_target {
+                    if let Some(desc) = t.strip_prefix("Description:") {
+                        let clean = desc
+                            .trim()
+                            .trim_end_matches(" Analog Stereo")
+                            .trim_end_matches(" Digital Stereo")
+                            .trim()
+                            .to_string();
+                        if !clean.is_empty() {
+                            return Some(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(default_name)
+}
+
 fn extract_hw_id(raw: &str) -> Option<String> {
     if let Some(start) = raw.find("hw:") {
         let rest = &raw[start + 3..];

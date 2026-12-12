@@ -14,7 +14,7 @@ mod tray;
 
 use media::{OsMediaCmd, OsMediaController};
 use slint::{
-    CloseRequestResponse, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer,
+    CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer,
     SharedString, Timer, TimerMode, VecModel, Weak,
 };
 use tokio::runtime::Runtime;
@@ -2074,6 +2074,30 @@ fn sync_audio_pipeline_to_ui(ui: &MainWindow, snap: &AudioSnapshot, settings: &A
     ui.set_app_volume_enabled(snap.app_volume_enabled || settings.bit_perfect_app_volume);
     ui.set_audio_pipeline_text(snap.pipeline_summary().into());
     ui.set_bp_reason_text(snap.bit_perfect_reason.clone().into());
+    let output_label = if snap.status == PlaybackStatus::Stopped {
+        if settings.exclusive_bit_perfect {
+            let dac_model = ui.get_dac_devices();
+            let matched = (0..dac_model.row_count()).find_map(|i| {
+                let row = dac_model.row_data(i)?;
+                if row.selected || (settings.direct_dac_device == "auto" && row.is_usb) {
+                    Some(format!("DAC · {} [{}]", row.name, row.hw_id))
+                } else {
+                    None
+                }
+            });
+            matched.unwrap_or_else(|| "DAC · Direct (Siap)".to_string())
+        } else {
+            let shared_name = if settings.output_device.trim().is_empty() {
+                "Default Output".to_string()
+            } else {
+                settings.output_device.clone()
+            };
+            format!("Shared · {shared_name}")
+        }
+    } else {
+        snap.short_output_label()
+    };
+    ui.set_active_output_label(output_label.into());
     if snap.status == PlaybackStatus::Stopped {
         ui.set_pipe_src_rate("—".into());
         ui.set_pipe_pcm_rate("—".into());
