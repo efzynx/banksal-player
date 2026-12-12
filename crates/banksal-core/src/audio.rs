@@ -18,7 +18,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
-use crate::models::OutputDeviceInfo;
+use crate::models::{DacDeviceInfo, OutputDeviceInfo};
 
 /// Status pemutaran mesin audio murni Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +170,7 @@ pub(crate) struct SharedState {
     status: Mutex<PlaybackStatus>,
     last_error: Mutex<Option<String>>,
     output_device: Mutex<String>,
+    direct_dac_device: Mutex<String>,
     output_format: Mutex<String>,
     output_api: Mutex<String>,
     codec_name: Mutex<String>,
@@ -199,6 +200,7 @@ impl SharedState {
             status: Mutex::new(PlaybackStatus::Stopped),
             last_error: Mutex::new(None),
             output_device: Mutex::new("Default Output".to_string()),
+            direct_dac_device: Mutex::new("auto".to_string()),
             output_format: Mutex::new("F32".to_string()),
             output_api: Mutex::new("CPAL Shared".to_string()),
             codec_name: Mutex::new("FLAC".to_string()),
@@ -287,8 +289,13 @@ pub fn is_clean_output_device_name(name: &str) -> bool {
         "usbstream",
         "iec958",
         "spdif",
+        "front",
+        "sysdefault",
+        "hw",
+        "plughw",
+        "dmix",
     ];
-    if lower.starts_with("surround") {
+    if lower.starts_with("surround") || lower.starts_with("alsa direct") {
         return false;
     }
     !NOISE_PREFIXES
@@ -317,7 +324,7 @@ impl AudioEngine {
         Self { tx, shared }
     }
 
-    /// Mendapatkan daftar perangkat keluaran audio OS yang bersih (`PipeWire`/`Pulse`/`ALSA`/`WASAPI`/`CoreAudio`/`AAudio`).
+    /// Mendapatkan daftar perangkat keluaran OS Shared yang bersih (PipeWire/Pulse/Default, tanpa plugin mentah ALSA).
     pub fn list_output_devices() -> Vec<OutputDeviceInfo> {
         silence_alsa_stderr_once();
         let host = cpal::default_host();
@@ -327,17 +334,6 @@ impl AudioEngine {
             .unwrap_or_default();
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        #[cfg(target_os = "linux")]
-        {
-            for hw in crate::linux_alsa::list_hw_devices() {
-                if seen.insert(hw.display_name.clone()) {
-                    out.push(OutputDeviceInfo {
-                        name: hw.display_name,
-                        is_default: false,
-                    });
-                }
-            }
-        }
         if let Ok(devs) = host.output_devices() {
             for dev in devs {
                 if let Ok(name) = dev.name() {
@@ -354,12 +350,57 @@ impl AudioEngine {
                 }
             }
         }
-        out.sort_by_key(|d| {
-            let is_alsa_direct = d.name.starts_with("ALSA Direct");
-            (!d.is_default, !is_alsa_direct, d.name.clone())
-        });
-        out.truncate(16);
+        out.sort_by_key(|d| (!d.is_default, d.name.clone()));
+        out.truncate(12);
         out
+    }
+
+    /// Mendeteksi seluruh perangkat hardware DAC fisik untuk mode Direct / Bit-Perfect.
+    pub fn list_dac_devices() -> Vec<DacDeviceInfo> {
+        #[cfg(target_os = "linux")]
+        {
+            return crate::linux_alsa::list_hw_devices()
+                .into_iter()
+                .map(|hw| DacDeviceInfo {
+                    name: if hw.dev_name.is_empty() || hw.dev_name.eq_ignore_ascii_case("usb audio") {
+                        hw.card_name.clone()
+                    } else {
+                        format!("{} — {}", hw.card_name, hw.dev_name)
+                    },
+                    subtitle: format!(
+                        "{} · {}",
+                        if hw.is_usb { "USB Audio" } else { "Hardware" },
+                        hw.hw_id
+                    ),
+                    hw_id: hw.hw_id,
+                    rates_label: hw.rates_label,
+                    is_usb: hw.is_usb,
+                })
+                .collect();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self::list_output_devices()
+                .into_iter()
+                .map(|d| DacDeviceInfo {
+                    hw_id: d.name.clone(),
+                    name: d.name,
+                    subtitle: if d.is_default {
+                        "Default OS Endpoint".into()
+                    } else {
+                        "Hardware Output".into()
+                    },
+                    rates_label: "Direct".into(),
+                    is_usb: false,
+                })
+                .collect()
+        }
+    }
+
+    pub fn set_direct_dac_device(&self, hw_id: &str) {
+        if let Ok(mut guard) = self.shared.direct_dac_device.lock() {
+            *guard = hw_id.trim().to_string();
+        }
     }
 
     pub fn set_buffer_ms(&self, ms: u32) {
@@ -585,7 +626,16 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         start_pos_ms,
                     } => {
                         preferred_dev = preferred_device.clone();
+                        let was_direct = active
+                            .as_ref()
+                            .map(|d| matches!(d._sink, ActiveOutputSink::AlsaDirect(_)))
+                            .unwrap_or(false);
                         active = None;
+                        if was_direct && !exclusive_bit_perfect {
+                            // Beri waktu PipeWire/WirePlumber mengklaim kembali DAC setelah D-Bus dilepas
+                            // agar tombol volume OS segera berfungsi normal.
+                            thread::sleep(Duration::from_millis(220));
+                        }
                         match start_playback(
                             input,
                             preferred_device,
@@ -822,12 +872,20 @@ fn start_playback(
 
     #[cfg(target_os = "linux")]
     {
-        let explicit_alsa = preferred_device
-            .as_deref()
-            .map(|s| s.contains("hw:") || s.starts_with("ALSA Direct"))
-            .unwrap_or(false);
-        if exclusive_bit_perfect || explicit_alsa {
-            if let Some(hw) = crate::linux_alsa::resolve_hw_target(preferred_device.as_deref()) {
+        if exclusive_bit_perfect {
+            let dac_pref = shared
+                .direct_dac_device
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .or_else(|| {
+                    preferred_device
+                        .as_deref()
+                        .filter(|s| s.contains("hw:") || s.starts_with("ALSA Direct"))
+                        .map(|s| s.to_string())
+                });
+            if let Some(hw) = crate::linux_alsa::resolve_hw_target(dac_pref.as_deref()) {
                 match crate::linux_alsa::open_direct_stream(
                     hw,
                     src_rate,
@@ -1080,7 +1138,10 @@ fn seek_decoder(
 
 fn pick_output_device(preferred: Option<&str>) -> anyhow::Result<(cpal::Device, String)> {
     let host = cpal::default_host();
-    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(pref) = preferred
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && is_clean_output_device_name(s))
+    {
         if let Ok(devs) = host.output_devices() {
             for dev in devs {
                 if dev.name().ok().as_deref() == Some(pref) {
@@ -1497,7 +1558,8 @@ mod tests {
     fn filter_output_device_names_skips_virtual_noise() {
         assert!(is_clean_output_device_name("default"));
         assert!(is_clean_output_device_name("pipewire"));
-        assert!(is_clean_output_device_name("hw:CARD=DAC,DEV=0"));
+        assert!(!is_clean_output_device_name("hw:CARD=DAC,DEV=0"));
+        assert!(!is_clean_output_device_name("front:CARD=JA11,DEV=0"));
         assert!(!is_clean_output_device_name("jack"));
         assert!(!is_clean_output_device_name("oss"));
         assert!(!is_clean_output_device_name("dsnoop:CARD=PCH,DEV=0"));

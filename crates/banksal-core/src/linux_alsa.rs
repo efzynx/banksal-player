@@ -19,6 +19,7 @@ pub struct AlsaHwDevice {
     pub card_name: String,
     pub dev_name: String,
     pub display_name: String,
+    pub rates_label: String,
     pub is_usb: bool,
     pub is_hdmi: bool,
 }
@@ -115,6 +116,7 @@ pub fn list_hw_devices() -> Vec<AlsaHwDevice> {
                 format!("{card_name} — {dev_name}")
             };
             let display_name = format!("ALSA Direct · {label_core} [{hw_id}]");
+            let rates_label = read_proc_rates_label(card_idx, is_usb);
             out.push(AlsaHwDevice {
                 hw_id,
                 card: card_idx,
@@ -122,6 +124,7 @@ pub fn list_hw_devices() -> Vec<AlsaHwDevice> {
                 card_name: card_name.clone(),
                 dev_name,
                 display_name,
+                rates_label,
                 is_usb,
                 is_hdmi,
             });
@@ -181,6 +184,45 @@ fn extract_hw_id(raw: &str) -> Option<String> {
         return Some(format!("hw:{card},{dev}"));
     }
     None
+}
+
+fn read_proc_rates_label(card: i32, is_usb: bool) -> String {
+    if let Ok(content) = std::fs::read_to_string(format!("/proc/asound/card{card}/stream0")) {
+        let mut rates: Vec<u32> = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Rates:") {
+                for tok in rest.split(|c: char| !c.is_ascii_digit()) {
+                    if let Ok(r) = tok.parse::<u32>() {
+                        if r >= 8_000 {
+                            rates.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        rates.sort_unstable();
+        rates.dedup();
+        if let (Some(&lo), Some(&hi)) = (rates.first(), rates.last()) {
+            let fmt_r = |r: u32| {
+                if r % 1000 == 0 {
+                    format!("{}", r / 1000)
+                } else {
+                    format!("{:.1}", r as f64 / 1000.0)
+                }
+            };
+            return if lo == hi {
+                format!("{} kHz", fmt_r(lo))
+            } else {
+                format!("{} – {} kHz", fmt_r(lo), fmt_r(hi))
+            };
+        }
+    }
+    if is_usb {
+        "USB Audio Direct".to_string()
+    } else {
+        "Hardware PCM".to_string()
+    }
 }
 
 /// Reservasi kepemilikan kartu suara Linux via D-Bus `org.freedesktop.ReserveDevice1`

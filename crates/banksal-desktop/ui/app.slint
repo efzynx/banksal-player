@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData } from "types.slint";
+import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
 import { SpatialRail, CapsuleBar } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
@@ -7,7 +7,7 @@ import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 
-export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData }
+export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
@@ -83,6 +83,8 @@ export component MainWindow inherits Window {
     // Settings state
     in-out property <[string]> audio-devices: ["Default Output"];
     in-out property <string> selected-device: "Default Output";
+    in-out property <[DacDeviceRowData]> dac-devices: [];
+    in-out property <string> selected-dac: "auto";
     in-out property <bool> exclusive-bit-perfect: false;
     in-out property <bool> bit-perfect-app-volume: false;
     in-out property <bool> bit-perfect-active: false;
@@ -167,6 +169,8 @@ export component MainWindow inherits Window {
     callback volume-changed(float);
     callback toggle-mute();
     callback device-selected(string);
+    callback dac-selected(string);
+    callback scan-dacs();
     callback audio-toggles-changed(bool, bool);
     callback bit-perfect-app-volume-changed(bool);
     callback replay-gain-changed(string);
@@ -266,6 +270,8 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 devices: root.audio-devices;
                 selected-device: root.selected-device;
+                dac-devices: root.dac-devices;
+                selected-dac <=> root.selected-dac;
                 exclusive-bit-perfect <=> root.exclusive-bit-perfect;
                 bit-perfect-app-volume <=> root.bit-perfect-app-volume;
                 bit-perfect-active: root.bit-perfect-active;
@@ -292,6 +298,8 @@ export component MainWindow inherits Window {
                 cache-usage-text: root.cache-usage-text;
                 cache-ratio: root.cache-ratio;
                 device-selected(d) => { root.device-selected(d); }
+                dac-selected(id) => { root.dac-selected(id); }
+                scan-dacs => { root.scan-dacs(); }
                 audio-toggles-changed(ex, gp) => { root.audio-toggles-changed(ex, gp); }
                 bit-perfect-app-volume-changed(v) => { root.bit-perfect-app-volume-changed(v); }
                 replay-gain-changed(m) => { root.replay-gain-changed(m); }

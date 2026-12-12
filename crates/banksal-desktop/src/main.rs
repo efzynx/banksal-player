@@ -143,6 +143,7 @@ impl AppState {
         audio.set_replay_gain_mode(&settings.replay_gain_mode);
         audio.set_channel_mode(&settings.channel_mode);
         audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
+        audio.set_direct_dac_device(&settings.direct_dac_device);
         let media = OsMediaController::start(window, |cmd| post_ui(UiMsg::OsMedia(cmd)));
         let tray = TrayController::spawn(
             &rt,
@@ -733,6 +734,8 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 }
             } else if r == "offline" {
                 refresh_accounts_and_cache_ui(&u, &st.borrow());
+            } else if r == "settings" {
+                refresh_audio_devices_ui(&u, &st.borrow());
             } else if r == "collections" || r == "profile" {
                 load_library_and_profile(&u, &st);
             }
@@ -1212,6 +1215,33 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 u.set_selected_device(dev);
             }
             reopen_current_track_if_active(&u, &st);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_dac_selected(move |hw_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            {
+                let mut s = st.borrow_mut();
+                let id_str = hw_id.to_string();
+                s.settings.direct_dac_device = id_str.clone();
+                s.audio.set_direct_dac_device(&id_str);
+                let _ = s.store.save_settings(&s.settings);
+                refresh_audio_devices_ui(&u, &s);
+            }
+            reopen_current_track_if_active(&u, &st);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_scan_dacs(move || {
+            if let Some(u) = ui_w.upgrade() {
+                refresh_audio_devices_ui(&u, &st.borrow());
+            }
         });
     }
 
@@ -1965,23 +1995,53 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     std::mem::forget(timer);
 }
 
-fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
+fn refresh_audio_devices_ui(ui: &MainWindow, state: &AppState) {
     let devs = AudioEngine::list_output_devices();
     let mut names: Vec<SharedString> = devs.iter().map(|d| d.name.clone().into()).collect();
     if names.is_empty() {
         names.push("Default Output".into());
     }
-    let selected = if state.settings.output_device.is_empty() {
+    let stored_clean = state
+        .settings
+        .output_device
+        .trim()
+        .to_string();
+    let is_stored_available = !stored_clean.is_empty()
+        && devs.iter().any(|d| d.name == stored_clean);
+    let selected = if is_stored_available {
+        stored_clean
+    } else {
         devs.iter()
             .find(|d| d.is_default)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| "Default Output".to_string())
-    } else {
-        state.settings.output_device.clone()
     };
-
     ui.set_audio_devices(ModelRc::new(VecModel::from(names)));
     ui.set_selected_device(selected.into());
+
+    let sel_dac = if state.settings.direct_dac_device.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        state.settings.direct_dac_device.clone()
+    };
+    let dacs = AudioEngine::list_dac_devices();
+    let dac_rows: Vec<DacDeviceRowData> = dacs
+        .into_iter()
+        .map(|d| DacDeviceRowData {
+            selected: sel_dac == d.hw_id,
+            hw_id: d.hw_id.into(),
+            name: d.name.into(),
+            subtitle: d.subtitle.into(),
+            rates_label: d.rates_label.into(),
+            is_usb: d.is_usb,
+        })
+        .collect();
+    ui.set_dac_devices(ModelRc::new(VecModel::from(dac_rows)));
+    ui.set_selected_dac(sel_dac.into());
+}
+
+fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
+    refresh_audio_devices_ui(ui, state);
     ui.set_exclusive_bit_perfect(state.settings.exclusive_bit_perfect);
     ui.set_bit_perfect_app_volume(state.settings.bit_perfect_app_volume);
     ui.set_gapless(state.settings.gapless_playback);

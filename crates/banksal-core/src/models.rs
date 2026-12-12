@@ -466,6 +466,7 @@ pub enum ThemeMode {
 #[serde(default)]
 pub struct AppSettings {
     pub output_device: String,
+    pub direct_dac_device: String,
     pub exclusive_bit_perfect: bool,
     pub bit_perfect_app_volume: bool,
     pub channel_mode: String,
@@ -488,6 +489,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             output_device: String::new(),
+            direct_dac_device: "auto".to_string(),
             exclusive_bit_perfect: false,
             bit_perfect_app_volume: false,
             channel_mode: "auto".to_string(),
@@ -534,6 +536,16 @@ pub struct CachedTrackEntry {
 pub struct OutputDeviceInfo {
     pub name: String,
     pub is_default: bool,
+}
+
+/// Informasi perangkat DAC hardware fisik untuk pemutaran Direct / Bit-Perfect.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DacDeviceInfo {
+    pub hw_id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub rates_label: String,
+    pub is_usb: bool,
 }
 
 #[cfg(test)]
