@@ -1,0 +1,83 @@
+name: Build & Test BANKSAL Player
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  core-test:
+    name: Core Unit Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system audio & font libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
+      - run: cargo test -p banksal-core
+
+  desktop-build:
+    name: Desktop Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: banksal-player-linux-x86_64
+          - os: windows-latest
+            artifact: banksal-player-windows-x86_64.exe
+          - os: macos-latest
+            artifact: banksal-player-macos-universal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux audio & GUI dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+      - name: Build release binary
+        run: cargo build --release -p banksal-desktop
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/banksal-player.exe "dist/${{ matrix.artifact }}"
+          else
+            cp target/release/banksal-player "dist/${{ matrix.artifact }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+
+  android-ndk:
+    name: Android ARM64 NDK Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK & cargo-ndk
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          cargo install cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile libbanksal_android.so (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: cargo ndk -t arm64-v8a -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-android-jniLibs
+          path: crates/banksal-android/app/src/main/jniLibs/

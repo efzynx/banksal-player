@@ -1,0 +1,44 @@
+export struct AlbumCardData {
+    album: string,
+    artist: string,
+    year: int,
+    spec: string,
+    scope: string,
+    track-count: int,
+    has-cover: bool,
+    cover: image,
+}
+
+export struct TrackRowData {
+    index: int,
+    id: string,
+    title: string,
+    artist: string,
+    album: string,
+    duration-str: string,
+    spec: string,
+    scope: string,
+    favorite: bool,
+    cached: bool,
+    active: bool,
+}
+
+export struct LyricRowData {
+    time-ms: int,
+    text: string,
+    active: bool,
+}
+
+export struct AccountRowData {
+    id: string,
+    initials: string,
+    username: string,
+    subtitle: string,
+    active: bool,
+}
+
+export struct PlaylistRowData {
+    id: string,
+    name: string,
+    count-text: string,
+}

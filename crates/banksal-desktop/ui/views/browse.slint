@@ -1,0 +1,341 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+import { AlbumCardData, TrackRowData } from "../types.slint";
+import { SurfaceCard, SecondaryButton, PrimaryButton, TactileRound, TrackRow } from "../components.slint";
+
+component AlbumCard inherits Rectangle {
+    in property <AlbumCardData> item;
+    callback clicked();
+
+    border-radius: 16px;
+    background: ta.has-hover ? Theme.high : Theme.surface;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent-border : Theme.border;
+    clip: true;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            height: self.width;
+            border-radius: 12px;
+            background: Theme.base;
+            border-width: 1px;
+            border-color: Theme.border-soft;
+            clip: true;
+
+            if item.has-cover : Image {
+                width: parent.width;
+                height: parent.height;
+                source: item.cover;
+                image-fit: ImageFit.cover;
+            }
+            if !item.has-cover : Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: "album";
+                size: 48px;
+                color: Theme.soft;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: item.album;
+                color: Theme.ink;
+                font-size: 13.5px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: item.artist;
+                    color: Theme.soft;
+                    font-size: 12px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: item.spec;
+                    color: item.scope == "personal" ? Theme.vault : Theme.accent;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component BrowseView inherits HorizontalLayout {
+    in property <string> active-route: "browse";
+    in property <string> scope: "all";
+    in-out property <string> search-query: "";
+    in property <bool> loading: false;
+    in property <string> status-text: "";
+    in property <[AlbumCardData]> albums;
+    in property <bool> album-open: false;
+    in property <string> selected-album-title: "";
+    in property <string> selected-album-artist: "";
+    in property <[TrackRowData]> detail-tracks;
+    in property <[TrackRowData]> queue-tracks;
+    in property <[TrackRowData]> collection-tracks;
+    in property <[TrackRowData]> offline-tracks;
+    in property <string> offline-summary: "0 berkas · 0 MB";
+    in property <bool> show-inspector: true;
+    in property <string> dac-footer: "Output · Default CPAL";
+
+    callback scope-changed(string);
+    callback search-submitted(string);
+    callback open-album(int);
+    callback close-album();
+    callback play-album();
+    callback play-track-in-list(string, int);
+    callback toggle-favorite(string);
+    callback toggle-cache(string);
+    callback clear-offline-cache();
+    callback refresh-clicked();
+
+    // Main content column
+    Rectangle {
+        horizontal-stretch: 1;
+        background: Theme.canvas;
+
+        VerticalLayout {
+            padding-top: 24px;
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-bottom: 96px;
+            spacing: 18px;
+
+            // Header bar
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: active-route == "collections" ? "Koleksi"
+                        : (active-route == "offline" ? "Offline"
+                        : (album-open ? selected-album-title : "Pustaka"));
+                    color: Theme.ink;
+                    font-size: 28px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                if active-route == "browse" && !album-open : HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 240px;
+                        height: 36px;
+                        border-radius: 12px;
+                        background: Theme.lowest;
+                        border-width: 1px;
+                        border-color: Theme.border-solid;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 8px;
+                            VerticalLayout { alignment: center; Icon { name: "search"; size: 15px; color: Theme.soft; } }
+                            TextInput {
+                                horizontal-stretch: 1;
+                                text <=> search-query;
+                                color: Theme.ink;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accepted => { root.search-submitted(search-query); }
+                            }
+                        }
+                    }
+
+                    SecondaryButton {
+                        label: "Semua";
+                        active: scope == "all";
+                        clicked => { root.scope-changed("all"); }
+                    }
+                    SecondaryButton {
+                        label: "Global";
+                        active: scope == "global";
+                        clicked => { root.scope-changed("global"); }
+                    }
+                    SecondaryButton {
+                        label: "Vault";
+                        active: scope == "personal";
+                        clicked => { root.scope-changed("personal"); }
+                    }
+                }
+
+                if active-route == "browse" && album-open : HorizontalLayout {
+                    spacing: 8px;
+                    SecondaryButton {
+                        icon: "chevron_left";
+                        label: "Kembali";
+                        clicked => { root.close-album(); }
+                    }
+                    PrimaryButton {
+                        icon: "play";
+                        label: "Putar Album";
+                        clicked => { root.play-album(); }
+                    }
+                }
+
+                if active-route == "offline" : HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: offline-summary; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                    SecondaryButton {
+                        icon: "delete";
+                        label: "Hapus semua";
+                        destructive: true;
+                        clicked => { root.clear-offline-cache(); }
+                    }
+                }
+            }
+
+            if status-text != "" : Text {
+                text: status-text;
+                color: Theme.soft;
+                font-size: 12.5px;
+            }
+
+            // Route 1A: Browse Albums Grid
+            if active-route == "browse" && !album-open : Flickable {
+                vertical-stretch: 1;
+                property <int> cols: max(2, floor((self.width + 16px) / 224px));
+                property <length> cell-w: (self.width - (cols - 1) * 16px) / cols;
+                property <length> card-h: cell-w + 56px;
+                content-height: ceil(albums.length / cols) * (card-h + 16px) + 20px;
+
+                for item[idx] in albums : AlbumCard {
+                    x: mod(idx, cols) * (cell-w + 16px);
+                    y: floor(idx / cols) * (card-h + 16px);
+                    width: cell-w;
+                    height: card-h;
+                    item: item;
+                    clicked => { root.open-album(idx); }
+                }
+            }
+
+            // Route 1B: Album Detail Track List
+            if active-route == "browse" && album-open : Flickable {
+                vertical-stretch: 1;
+                content-height: detail-col.preferred-height;
+                detail-col := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    Text {
+                        text: selected-album-artist;
+                        color: Theme.soft;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+                    Rectangle { height: 8px; }
+                    for trk[idx] in detail-tracks : TrackRow {
+                        item: trk;
+                        play-clicked => { root.play-track-in-list("detail", idx); }
+                        fav-clicked => { root.toggle-favorite(trk.id); }
+                        cache-clicked => { root.toggle-cache(trk.id); }
+                    }
+                }
+            }
+
+            // Route 2: Collections (Favorit)
+            if active-route == "collections" : Flickable {
+                vertical-stretch: 1;
+                content-height: coll-col.preferred-height;
+                coll-col := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for trk[idx] in collection-tracks : TrackRow {
+                        item: trk;
+                        play-clicked => { root.play-track-in-list("collections", idx); }
+                        fav-clicked => { root.toggle-favorite(trk.id); }
+                        cache-clicked => { root.toggle-cache(trk.id); }
+                    }
+                }
+            }
+
+            // Route 3: Offline FLAC Cache
+            if active-route == "offline" : Flickable {
+                vertical-stretch: 1;
+                content-height: off-col.preferred-height;
+                off-col := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for trk[idx] in offline-tracks : TrackRow {
+                        item: trk;
+                        play-clicked => { root.play-track-in-list("offline", idx); }
+                        fav-clicked => { root.toggle-favorite(trk.id); }
+                        cache-clicked => { root.toggle-cache(trk.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Native Right Queue Inspector (320px, N01)
+    if show-inspector && active-route == "browse" : Rectangle {
+        width: 312px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 18px;
+            padding-bottom: 96px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                Text { text: "Antrean"; color: Theme.ink; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: queue-tracks.length + ""; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: q-col.preferred-height;
+                q-col := VerticalLayout {
+                    width: parent.width;
+                    spacing: 4px;
+                    for trk[idx] in queue-tracks : Rectangle {
+                        height: 48px;
+                        border-radius: 10px;
+                        background: trk.active ? Theme.base : (qt.has-hover ? Theme.low : transparent);
+                        border-width: trk.active ? 1px : 0px;
+                        border-color: Theme.accent-border;
+                        qt := TouchArea {
+                            clicked => { root.play-track-in-list("queue", idx); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 8px;
+                            Text {
+                                width: 22px;
+                                text: (idx + 1) + ".";
+                                color: trk.active ? Theme.accent : Theme.soft;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; alignment: center; spacing: 1px;
+                                Text { text: trk.title; color: trk.active ? Theme.accent : Theme.ink; font-size: 12.5px; font-weight: 600; overflow: elide; }
+                                Text { text: trk.artist; color: Theme.soft; font-size: 11px; overflow: elide; }
+                            }
+                            Text { text: trk.duration-str; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+            Text { text: dac-footer; color: Theme.soft; font-size: 11px; overflow: elide; }
+        }
+    }
+}

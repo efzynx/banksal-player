@@ -1,0 +1,41 @@
+export global Theme {
+    in-out property <bool> is-dark: true;
+
+    out property <color> canvas: is-dark ? #0c0c0e : #d7e0dc;
+    out property <color> surface: is-dark ? #131317 : #dfe7e3;
+    out property <color> lowest: is-dark ? #0f0f13 : #cdd7d2;
+    out property <color> low: is-dark ? #15151a : #d9e2de;
+    out property <color> base: is-dark ? #1b1a20 : #e2e9e6;
+    out property <color> high: is-dark ? #23222a : #ebf1ee;
+    out property <color> highest: is-dark ? #2d2b35 : #f4f8f6;
+
+    out property <color> ink: is-dark ? #f6f1ea : #242a28;
+    out property <color> soft: is-dark ? #a9a196 : #4f5a56;
+    out property <color> placeholder: is-dark ? #7a736a : #67736e;
+
+    out property <color> accent: is-dark ? #e0a75e : #a16622;
+    out property <color> primary: is-dark ? #d89b4d : #9a5f1d;
+    out property <color> on-primary: is-dark ? #141009 : #fcfaf6;
+    out property <color> accent-soft: is-dark ? #e0a75e24 : #a1662224;
+    out property <color> accent-border: is-dark ? #e0a75e73 : #a166226b;
+
+    out property <color> vault: is-dark ? #7cd4b7 : #1d7a5e;
+    out property <color> vault-soft: is-dark ? #7cd4b721 : #1d7a5e24;
+    out property <color> vault-border: is-dark ? #7cd4b752 : #1d7a5e4d;
+
+    out property <color> border: is-dark ? #fff5e814 : #242a281c;
+    out property <color> border-solid: is-dark ? #2a2831 : #bcc8c2;
+    out property <color> border-soft: is-dark ? #fff5e80f : #242a2814;
+
+    out property <color> shadow-raise: is-dark ? #0000008c : #84928c6b;
+    out property <color> shadow-card: is-dark ? #00000085 : #7e8c8657;
+    out property <color> error: is-dark ? #f87171 : #b93848;
+    out property <color> error-bg: is-dark ? #4b151e : #f1cfd4;
+    out property <color> on-error: is-dark ? #fee2e2 : #6c1622;
+
+    out property <color> vinyl-rim: is-dark ? #1f1e25 : #cbd5d0;
+    out property <color> vinyl-disc: is-dark ? #121216 : #e7ece9;
+    out property <color> vinyl-groove: is-dark ? #2a2832 : #bac5c0;
+    out property <color> arm-metal: is-dark ? #cfc7bc : #4a524e;
+    out property <color> arm-dark: is-dark ? #403c45 : #242a28;
+}

@@ -1,0 +1,190 @@
+import { Theme } from "../theme.slint";
+import { SurfaceCard, SecondaryButton, SwitchPill, MeterBar } from "../components.slint";
+
+export component SettingsView inherits Rectangle {
+    in property <[string]> devices: [];
+    in property <string> selected-device: "Default Output";
+    in-out property <bool> exclusive-bit-perfect: false;
+    in-out property <bool> gapless: true;
+    in-out property <bool> spin-disc: true;
+    in-out property <bool> reduce-motion: false;
+    in-out property <bool> depth-aura: true;
+    in-out property <bool> show-inspector: true;
+    in property <string> active-account-label: "owner";
+    in property <string> cache-path: "";
+    in property <string> cache-usage-text: "0 MB";
+    in property <float> cache-ratio: 0.0;
+
+    callback device-selected(string);
+    callback audio-toggles-changed(bool, bool);
+    callback anim-toggles-changed(bool, bool, bool, bool);
+    callback theme-selected(string);
+    callback clear-cache();
+    callback logout();
+
+    background: Theme.canvas;
+
+    Flickable {
+        content-height: col.preferred-height + 40px;
+
+        col := VerticalLayout {
+            width: parent.width;
+            padding-top: 26px;
+            padding-left: 34px;
+            padding-right: 34px;
+            padding-bottom: 108px;
+            spacing: 20px;
+
+            Text { text: "Setelan"; color: Theme.ink; font-size: 28px; font-weight: 700; }
+
+            // Row 1: Audio & DAC + Animasi
+            HorizontalLayout {
+                spacing: 20px;
+
+                SurfaceCard {
+                    horizontal-stretch: 1;
+                    height: audio-col.preferred-height + 16px;
+                    audio-col := VerticalLayout {
+                        padding: 22px; spacing: 14px;
+                        Text { text: "Audio & DAC"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+
+                        Text { text: "Perangkat output (CPAL)"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                        VerticalLayout {
+                            spacing: 6px;
+                            for dev in devices : SecondaryButton {
+                                label: dev;
+                                icon: "volume_up";
+                                active: dev == selected-device;
+                                clicked => { root.device-selected(dev); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 2px;
+                                Text { text: "Exclusive Bit-Perfect"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                Text { text: "Cocokkan sample rate asli FLAC"; color: Theme.soft; font-size: 11.5px; }
+                            }
+                            SwitchPill {
+                                y: 6px;
+                                checked <=> exclusive-bit-perfect;
+                                toggled(v) => { root.audio-toggles-changed(v, gapless); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Gapless playback"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                            SwitchPill {
+                                checked <=> gapless;
+                                active-color: Theme.accent;
+                                toggled(v) => { root.audio-toggles-changed(exclusive-bit-perfect, v); }
+                            }
+                        }
+                    }
+                }
+
+                SurfaceCard {
+                    horizontal-stretch: 1;
+                    height: anim-col.preferred-height + 16px;
+                    anim-col := VerticalLayout {
+                        padding: 22px; spacing: 14px;
+                        Text { text: "Animasi & tata letak"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 2px;
+                                Text { text: "Rotasi piringan"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                Text { text: "Animasi vinyl saat lagu diputar"; color: Theme.soft; font-size: 11.5px; }
+                            }
+                            SwitchPill {
+                                y: 6px;
+                                checked <=> spin-disc;
+                                active-color: Theme.accent;
+                                toggled(v) => { root.anim-toggles-changed(v, reduce-motion, depth-aura, show-inspector); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Kurangi gerak (Reduce Motion)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                            SwitchPill {
+                                checked <=> reduce-motion;
+                                active-color: Theme.soft;
+                                toggled(v) => { root.anim-toggles-changed(spin-disc, v, depth-aura, show-inspector); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Aura warna sampul"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                            SwitchPill {
+                                checked <=> depth-aura;
+                                toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, v, show-inspector); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Panel antrean di samping Jelajah"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                            SwitchPill {
+                                checked <=> show-inspector;
+                                active-color: Theme.accent;
+                                toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, depth-aura, v); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Tema & Cache
+            HorizontalLayout {
+                spacing: 20px;
+
+                SurfaceCard {
+                    horizontal-stretch: 1;
+                    height: thm-col.preferred-height + 16px;
+                    thm-col := VerticalLayout {
+                        padding: 22px; spacing: 14px;
+                        Text { text: "Tema & tampilan"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SecondaryButton {
+                                label: "Hi-Fi Dark";
+                                icon: "dark_mode";
+                                active: Theme.is-dark;
+                                clicked => { root.theme-selected("dark"); }
+                            }
+                            SecondaryButton {
+                                label: "Retro Sage";
+                                icon: "light_mode";
+                                active: !Theme.is-dark;
+                                clicked => { root.theme-selected("light"); }
+                            }
+                        }
+                    }
+                }
+
+                SurfaceCard {
+                    horizontal-stretch: 1;
+                    height: cac-col.preferred-height + 16px;
+                    cac-col := VerticalLayout {
+                        padding: 22px; spacing: 12px;
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Akun & cache offline"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+                            Text { text: active-account-label; color: Theme.vault; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        Text { text: cache-path; color: Theme.soft; font-size: 11.5px; overflow: elide; }
+                        MeterBar {
+                            label: "Cache lokal";
+                            value-text: cache-usage-text;
+                            ratio: cache-ratio;
+                            fill-color: Theme.accent;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SecondaryButton { icon: "delete"; label: "Hapus cache"; clicked => { root.clear-cache(); } }
+                            SecondaryButton { icon: "logout"; label: "Keluar"; destructive: true; clicked => { root.logout(); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

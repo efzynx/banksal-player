@@ -1,0 +1,378 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::models::{AppSettings, CachedTrackEntry, PlayerTrack, SavedAccount};
+
+/// Penyimpanan lokal SQLite + folder cache audio/cover offline (`banksal-core`).
+pub struct LocalStore {
+    conn: Mutex<Connection>,
+    cache_audio_dir: PathBuf,
+    cache_cover_dir: PathBuf,
+}
+
+impl LocalStore {
+    /// Membuka SQLite di direktori data OS standar (`~/.local/share/banksal-player` di Linux).
+    pub fn open_default() -> Result<Self> {
+        let base = ProjectDirs::from("id", "banksal", "banksal-player")
+            .map(|d| d.data_local_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".banksal-player"));
+        Self::open_in(&base)
+    }
+
+    /// Membuka store pada direktori tertentu (berguna untuk pengujian unit dan mode portabel).
+    pub fn open_in(base_dir: &Path) -> Result<Self> {
+        let audio_dir = base_dir.join("cache").join("audio");
+        let cover_dir = base_dir.join("cache").join("covers");
+        fs::create_dir_all(&audio_dir).context("gagal membuat folder cache audio")?;
+        fs::create_dir_all(&cover_dir).context("gagal membuat folder cache sampul")?;
+
+        let db_path = base_dir.join("player.db");
+        let conn = Connection::open(&db_path).context("gagal membuka player.db")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS settings (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS accounts (
+                 id TEXT PRIMARY KEY,
+                 server_url TEXT NOT NULL,
+                 username TEXT NOT NULL,
+                 tier TEXT NOT NULL DEFAULT 'free',
+                 token TEXT NOT NULL,
+                 token_hint TEXT NOT NULL,
+                 active INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS cached_tracks (
+                 track_id TEXT PRIMARY KEY,
+                 track_json TEXT NOT NULL,
+                 local_path TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL,
+                 cached_at INTEGER NOT NULL
+             );",
+        )?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            cache_audio_dir: audio_dir,
+            cache_cover_dir: cover_dir,
+        })
+    }
+
+    pub fn cache_dir_display(&self) -> String {
+        self.cache_audio_dir
+            .parent()
+            .unwrap_or(&self.cache_audio_dir)
+            .display()
+            .to_string()
+    }
+
+    pub fn load_settings(&self) -> Result<AppSettings> {
+        let conn = self.conn.lock().expect("lock store");
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'app_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let json = serde_json::to_string(settings)?;
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('app_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_account(&self, mut acct: SavedAccount, set_active: bool) -> Result<()> {
+        if acct.id.is_empty() {
+            acct.id = format!("{}@{}", acct.username, acct.server_url.trim_end_matches('/'));
+        }
+        let now = now_epoch();
+        let conn = self.conn.lock().expect("lock store");
+        if set_active {
+            conn.execute("UPDATE accounts SET active = 0", [])?;
+        }
+        conn.execute(
+            "INSERT INTO accounts(id, server_url, username, tier, token, token_hint, active, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               tier = excluded.tier,
+               token = excluded.token,
+               token_hint = excluded.token_hint,
+               active = CASE WHEN ?7 = 1 THEN 1 ELSE accounts.active END,
+               updated_at = excluded.updated_at",
+            params![
+                acct.id,
+                acct.server_url.trim_end_matches('/'),
+                acct.username,
+                acct.tier,
+                acct.token,
+                acct.token_hint,
+                if set_active { 1 } else { 0 },
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<SavedAccount>> {
+        let conn = self.conn.lock().expect("lock store");
+        let mut stmt = conn.prepare(
+            "SELECT id, server_url, username, tier, token, token_hint, active
+             FROM accounts ORDER BY active DESC, updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SavedAccount {
+                id: r.get(0)?,
+                server_url: r.get(1)?,
+                username: r.get(2)?,
+                tier: r.get(3)?,
+                token: r.get(4)?,
+                token_hint: r.get(5)?,
+                active: r.get::<_, i64>(6)? != 0,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn active_account(&self) -> Result<Option<SavedAccount>> {
+        Ok(self.list_accounts()?.into_iter().find(|a| a.active))
+    }
+
+    pub fn switch_active_account(&self, id: &str) -> Result<Option<SavedAccount>> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute("UPDATE accounts SET active = 0", [])?;
+        conn.execute(
+            "UPDATE accounts SET active = 1, updated_at = ?1 WHERE id = ?2",
+            params![now_epoch(), id],
+        )?;
+        drop(conn);
+        self.active_account()
+    }
+
+    pub fn remove_account(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Menyimpan file audio FLAC/ALAC ke disk secara atomik dan mencatatnya di SQLite.
+    pub fn store_cached_audio(&self, track: &PlayerTrack, bytes: &[u8]) -> Result<CachedTrackEntry> {
+        let ext = safe_audio_ext(&track.codec);
+        let safe_id: String = track
+            .id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let target = self.cache_audio_dir.join(format!("{safe_id}.{ext}"));
+        let tmp = self.cache_audio_dir.join(format!("{safe_id}.{ext}.part"));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &target)?;
+
+        let entry = CachedTrackEntry {
+            track: track.clone(),
+            local_path: target.display().to_string(),
+            size_bytes: bytes.len() as i64,
+            cached_at: now_epoch(),
+        };
+        let track_json = serde_json::to_string(track)?;
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO cached_tracks(track_id, track_json, local_path, size_bytes, cached_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(track_id) DO UPDATE SET
+               track_json = excluded.track_json,
+               local_path = excluded.local_path,
+               size_bytes = excluded.size_bytes,
+               cached_at = excluded.cached_at",
+            params![track.id, track_json, entry.local_path, entry.size_bytes, entry.cached_at],
+        )?;
+        Ok(entry)
+    }
+
+    pub fn get_cached_track_path(&self, track_id: &str) -> Result<Option<PathBuf>> {
+        let conn = self.conn.lock().expect("lock store");
+        let path: Option<String> = conn
+            .query_row(
+                "SELECT local_path FROM cached_tracks WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(p) = path {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Ok(Some(pb));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn list_cached_tracks(&self) -> Result<Vec<CachedTrackEntry>> {
+        let conn = self.conn.lock().expect("lock store");
+        let mut stmt = conn.prepare(
+            "SELECT track_json, local_path, size_bytes, cached_at
+             FROM cached_tracks ORDER BY cached_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let tj: String = r.get(0)?;
+            let track: PlayerTrack = serde_json::from_str(&tj).unwrap_or_default();
+            Ok(CachedTrackEntry {
+                track,
+                local_path: r.get(1)?,
+                size_bytes: r.get(2)?,
+                cached_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn remove_cached_track(&self, track_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        let path: Option<String> = conn
+            .query_row(
+                "SELECT local_path FROM cached_tracks WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(p) = path {
+            let _ = fs::remove_file(p);
+        }
+        conn.execute("DELETE FROM cached_tracks WHERE track_id = ?1", params![track_id])?;
+        Ok(())
+    }
+
+    pub fn clear_audio_cache(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute("DELETE FROM cached_tracks", [])?;
+        drop(conn);
+        if let Ok(entries) = fs::read_dir(&self.cache_audio_dir) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cache_total_bytes(&self) -> Result<(usize, i64)> {
+        let conn = self.conn.lock().expect("lock store");
+        let (cnt, sum): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM cached_tracks",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((cnt.max(0) as usize, sum))
+    }
+
+    pub fn read_or_write_cover(&self, cover_hash: &str, bytes: Option<&[u8]>) -> Result<Option<PathBuf>> {
+        let safe_hash: String = cover_hash
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if safe_hash.is_empty() {
+            return Ok(None);
+        }
+        let target = self.cache_cover_dir.join(safe_hash);
+        if let Some(data) = bytes {
+            fs::write(&target, data)?;
+            return Ok(Some(target));
+        }
+        if target.is_file() {
+            Ok(Some(target))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn safe_audio_ext(codec: &str) -> &'static str {
+    match codec.to_ascii_lowercase().as_str() {
+        "alac" | "m4a" | "aac" => "m4a",
+        "mp3" => "mp3",
+        "opus" => "opus",
+        "wav" => "wav",
+        _ => "flac",
+    }
+}
+
+fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir() -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("banksal-cache-test-{nanos}"))
+    }
+
+    #[test]
+    fn settings_accounts_and_audio_cache_roundtrip() {
+        let dir = temp_dir();
+        let store = LocalStore::open_in(&dir).unwrap();
+
+        let mut cfg = store.load_settings().unwrap();
+        assert_eq!(cfg.buffer_ms, 64);
+        cfg.exclusive_bit_perfect = true;
+        cfg.buffer_ms = 128;
+        store.save_settings(&cfg).unwrap();
+        assert!(store.load_settings().unwrap().exclusive_bit_perfect);
+
+        store
+            .upsert_account(
+                SavedAccount {
+                    id: String::new(),
+                    server_url: "https://api.banksal.my.id".into(),
+                    username: "owner".into(),
+                    tier: "vvip".into(),
+                    token: "bks_pat_abc".into(),
+                    token_hint: "bks_pat_••••".into(),
+                    active: true,
+                },
+                true,
+            )
+            .unwrap();
+        let active = store.active_account().unwrap().unwrap();
+        assert_eq!(active.username, "owner");
+
+        let trk = PlayerTrack {
+            id: "trk-1".into(),
+            title: "Teh Hijau".into(),
+            artist: "Tulus".into(),
+            album: "Teh Hijau".into(),
+            codec: "flac".into(),
+            ..Default::default()
+        };
+        store.store_cached_audio(&trk, b"fLaC-fake-payload").unwrap();
+        assert_eq!(store.cache_total_bytes().unwrap(), (1, 17));
+        assert!(store.get_cached_track_path("trk-1").unwrap().is_some());
+
+        store.clear_audio_cache().unwrap();
+        assert_eq!(store.cache_total_bytes().unwrap(), (0, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

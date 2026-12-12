@@ -1,0 +1,22 @@
+[package]
+name = "banksal-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "banksal-player"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+banksal-core = { path = "../banksal-core" }
+image.workspace = true
+slint.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

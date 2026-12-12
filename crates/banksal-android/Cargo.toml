@@ -1,0 +1,20 @@
+[package]
+name = "banksal-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+banksal-core = { path = "../banksal-core" }
+image.workspace = true
+slint = { workspace = true, features = ["backend-android-activity-06"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

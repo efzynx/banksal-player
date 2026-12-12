@@ -1,0 +1,158 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+import { AccountRowData, TrackRowData } from "../types.slint";
+import { SurfaceCard, SecondaryButton, MeterBar, TrackRow } from "../components.slint";
+
+export component ProfileView inherits Rectangle {
+    in property <string> username: "owner";
+    in property <string> account-subtitle: "";
+    in property <string> vault-quota-text: "0 / 1 GB · 0%";
+    in property <float> vault-quota-ratio: 0.0;
+    in property <[AccountRowData]> accounts;
+    in property <[TrackRowData]> history-tracks;
+
+    callback logout();
+    callback switch-account(string);
+    callback add-account();
+    callback play-history-index(int);
+    callback refresh-history();
+
+    background: Theme.canvas;
+
+    Flickable {
+        content-height: pcol.preferred-height + 40px;
+
+        pcol := VerticalLayout {
+            width: parent.width;
+            padding-top: 26px;
+            padding-left: 34px;
+            padding-right: 34px;
+            padding-bottom: 108px;
+            spacing: 20px;
+
+            HorizontalLayout {
+                Text { horizontal-stretch: 1; text: "Profil"; color: Theme.ink; font-size: 28px; font-weight: 700; }
+                Text { text: account-subtitle; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+            }
+
+            HorizontalLayout {
+                spacing: 20px;
+
+                // Left column: Active session + Switch Account (N04)
+                VerticalLayout {
+                    width: 420px;
+                    spacing: 18px;
+
+                    SurfaceCard {
+                        height: sess-col.preferred-height + 16px;
+                        sess-col := VerticalLayout {
+                            padding: 22px; spacing: 14px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 44px; height: 44px;
+                                    border-radius: 14px;
+                                    background: Theme.accent-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.accent-border;
+                                    Icon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        name: "person";
+                                        size: 20px;
+                                        color: Theme.accent;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                    Text { text: username; color: Theme.ink; font-size: 17px; font-weight: 700; }
+                                    Text { text: account-subtitle; color: Theme.vault; font-size: 11.5px; overflow: elide; }
+                                }
+                                SecondaryButton {
+                                    icon: "logout";
+                                    label: "Keluar";
+                                    destructive: true;
+                                    clicked => { root.logout(); }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            MeterBar {
+                                label: "Kuota Vault";
+                                value-text: vault-quota-text;
+                                ratio: vault-quota-ratio;
+                                fill-color: Theme.vault;
+                            }
+                        }
+                    }
+
+                    SurfaceCard {
+                        height: sw-col.preferred-height + 16px;
+                        sw-col := VerticalLayout {
+                            padding: 22px; spacing: 12px;
+                            Text { text: "Ganti akun"; color: Theme.ink; font-size: 17px; font-weight: 700; }
+
+                            for acct in accounts : Rectangle {
+                                height: 54px;
+                                border-radius: 12px;
+                                background: acct.active ? Theme.low : transparent;
+                                border-width: 1px;
+                                border-color: acct.active ? Theme.accent-border : Theme.border-soft;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 12px; spacing: 10px;
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 34px; height: 34px; border-radius: 10px;
+                                        background: acct.active ? Theme.accent-soft : Theme.high;
+                                        Text {
+                                            text: acct.initials;
+                                            color: acct.active ? Theme.accent : Theme.ink;
+                                            font-size: 12px; font-weight: 700;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                        Text { text: acct.username; color: Theme.ink; font-size: 13px; font-weight: 700; overflow: elide; }
+                                        Text { text: acct.subtitle; color: Theme.soft; font-size: 11px; overflow: elide; }
+                                    }
+                                    if acct.active : VerticalLayout {
+                                        alignment: center;
+                                        Icon { name: "check_circle"; size: 18px; color: Theme.accent; }
+                                    }
+                                    if !acct.active : VerticalLayout {
+                                        alignment: center;
+                                        SecondaryButton { label: "Pakai"; clicked => { root.switch-account(acct.id); } }
+                                    }
+                                }
+                            }
+
+                            SecondaryButton {
+                                icon: "add";
+                                label: "Tambah akun";
+                                clicked => { root.add-account(); }
+                            }
+                        }
+                    }
+                }
+
+                // Right column: Play History
+                SurfaceCard {
+                    horizontal-stretch: 1;
+                    height: hist-col.preferred-height + 16px;
+                    hist-col := VerticalLayout {
+                        padding: 22px; spacing: 10px;
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Riwayat pemutaran"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                            SecondaryButton { label: "Muat ulang"; clicked => { root.refresh-history(); } }
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        for trk[idx] in history-tracks : TrackRow {
+                            item: trk;
+                            play-clicked => { root.play-history-index(idx); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

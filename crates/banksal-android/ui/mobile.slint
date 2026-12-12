@@ -1,0 +1,287 @@
+import { Theme } from "../../banksal-desktop/ui/theme.slint";
+import { Icon } from "../../banksal-desktop/ui/icons.slint";
+import { AlbumCardData, TrackRowData } from "../../banksal-desktop/ui/types.slint";
+import { SurfaceCard, PrimaryButton, SecondaryButton, TactileRound, SwitchPill, MeterBar } from "../../banksal-desktop/ui/components.slint";
+
+export { Theme, AlbumCardData, TrackRowData }
+
+export component MobileWindow inherits Window {
+    title: "BANKSAL Player";
+    preferred-width: 393px;
+    preferred-height: 852px;
+    background: Theme.canvas;
+
+    in-out property <bool> logged-in: false;
+    in-out property <string> active-dock: "browse";
+    in-out property <bool> now-open: false;
+    in-out property <bool> wheel-utility-mode: false;
+
+    in-out property <string> server-url: "https://api.banksal.my.id";
+    in-out property <string> username: "";
+    in-out property <string> password: "";
+    in-out property <string> status-text: "";
+
+    in-out property <string> cur-title: "Belum ada lagu";
+    in-out property <string> cur-artist: "BANKSAL";
+    in-out property <string> cur-dac: "USB DAC · 24/96";
+    in-out property <string> time-elapsed: "00:00";
+    in-out property <string> time-total: "00:00";
+    in-out property <float> progress: 0.0;
+    in-out property <bool> playing: false;
+    in-out property <bool> favorite: false;
+    in-out property <bool> repeat-on: false;
+    in-out property <bool> has-cover: false;
+    in-out property <image> cur-cover;
+    in-out property <[AlbumCardData]> albums: [];
+    in-out property <string> offline-summary: "0 FLAC · 0 MB";
+
+    in-out property <bool> bit-perfect: true;
+    in-out property <bool> gapless: true;
+    in-out property <bool> spin-disc: true;
+    in-out property <bool> reduce-motion: false;
+
+    callback login(string, string, string);
+    callback toggle-play();
+    callback prev-track();
+    callback next-track();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-favorite();
+    callback toggle-theme();
+    callback open-album(int);
+
+    // N05 · Mobile Login & Setup Server
+    if !logged-in : Rectangle {
+        width: parent.width; height: parent.height;
+        SurfaceCard {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            height: lcol.preferred-height + 32px;
+            lcol := VerticalLayout {
+                padding: 20px; spacing: 14px;
+                Text { text: "BANKSAL"; color: Theme.ink; font-size: 22px; font-weight: 700; }
+                Text { text: "Server HTTPS"; color: Theme.soft; font-size: 12px; }
+                Rectangle {
+                    height: 40px; border-radius: 12px; background: Theme.lowest;
+                    border-width: 1px; border-color: Theme.border-solid;
+                    TextInput { x: 12px; width: parent.width - 24px; text <=> server-url; color: Theme.ink; vertical-alignment: center; }
+                }
+                Text { text: "Username"; color: Theme.soft; font-size: 12px; }
+                Rectangle {
+                    height: 40px; border-radius: 12px; background: Theme.lowest;
+                    border-width: 1px; border-color: Theme.border-solid;
+                    TextInput { x: 12px; width: parent.width - 24px; text <=> username; color: Theme.ink; vertical-alignment: center; }
+                }
+                Text { text: "Kata sandi"; color: Theme.soft; font-size: 12px; }
+                Rectangle {
+                    height: 40px; border-radius: 12px; background: Theme.lowest;
+                    border-width: 1px; border-color: Theme.border-solid;
+                    TextInput { x: 12px; width: parent.width - 24px; text <=> password; input-type: InputType.password; color: Theme.ink; vertical-alignment: center; }
+                }
+                PrimaryButton {
+                    label: "Masuk";
+                    clicked => { root.login(server-url, username, password); }
+                }
+            }
+        }
+    }
+
+    // N06 & N08 · Browse / Offline / Settings Mobile Shell
+    if logged-in && !now-open : Rectangle {
+        width: parent.width; height: parent.height;
+
+        VerticalLayout {
+            padding: 16px; padding-bottom: 158px; spacing: 14px;
+
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: active-dock == "settings" ? "Setelan" : "BANKSAL";
+                    color: Theme.ink; font-size: 20px; font-weight: 700;
+                }
+                Text { text: cur-dac; color: Theme.vault; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+            }
+
+            if active-dock != "settings" : VerticalLayout {
+                spacing: 12px;
+                SurfaceCard {
+                    height: 54px; radius: 16px;
+                    VerticalLayout {
+                        padding: 12px;
+                        MeterBar { label: "Offline"; value-text: offline-summary; ratio: 1.0; fill-color: Theme.vault; }
+                    }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    property <length> cw: (self.width - 12px) / 2;
+                    content-height: ceil(albums.length / 2) * (cw + 54px);
+                    for item[idx] in albums : SurfaceCard {
+                        x: mod(idx, 2) * (cw + 12px);
+                        y: floor(idx / 2) * (cw + 52px);
+                        width: cw; height: cw + 42px; radius: 16px;
+                        TouchArea { clicked => { root.open-album(idx); } }
+                        VerticalLayout {
+                            padding: 10px; spacing: 6px;
+                            Rectangle {
+                                height: self.width; border-radius: 10px; background: Theme.base; clip: true;
+                                if item.has-cover : Image { width: parent.width; height: parent.height; source: item.cover; image-fit: ImageFit.cover; }
+                                if !item.has-cover : Icon { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; name: "album"; size: 32px; color: Theme.soft; }
+                            }
+                            Text { text: item.album; color: Theme.ink; font-size: 12.5px; font-weight: 700; overflow: elide; }
+                        }
+                    }
+                }
+            }
+
+            if active-dock == "settings" : VerticalLayout {
+                spacing: 12px;
+                SurfaceCard {
+                    height: 116px; radius: 18px;
+                    VerticalLayout {
+                        padding: 14px; spacing: 10px;
+                        Text { text: "Audio"; color: Theme.ink; font-size: 15px; font-weight: 700; }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Exclusive Bit-Perfect"; color: Theme.ink; font-size: 13px; vertical-alignment: center; }
+                            SwitchPill { checked <=> bit-perfect; }
+                        }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Gapless playback"; color: Theme.ink; font-size: 13px; vertical-alignment: center; }
+                            SwitchPill { checked <=> gapless; active-color: Theme.accent; }
+                        }
+                    }
+                }
+                SurfaceCard {
+                    height: 110px; radius: 18px;
+                    VerticalLayout {
+                        padding: 14px; spacing: 10px;
+                        Text { text: "Tema & gerak"; color: Theme.ink; font-size: 15px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SecondaryButton { label: "Hi-Fi Dark"; active: Theme.is-dark; clicked => { root.toggle-theme(); } }
+                            SecondaryButton { label: "Retro Sage"; active: !Theme.is-dark; clicked => { root.toggle-theme(); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mobile Mini Capsule (N06, 12px clear gap above dock)
+        SurfaceCard {
+            x: 10px;
+            y: parent.height - 150px;
+            width: parent.width - 20px;
+            height: 60px;
+            radius: 18px;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 10px;
+                TouchArea {
+                    horizontal-stretch: 1;
+                    clicked => { root.now-open = true; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 38px; height: 38px; border-radius: 10px; background: Theme.base;
+                            Icon { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; name: "album"; size: 18px; color: Theme.accent; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center;
+                            Text { text: cur-title; color: Theme.ink; font-size: 13px; font-weight: 700; overflow: elide; }
+                            Text { text: cur-artist; color: Theme.soft; font-size: 11px; overflow: elide; }
+                        }
+                    }
+                }
+                TactileRound { y: (parent.height - self.height) / 2; btn-size: 38px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+            }
+        }
+
+        // Keycap Dock (N06 / N08)
+        SurfaceCard {
+            x: 10px;
+            y: parent.height - 78px;
+            width: parent.width - 20px;
+            height: 68px;
+            radius: 22px;
+            HorizontalLayout {
+                padding: 8px; spacing: 8px;
+                SecondaryButton { horizontal-stretch: 1; icon: "library_music"; label: "Jelajah"; active: active-dock == "browse"; clicked => { active-dock = "browse"; } }
+                SecondaryButton { horizontal-stretch: 1; icon: "offline_pin"; label: "Offline"; active: active-dock == "offline"; clicked => { active-dock = "offline"; } }
+                SecondaryButton { horizontal-stretch: 1; icon: "tune"; label: "Setelan"; active: active-dock == "settings"; clicked => { active-dock = "settings"; } }
+            }
+        }
+    }
+
+    // N07 · Mobile Main Player Click-Wheel + USB DAC
+    if logged-in && now-open : Rectangle {
+        width: parent.width; height: parent.height;
+        SurfaceCard {
+            x: 12px; y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            radius: 30px;
+
+            VerticalLayout {
+                padding: 18px; spacing: 14px; alignment: space-between;
+
+                HorizontalLayout {
+                    TactileRound { btn-size: 38px; icon: "chevron_left"; clicked => { root.now-open = false; } }
+                    Text { horizontal-stretch: 1; text: cur-dac; color: Theme.vault; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    TactileRound { btn-size: 38px; subtle: true; icon: "tune"; clicked => { wheel-utility-mode = !wheel-utility-mode; } }
+                }
+
+                // Squircle Cover Well (N07)
+                Rectangle {
+                    x: (parent.width - 220px) / 2;
+                    width: 220px; height: 220px;
+                    border-radius: 26px; background: Theme.lowest;
+                    clip: true;
+                    if has-cover : Image { width: parent.width; height: parent.height; source: root.cur-cover; image-fit: ImageFit.cover; }
+                    if !has-cover : Icon { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; name: "album"; size: 64px; color: Theme.accent; }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: cur-title; color: Theme.ink; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
+                    Text { text: cur-artist; color: Theme.soft; font-size: 13px; horizontal-alignment: center; }
+                }
+
+                // Click-Wheel Dial (N07)
+                Rectangle {
+                    x: (parent.width - 210px) / 2;
+                    width: 210px; height: 210px;
+                    border-radius: 105px;
+                    background: Theme.base;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    if !wheel-utility-mode : Rectangle {
+                        width: parent.width; height: parent.height;
+                        TactileRound { x: (parent.width - 42px)/2; y: 14px; btn-size: 42px; subtle: true; icon: "shuffle"; clicked => { root.toggle-shuffle(); } }
+                        TactileRound { x: 14px; y: (parent.height - 42px)/2; btn-size: 42px; subtle: true; icon: "skip_previous"; clicked => { root.prev-track(); } }
+                        TactileRound { x: parent.width - 56px; y: (parent.height - 42px)/2; btn-size: 42px; subtle: true; icon: "skip_next"; clicked => { root.next-track(); } }
+                        TactileRound { x: (parent.width - 46px)/2; y: parent.height - 58px; btn-size: 46px; subtle: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+                    }
+
+                    if wheel-utility-mode : Rectangle {
+                        width: parent.width; height: parent.height;
+                        TactileRound { x: (parent.width - 42px)/2; y: 14px; btn-size: 42px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
+                        TactileRound { x: 14px; y: (parent.height - 42px)/2; btn-size: 42px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
+                        TactileRound { x: parent.width - 56px; y: (parent.height - 42px)/2; btn-size: 42px; subtle: true; icon: "dark_mode"; clicked => { root.toggle-theme(); } }
+                        TactileRound { x: (parent.width - 42px)/2; y: parent.height - 56px; btn-size: 42px; subtle: true; icon: "download"; }
+                    }
+
+                    // Center Hub Switcher
+                    TactileRound {
+                        x: (parent.width - 66px) / 2;
+                        y: (parent.height - 66px) / 2;
+                        btn-size: 66px;
+                        active: wheel-utility-mode;
+                        icon: wheel-utility-mode ? "close" : "tune";
+                        clicked => { wheel-utility-mode = !wheel-utility-mode; }
+                    }
+                }
+            }
+        }
+    }
+}

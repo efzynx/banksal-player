@@ -1,0 +1,459 @@
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { TrackRowData } from "types.slint";
+
+export component SurfaceCard inherits Rectangle {
+    in property <length> radius: 22px;
+    in property <bool> recessed: false;
+
+    border-radius: radius;
+    background: recessed ? Theme.lowest : Theme.surface;
+    border-width: 1px;
+    border-color: recessed ? Theme.border-soft : Theme.border;
+    drop-shadow-blur: recessed ? 0px : 18px;
+    drop-shadow-offset-y: recessed ? 0px : 6px;
+    drop-shadow-color: Theme.shadow-card;
+}
+
+export component TactileRound inherits Rectangle {
+    in property <string> icon;
+    in property <length> btn-size: 38px;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> subtle: false;
+    callback clicked();
+
+    width: btn-size;
+    height: btn-size;
+    border-radius: btn-size / 2;
+    background: primary
+        ? @linear-gradient(135deg, Theme.accent 0%, Theme.primary 100%)
+        : (subtle ? transparent : Theme.base);
+    border-width: subtle && !active ? 0px : 1px;
+    border-color: primary ? transparent : (active ? Theme.accent-border : Theme.border);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon;
+        size: btn-size * 0.46;
+        color: primary ? Theme.on-primary : (active ? Theme.accent : (ta.has-hover ? Theme.ink : Theme.soft));
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 14px;
+    background: enabled
+        ? @linear-gradient(135deg, Theme.accent 0%, Theme.primary 100%)
+        : Theme.high;
+    opacity: enabled ? (ta.pressed ? 0.9 : 1.0) : 0.6;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        alignment: center;
+        if icon != "" : VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; size: 15px; color: Theme.on-primary; }
+        }
+        Text {
+            text: root.label;
+            color: Theme.on-primary;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SecondaryButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <bool> active: false;
+    in property <bool> destructive: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 12px;
+    background: destructive ? Theme.error-bg : (active ? Theme.high : Theme.base);
+    border-width: 1px;
+    border-color: destructive ? Theme.error : (active ? Theme.accent-border : Theme.border);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 7px;
+        alignment: center;
+        if icon != "" : VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                size: 15px;
+                color: destructive ? Theme.on-error : (active ? Theme.accent : Theme.ink);
+            }
+        }
+        Text {
+            text: root.label;
+            color: destructive ? Theme.on-error : (active ? Theme.accent : Theme.ink);
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SwitchPill inherits Rectangle {
+    in-out property <bool> checked;
+    in property <color> active-color: Theme.vault;
+    callback toggled(bool);
+
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: checked ? active-color : Theme.lowest;
+    border-width: 1px;
+    border-color: checked ? transparent : Theme.border;
+    animate background { duration: 150ms; }
+
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    Rectangle {
+        x: checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: checked ? Theme.on-primary : Theme.soft;
+        animate x { duration: 150ms; }
+    }
+}
+
+export component MeterBar inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> ratio;
+    in property <color> fill-color: Theme.vault;
+
+    spacing: 6px;
+    HorizontalLayout {
+        Text { text: label; color: Theme.ink; font-size: 12.5px; font-weight: 600; horizontal-stretch: 1; }
+        Text { text: value-text; color: Theme.soft; font-size: 11.5px; font-weight: 600; }
+    }
+    Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.lowest;
+        border-width: 1px;
+        border-color: Theme.border-soft;
+        clip: true;
+        Rectangle {
+            x: 0; y: 0;
+            height: parent.height;
+            width: parent.width * max(0.0, min(1.0, root.ratio));
+            border-radius: 4px;
+            background: fill-color;
+        }
+    }
+}
+
+export component TrackRow inherits Rectangle {
+    in property <TrackRowData> item;
+    callback play-clicked();
+    callback fav-clicked();
+    callback cache-clicked();
+
+    height: 56px;
+    border-radius: 14px;
+    background: item.active ? Theme.base : (ta.has-hover ? Theme.low : transparent);
+    border-width: item.active ? 1px : 0px;
+    border-color: item.active ? Theme.accent-border : transparent;
+
+    ta := TouchArea {
+        clicked => { root.play-clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            width: 28px;
+            text: (item.index < 9 ? "0" : "") + (item.index + 1) + ".";
+            color: item.active ? Theme.accent : Theme.soft;
+            font-size: 12px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: item.title;
+                color: item.active ? Theme.accent : Theme.ink;
+                font-size: 13.5px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: item.artist + (item.album != "" ? " · " + item.album : "");
+                color: Theme.soft;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: item.spec;
+            color: item.scope == "personal" ? Theme.vault : Theme.soft;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        TactileRound {
+            y: (parent.height - self.height) / 2;
+            btn-size: 30px;
+            subtle: true;
+            active: item.favorite;
+            icon: item.favorite ? "favorite" : "favorite_border";
+            clicked => { root.fav-clicked(); }
+        }
+
+        TactileRound {
+            y: (parent.height - self.height) / 2;
+            btn-size: 30px;
+            subtle: true;
+            active: item.cached;
+            icon: item.cached ? "offline_pin" : "download";
+            clicked => { root.cache-clicked(); }
+        }
+
+        Text {
+            width: 44px;
+            text: item.duration-str;
+            color: item.active ? Theme.accent : Theme.soft;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component RailItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> caption;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 62px;
+    height: 62px;
+    background: transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    if active : Rectangle {
+        x: -6px;
+        y: 12px;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    VerticalLayout {
+        spacing: 3px;
+        alignment: center;
+        Rectangle {
+            x: (parent.width - 42px) / 2;
+            width: 42px;
+            height: 42px;
+            border-radius: 14px;
+            background: active ? Theme.base : (ta.has-hover ? Theme.high : transparent);
+            border-width: active ? 1px : 0px;
+            border-color: Theme.border;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: root.icon;
+                size: 19px;
+                color: active ? Theme.accent : (ta.has-hover ? Theme.ink : Theme.soft);
+            }
+        }
+        Text {
+            text: root.caption;
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            color: active ? Theme.accent : Theme.soft;
+        }
+    }
+}
+
+export component SpatialRail inherits Rectangle {
+    in property <string> active-route: "browse";
+    callback navigate(string);
+    callback toggle-theme();
+
+    width: 74px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: 8px;
+        alignment: space-between;
+
+        VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            // Brand mark
+            Rectangle {
+                x: (parent.width - 42px) / 2;
+                width: 42px;
+                height: 42px;
+                border-radius: 14px;
+                background: @linear-gradient(135deg, Theme.accent 0%, Theme.primary 100%);
+                TouchArea { clicked => { root.navigate("browse"); } }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "graphic_eq";
+                    size: 19px;
+                    color: Theme.on-primary;
+                }
+            }
+
+            Rectangle { height: 6px; }
+
+            RailItem { x: 6px; icon: "library_music"; caption: "Jelajah"; active: active-route == "browse"; clicked => { root.navigate("browse"); } }
+            RailItem { x: 6px; icon: "queue_music"; caption: "Koleksi"; active: active-route == "collections"; clicked => { root.navigate("collections"); } }
+            RailItem { x: 6px; icon: "offline_pin"; caption: "Offline"; active: active-route == "offline"; clicked => { root.navigate("offline"); } }
+            RailItem { x: 6px; icon: "tune"; caption: "Setelan"; active: active-route == "settings"; clicked => { root.navigate("settings"); } }
+            RailItem { x: 6px; icon: "person"; caption: "Profil"; active: active-route == "profile"; clicked => { root.navigate("profile"); } }
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            alignment: end;
+            TactileRound {
+                x: (parent.width - self.width) / 2;
+                btn-size: 40px;
+                icon: Theme.is-dark ? "light_mode" : "dark_mode";
+                clicked => { root.toggle-theme(); }
+            }
+        }
+    }
+}
+
+export component CapsuleBar inherits Rectangle {
+    in property <string> title: "Pilih lagu untuk diputar";
+    in property <string> subtitle: "BANKSAL Native Lossless";
+    in property <bool> playing: false;
+    in property <bool> has-cover: false;
+    in property <image> cover;
+    in property <string> time-str: "00:00 / 00:00";
+    in property <string> dac-label: "CPAL";
+    callback open-now();
+    callback toggle-play();
+    callback prev();
+    callback next();
+
+    height: 76px;
+    border-radius: 22px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border-solid;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow-card;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+
+        TouchArea {
+            horizontal-stretch: 1;
+            clicked => { root.open-now(); }
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 12px;
+                    background: Theme.base;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+                    if has-cover : Image {
+                        width: parent.width; height: parent.height;
+                        source: root.cover;
+                        image-fit: ImageFit.cover;
+                    }
+                    if !has-cover : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "album";
+                        size: 22px;
+                        color: Theme.accent;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.title; color: Theme.ink; font-size: 13.5px; font-weight: 700; overflow: elide; }
+                    Text { text: root.subtitle; color: Theme.soft; font-size: 11.5px; overflow: elide; }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; icon: "skip_previous"; clicked => { root.prev(); } }
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 46px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; icon: "skip_next"; clicked => { root.next(); } }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: root.dac-label; color: Theme.vault; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+            Text { text: root.time-str; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+        }
+    }
+}
