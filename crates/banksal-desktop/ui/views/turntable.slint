@@ -432,26 +432,23 @@ export component TurntableView inherits Rectangle {
                                 overflow: elide;
                             }
                             Rectangle {
-                                height: 24px;
+                                height: 26px;
+                                width: qbadge-txt.preferred-width + 22px;
                                 horizontal-stretch: 0;
-                                border-radius: 7px;
+                                border-radius: 8px;
                                 background: is-hi-res ? Theme.accent-soft : (spec-ta.has-hover ? Theme.high : Theme.base);
                                 border-width: 1px;
                                 border-color: is-hi-res ? Theme.accent-border : (spec-ta.has-hover ? Theme.accent-border : Theme.border-solid);
                                 spec-ta := TouchArea {
                                     clicked => { root.spec-modal-open = !root.spec-modal-open; }
                                 }
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 4px;
-                                    Text {
-                                        text: quality-badge;
-                                        color: is-hi-res ? Theme.accent : Theme.ink;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
+                                qbadge-txt := Text {
+                                    x: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    text: quality-badge;
+                                    color: is-hi-res ? Theme.accent : Theme.ink;
+                                    font-size: 11px;
+                                    font-weight: 700;
                                 }
                             }
                         }
@@ -658,20 +655,19 @@ export component TurntableView inherits Rectangle {
                     spacing: 10px;
                     Rectangle {
                         height: 26px;
+                        width: mbadge-txt.preferred-width + 22px;
                         horizontal-stretch: 0;
                         border-radius: 8px;
                         background: is-hi-res ? Theme.accent-soft : Theme.base;
                         border-width: 1px;
                         border-color: is-hi-res ? Theme.accent-border : Theme.border;
-                        HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px;
-                            Text {
-                                text: quality-badge;
-                                color: is-hi-res ? Theme.accent : Theme.ink;
-                                font-size: 11.5px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
+                        mbadge-txt := Text {
+                            x: 11px;
+                            y: (parent.height - self.height) / 2;
+                            text: quality-badge;
+                            color: is-hi-res ? Theme.accent : Theme.ink;
+                            font-size: 11.5px;
+                            font-weight: 700;
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }

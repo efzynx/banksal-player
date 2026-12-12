@@ -1367,6 +1367,25 @@ fn prefetch_covers(ui: &MainWindow, state: &Rc<RefCell<AppState>>, hashes: Vec<S
     });
 }
 
+fn dedup_queue_with_target(tracks: Vec<PlayerTrack>, idx: usize) -> (Vec<PlayerTrack>, usize) {
+    if tracks.is_empty() || idx >= tracks.len() {
+        return (tracks, 0);
+    }
+    let target_id = tracks[idx].id.clone();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(tracks.len());
+    for t in tracks {
+        if seen.insert(t.id.clone()) {
+            unique.push(t);
+        }
+    }
+    let new_idx = unique
+        .iter()
+        .position(|t| t.id == target_id)
+        .unwrap_or(0);
+    (unique, new_idx)
+}
+
 fn start_queue_at(
     ui: &MainWindow,
     state: &Rc<RefCell<AppState>>,
@@ -1376,6 +1395,7 @@ fn start_queue_at(
     if tracks.is_empty() || idx >= tracks.len() {
         return;
     }
+    let (tracks, idx) = dedup_queue_with_target(tracks, idx);
     let track = tracks[idx].clone();
     let (cli, rt, store, audio, pref_dev, exclusive) = {
         let mut s = state.borrow_mut();
@@ -1740,7 +1760,11 @@ fn refresh_accounts_and_cache_ui(ui: &MainWindow, state: &AppState) {
 
 fn refresh_track_list_models(ui: &MainWindow, state: &AppState) {
     ui.set_detail_tracks(build_track_model(state, &state.detail_tracks));
-    ui.set_queue_tracks(build_track_model(state, &state.queue));
+    ui.set_queue_tracks(build_track_model_indexed(
+        state,
+        &state.queue,
+        state.queue_index,
+    ));
     ui.set_collection_tracks(build_track_model(state, &state.collection_tracks));
     let cached = state.store.list_cached_tracks().unwrap_or_default();
     let offline_list: Vec<PlayerTrack> = cached.into_iter().map(|c| c.track).collect();
@@ -1785,6 +1809,14 @@ fn build_album_model(state: &AppState) -> ModelRc<AlbumCardData> {
 }
 
 fn build_track_model(state: &AppState, list: &[PlayerTrack]) -> ModelRc<TrackRowData> {
+    build_track_model_indexed(state, list, None)
+}
+
+fn build_track_model_indexed(
+    state: &AppState,
+    list: &[PlayerTrack],
+    active_index: Option<usize>,
+) -> ModelRc<TrackRowData> {
     let active_id = state.current_track().map(|t| t.id.as_str());
     let rows: Vec<TrackRowData> = list
         .iter()
@@ -1800,7 +1832,10 @@ fn build_track_model(state: &AppState, list: &[PlayerTrack]) -> ModelRc<TrackRow
             scope: t.scope.clone().into(),
             favorite: t.favorite,
             cached: state.cached_ids.contains(&t.id),
-            active: active_id == Some(t.id.as_str()),
+            active: match active_index {
+                Some(ai) => ai == idx,
+                None => active_id == Some(t.id.as_str()),
+            },
         })
         .collect();
     ModelRc::new(VecModel::from(rows))
@@ -1851,4 +1886,29 @@ fn format_ms(ms: u64) -> String {
 
 fn bytes_gb(b: i64) -> f64 {
     (b.max(0) as f64) / (1024.0 * 1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedup_queue_removes_duplicates_and_maps_target() {
+        let mk = |id: &str, title: &str| PlayerTrack {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let list = vec![
+            mk("t1", "bye"),
+            mk("t2", "intro"),
+            mk("t1", "bye"),
+            mk("t3", "oxytocin"),
+            mk("t1", "bye"),
+        ];
+        let (uniq, idx) = dedup_queue_with_target(list, 3);
+        assert_eq!(uniq.len(), 3);
+        assert_eq!(uniq[idx].id, "t3");
+        assert_eq!(idx, 2);
+    }
 }

@@ -124,7 +124,7 @@ mod platform {
 
         fn title(&self) -> String {
             if self.snap.playing {
-                format!("BANKSAL — {} · {}", self.snap.title, self.snap.artist)
+                format!("BANKSAL - {} ({})", self.snap.title, self.snap.artist)
             } else {
                 "BANKSAL Player".into()
             }
@@ -134,7 +134,7 @@ mod platform {
             ksni::ToolTip {
                 title: self.snap.title.clone(),
                 description: format!(
-                    "{} · {}",
+                    "{} - {}",
                     self.snap.artist,
                     if self.snap.playing { "Sedang diputar" } else { "Dijeda" }
                 ),
@@ -163,7 +163,7 @@ mod platform {
             let status_lbl = if self.snap.artist.is_empty() {
                 self.snap.title.clone()
             } else {
-                format!("{} — {}", self.snap.title, self.snap.artist)
+                format!("{} - {}", self.snap.title, self.snap.artist)
             };
 
             vec![
@@ -180,25 +180,18 @@ mod platform {
                     } else {
                         "Putar".into()
                     },
-                    icon_name: if self.snap.playing {
-                        "media-playback-pause".into()
-                    } else {
-                        "media-playback-start".into()
-                    },
                     activate: Box::new(|this: &mut Self| (this.emit)(TrayCmd::TogglePlay)),
                     ..Default::default()
                 }
                 .into(),
                 StandardItem {
                     label: "Lagu Berikutnya".into(),
-                    icon_name: "media-skip-forward".into(),
                     activate: Box::new(|this: &mut Self| (this.emit)(TrayCmd::NextTrack)),
                     ..Default::default()
                 }
                 .into(),
                 StandardItem {
                     label: "Lagu Sebelumnya".into(),
-                    icon_name: "media-skip-backward".into(),
                     activate: Box::new(|this: &mut Self| (this.emit)(TrayCmd::PrevTrack)),
                     ..Default::default()
                 }
@@ -224,7 +217,6 @@ mod platform {
                 MenuItem::Separator,
                 StandardItem {
                     label: "Keluar".into(),
-                    icon_name: "application-exit".into(),
                     activate: Box::new(|this: &mut Self| (this.emit)(TrayCmd::Quit)),
                     ..Default::default()
                 }
