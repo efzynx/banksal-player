@@ -201,6 +201,96 @@ impl PlayerTrack {
         }
         parts.join(" · ")
     }
+
+    pub fn is_lossless(&self) -> bool {
+        let c = self.codec.trim().to_ascii_lowercase();
+        c.is_empty()
+            || matches!(
+                c.as_str(),
+                "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+            )
+    }
+
+    /// Hi-Res Lossless bila bit depth > 16 atau sample rate > 48 kHz pada codec lossless.
+    pub fn is_hi_res(&self) -> bool {
+        self.is_lossless() && (self.bit_depth > 16 || self.sample_rate > 48_000)
+    }
+
+    /// Label kualitas ramah pengguna: `Hi-Res Lossless`, `Lossless`, atau nama codec lossy.
+    pub fn quality_label(&self) -> String {
+        if self.is_hi_res() {
+            "Hi-Res Lossless".to_string()
+        } else if self.is_lossless() {
+            "Lossless".to_string()
+        } else {
+            self.codec.to_uppercase()
+        }
+    }
+
+    pub fn sample_format_text(&self) -> String {
+        let sr = if self.sample_rate > 0 {
+            let khz = self.sample_rate as f64 / 1000.0;
+            if (khz - khz.round()).abs() < 0.05 {
+                format!("{} kHz", khz.round() as i32)
+            } else {
+                format!("{:.1} kHz", khz)
+            }
+        } else {
+            "—".to_string()
+        };
+        if self.bit_depth > 0 {
+            format!("{}-bit / {}", self.bit_depth, sr)
+        } else {
+            sr
+        }
+    }
+
+    pub fn bitrate_text(&self) -> String {
+        let bps = if self.bitrate > 0 {
+            self.bitrate
+        } else if self.size_bytes > 0 && self.duration_ms > 0 {
+            (self.size_bytes * 8 * 1000) / self.duration_ms
+        } else {
+            0
+        };
+        if bps <= 0 {
+            "—".to_string()
+        } else {
+            format!("{} kbps", (bps + 500) / 1000)
+        }
+    }
+
+    pub fn channels_text(&self) -> String {
+        match self.channels {
+            1 => "1 ch (Mono)".to_string(),
+            2 => "2 ch (Stereo)".to_string(),
+            n if n > 2 => format!("{n} ch"),
+            _ => "2 ch (Stereo)".to_string(),
+        }
+    }
+
+    pub fn size_text(&self) -> String {
+        if self.size_bytes <= 0 {
+            "—".to_string()
+        } else {
+            let mb = (self.size_bytes as f64) / (1024.0 * 1024.0);
+            format!("{mb:.1} MB")
+        }
+    }
+
+    pub fn codec_container_text(&self) -> String {
+        let codec = if self.codec.is_empty() {
+            "FLAC".to_string()
+        } else {
+            self.codec.to_uppercase()
+        };
+        let cont = self.container.trim().to_uppercase();
+        if cont.is_empty() || cont == codec {
+            codec
+        } else {
+            format!("{codec} ({cont})")
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -387,6 +477,7 @@ pub struct AppSettings {
     pub theme: ThemeMode,
     pub ui_scale_pct: u32,
     pub main_player_mode: String,
+    pub background_playback: bool,
     pub volume: f32,
     pub muted: bool,
 }
@@ -406,6 +497,7 @@ impl Default for AppSettings {
             theme: ThemeMode::Dark,
             ui_scale_pct: 100,
             main_player_mode: "turntable".to_string(),
+            background_playback: true,
             volume: 0.85,
             muted: false,
         }
@@ -438,4 +530,39 @@ pub struct CachedTrackEntry {
 pub struct OutputDeviceInfo {
     pub name: String,
     pub is_default: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_track_quality_labels_and_specs() {
+        let cd = PlayerTrack {
+            codec: "flac".into(),
+            bit_depth: 16,
+            sample_rate: 44_100,
+            bitrate: 985_000,
+            channels: 2,
+            size_bytes: 28_000_000,
+            ..Default::default()
+        };
+        assert!(!cd.is_hi_res());
+        assert_eq!(cd.quality_label(), "Lossless");
+        assert_eq!(cd.sample_format_text(), "16-bit / 44.1 kHz");
+        assert_eq!(cd.bitrate_text(), "985 kbps");
+
+        let hires = PlayerTrack {
+            codec: "flac".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            duration_ms: 200_000,
+            size_bytes: 50_000_000,
+            ..Default::default()
+        };
+        assert!(hires.is_hi_res());
+        assert_eq!(hires.quality_label(), "Hi-Res Lossless");
+        assert_eq!(hires.sample_format_text(), "24-bit / 96 kHz");
+        assert_eq!(hires.bitrate_text(), "2000 kbps");
+    }
 }

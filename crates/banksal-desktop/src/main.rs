@@ -8,11 +8,14 @@ use banksal_core::{
     AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, LocalStore, LyricLine,
     PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
+mod tray;
+
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
-    VecModel, Weak,
+    CloseRequestResponse, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer,
+    SharedString, Timer, TimerMode, VecModel, Weak,
 };
 use tokio::runtime::Runtime;
+use tray::{TrayCmd, TrayController, TraySnapshot};
 
 slint::include_modules!();
 
@@ -46,6 +49,7 @@ enum UiMsg {
     },
     OfflineCached(Result<PlayerTrack, String>),
     PlaybackFailed(String),
+    Tray(TrayCmd),
 }
 
 struct UiContext {
@@ -112,6 +116,10 @@ struct AppState {
     shuffle_on: bool,
     auto_advancing: bool,
     disc_angle: f32,
+    tray: TrayController,
+    window_visible: bool,
+    last_tray_playing: bool,
+    last_tray_track_id: String,
 }
 
 impl AppState {
@@ -119,6 +127,17 @@ impl AppState {
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
         audio.set_buffer_ms(settings.buffer_ms);
         audio.set_replay_gain_mode(&settings.replay_gain_mode);
+        let tray = TrayController::spawn(
+            &rt,
+            TraySnapshot {
+                playing: false,
+                title: "Belum ada lagu diputar".into(),
+                artist: "BANKSAL".into(),
+                window_visible: true,
+                background_playback: settings.background_playback,
+            },
+            |cmd| post_ui(UiMsg::Tray(cmd)),
+        );
         let cached_ids = store
             .list_cached_tracks()
             .unwrap_or_default()
@@ -152,6 +171,10 @@ impl AppState {
             shuffle_on: false,
             auto_advancing: false,
             disc_angle: 0.0,
+            tray,
+            window_visible: true,
+            last_tray_playing: false,
+            last_tray_track_id: String::new(),
         }
     }
 
@@ -187,11 +210,33 @@ fn main() -> anyhow::Result<()> {
     bind_callbacks(&ui, &state);
     start_ui_tick_timer(&ui, &state);
 
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.window().on_close_requested(move || {
+            let bg = st.borrow().settings.background_playback;
+            if bg {
+                if let Some(u) = ui_w.upgrade() {
+                    let _ = u.window().hide();
+                }
+                let mut s = st.borrow_mut();
+                s.window_visible = false;
+                sync_tray(&s);
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                st.borrow().audio.stop();
+                let _ = slint::quit_event_loop();
+                CloseRequestResponse::HideWindow
+            }
+        });
+    }
+
     if let Ok(Some(acct)) = store.active_account() {
         connect_with_account(&ui, &state, acct);
     }
 
-    ui.run()?;
+    ui.show()?;
+    slint::run_event_loop_until_quit()?;
     Ok(())
 }
 
@@ -341,8 +386,8 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 let total_ms: u64 = tracks.iter().map(|t| t.duration_ms.max(0) as u64).sum();
                 let spec = tracks
                     .first()
-                    .map(|t| format!("{} FLAC", t.short_spec()))
-                    .unwrap_or_else(|| "FLAC".into());
+                    .map(|t| t.quality_label())
+                    .unwrap_or_else(|| "Lossless".into());
                 s.detail_tracks = tracks;
                 ui.set_detail_tracks(build_track_model(&s, &s.detail_tracks));
                 if count > 0 {
@@ -408,6 +453,43 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             ui.set_status_text(format!("Gagal memutar: {err}").into());
             ui.set_playing(false);
         }
+        UiMsg::Tray(cmd) => match cmd {
+            TrayCmd::ToggleWindow => {
+                let mut s = state.borrow_mut();
+                if s.window_visible {
+                    let _ = ui.window().hide();
+                    s.window_visible = false;
+                } else {
+                    let _ = ui.window().show();
+                    s.window_visible = true;
+                }
+                sync_tray(&s);
+            }
+            TrayCmd::TogglePlay => {
+                toggle_play_or_resume(ui, state);
+            }
+            TrayCmd::NextTrack => {
+                advance_queue(ui, state, 1);
+            }
+            TrayCmd::PrevTrack => {
+                advance_queue(ui, state, -1);
+            }
+            TrayCmd::ToggleBackground => {
+                let next = {
+                    let mut s = state.borrow_mut();
+                    s.settings.background_playback = !s.settings.background_playback;
+                    let _ = s.store.save_settings(&s.settings);
+                    sync_tray(&s);
+                    s.settings.background_playback
+                };
+                ui.set_background_playback(next);
+            }
+            TrayCmd::Quit => {
+                state.borrow().audio.stop();
+                let _ = ui.window().hide();
+                let _ = slint::quit_event_loop();
+            }
+        },
     }
 }
 
@@ -867,25 +949,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_toggle_play(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            let s = st.borrow();
-            let snap = s.audio.snapshot();
-            match snap.status {
-                PlaybackStatus::Playing => {
-                    s.audio.pause();
-                    u.set_playing(false);
-                }
-                PlaybackStatus::Paused => {
-                    s.audio.resume();
-                    u.set_playing(true);
-                }
-                _ => {
-                    drop(s);
-                    let q = st.borrow().queue.clone();
-                    if let Some(i) = st.borrow().queue_index {
-                        start_queue_at(&u, &st, q, i);
-                    }
-                }
-            }
+            toggle_play_or_resume(&u, &st);
         });
     }
 
@@ -1082,6 +1146,16 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             s.settings.depth_aura = aura;
             s.settings.browse_queue_inspector = insp;
             let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_background_playback_changed(move |bg| {
+            let mut s = st.borrow_mut();
+            s.settings.background_playback = bg;
+            let _ = s.store.save_settings(&s.settings);
+            sync_tray(&s);
         });
     }
 
@@ -1328,7 +1402,15 @@ fn start_queue_at(
         let s = state.borrow();
         ui.set_cur_title(track.title.clone().into());
         ui.set_cur_artist(track.artist.to_uppercase().into());
-        ui.set_cur_spec(track.full_spec_line().into());
+        ui.set_cur_spec(track.quality_label().into());
+        ui.set_cur_album_line(track.album.to_uppercase().into());
+        ui.set_cur_quality_badge(track.quality_label().into());
+        ui.set_cur_is_hi_res(track.is_hi_res());
+        ui.set_cur_detail_codec(track.codec_container_text().into());
+        ui.set_cur_detail_sample(track.sample_format_text().into());
+        ui.set_cur_detail_bitrate(track.bitrate_text().into());
+        ui.set_cur_detail_channels(track.channels_text().into());
+        ui.set_cur_detail_size(track.size_text().into());
         ui.set_cur_pos_str(format!("{:02}.", idx + 1).into());
         ui.set_cur_favorite(track.favorite);
         ui.set_time_elapsed("00:00".into());
@@ -1385,6 +1467,51 @@ fn start_queue_at(
             }
         });
     }
+}
+
+fn toggle_play_or_resume(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    let s = state.borrow();
+    let snap = s.audio.snapshot();
+    match snap.status {
+        PlaybackStatus::Playing => {
+            s.audio.pause();
+            ui.set_playing(false);
+            drop(s);
+            sync_tray(&state.borrow());
+        }
+        PlaybackStatus::Paused => {
+            s.audio.resume();
+            ui.set_playing(true);
+            drop(s);
+            sync_tray(&state.borrow());
+        }
+        _ => {
+            let q = s.queue.clone();
+            let idx = s.queue_index;
+            drop(s);
+            if let Some(i) = idx {
+                start_queue_at(ui, state, q, i);
+            }
+        }
+    }
+}
+
+fn sync_tray(state: &AppState) {
+    let snap = state.audio.snapshot();
+    let (title, artist) = state
+        .current_track()
+        .map(|t| (t.title.clone(), t.artist.clone()))
+        .unwrap_or_else(|| ("Belum ada lagu diputar".into(), "BANKSAL".into()));
+    state.tray.update(
+        &state.rt,
+        TraySnapshot {
+            playing: snap.status == PlaybackStatus::Playing,
+            title,
+            artist,
+            window_visible: state.window_visible,
+            background_playback: state.settings.background_playback,
+        },
+    );
 }
 
 fn advance_queue(ui: &MainWindow, state: &Rc<RefCell<AppState>>, delta: isize) {
@@ -1484,19 +1611,31 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
         drain_ui_mailbox();
         let Some(u) = ui_w.upgrade() else { return };
-        let (snap, should_advance) = {
+        let (snap, should_advance, tray_dirty) = {
             let mut s = st.borrow_mut();
             let snap = s.audio.snapshot();
             let is_playing = snap.status == PlaybackStatus::Playing;
             if is_playing && s.settings.spin_disc && !s.settings.reduce_motion {
                 s.disc_angle = (s.disc_angle + 1.1) % 360.0;
             }
+            let cur_id = s
+                .current_track()
+                .map(|t| t.id.clone())
+                .unwrap_or_default();
+            let dirty = is_playing != s.last_tray_playing || cur_id != s.last_tray_track_id;
+            if dirty {
+                s.last_tray_playing = is_playing;
+                s.last_tray_track_id = cur_id;
+            }
             let ended = snap.status == PlaybackStatus::Ended && !s.auto_advancing;
             if ended {
                 s.auto_advancing = true;
             }
-            (snap, ended)
+            (snap, ended, dirty)
         };
+        if tray_dirty {
+            sync_tray(&st.borrow());
+        }
 
         let s = st.borrow();
         let dur_ms = snap.duration_ms.max(
@@ -1553,6 +1692,7 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     ui.set_reduce_motion(state.settings.reduce_motion);
     ui.set_depth_aura(state.settings.depth_aura);
     ui.set_show_inspector(state.settings.browse_queue_inspector);
+    ui.set_background_playback(state.settings.background_playback);
     ui.set_ui_scale_pct(state.settings.ui_scale_pct as i32);
     ui.set_volume(state.settings.volume);
     ui.set_muted(state.settings.muted);
@@ -1656,7 +1796,7 @@ fn build_track_model(state: &AppState, list: &[PlayerTrack]) -> ModelRc<TrackRow
             artist: t.artist.clone().into(),
             album: t.album.clone().into(),
             duration_str: format_ms(t.duration_ms.max(0) as u64).into(),
-            spec: t.short_spec().into(),
+            spec: t.quality_label().into(),
             scope: t.scope.clone().into(),
             favorite: t.favorite,
             cached: state.cached_ids.contains(&t.id),

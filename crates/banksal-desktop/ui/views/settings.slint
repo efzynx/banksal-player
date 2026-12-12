@@ -13,6 +13,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
     in-out property <bool> show-inspector: true;
+    in-out property <bool> background-playback: true;
     in-out property <string> theme-mode: "dark";
     in-out property <int> ui-scale-pct: 100;
     in property <string> active-account-label: "owner";
@@ -25,6 +26,7 @@ export component SettingsView inherits Rectangle {
     callback replay-gain-changed(string);
     callback buffer-ms-changed(int);
     callback anim-toggles-changed(bool, bool, bool, bool);
+    callback background-playback-changed(bool);
     callback theme-selected(string);
     callback ui-scale-changed(int);
     callback clear-cache();
@@ -186,6 +188,20 @@ export component SettingsView inherits Rectangle {
                                 checked <=> show-inspector;
                                 active-color: Theme.accent;
                                 toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, depth-aura, v); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 2px;
+                                Text { text: "Putar di latar belakang (Tray)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                Text { text: "Tetap memutar musik & muncul di taskbar saat jendela ditutup"; color: Theme.soft; font-size: 11.5px; wrap: word-wrap; }
+                            }
+                            SwitchPill {
+                                y: 6px;
+                                checked <=> background-playback;
+                                active-color: Theme.vault;
+                                toggled(v) => { root.background-playback-changed(v); }
                             }
                         }
                     }

@@ -6,7 +6,15 @@ import { TactileRound, SecondaryButton, TrackRow } from "../components.slint";
 export component TurntableView inherits Rectangle {
     in property <string> track-title: "Belum ada lagu diputar";
     in property <string> artist-headline: "BANKSAL";
-    in property <string> spec-line: "FLAC LOSSLESS";
+    in property <string> album-line: "";
+    in property <string> quality-badge: "Lossless";
+    in property <bool> is-hi-res: false;
+    in property <string> detail-codec: "FLAC";
+    in property <string> detail-sample: "—";
+    in property <string> detail-bitrate: "—";
+    in property <string> detail-channels: "2 ch (Stereo)";
+    in property <string> detail-size: "—";
+    in-out property <bool> spec-modal-open: false;
     in property <string> dac-pill: "Default CPAL";
     in property <string> time-elapsed: "00:00";
     in property <string> time-total: "00:00";
@@ -49,7 +57,11 @@ export component TurntableView inherits Rectangle {
         height: parent.height;
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
-                root.close-player();
+                if (root.spec-modal-open) {
+                    root.spec-modal-open = false;
+                } else {
+                    root.close-player();
+                }
                 return accept;
             }
             if (ev.text == " ") {
@@ -398,9 +410,9 @@ export component TurntableView inherits Rectangle {
                         }
                     }
 
-                    // Monumental Artist & Technical Spec
+                    // Monumental Artist & Clickable Quality Pill (Lossless / Hi-Res Lossless)
                     VerticalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         Text {
                             text: artist-headline;
                             color: Theme.ink;
@@ -408,12 +420,40 @@ export component TurntableView inherits Rectangle {
                             font-weight: 800;
                             wrap: word-wrap;
                         }
-                        Text {
-                            text: spec-line;
-                            color: Theme.soft;
-                            font-size: 12px;
-                            font-weight: 600;
-                            overflow: elide;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            if album-line != "" : Text {
+                                text: album-line;
+                                color: Theme.soft;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                height: 24px;
+                                horizontal-stretch: 0;
+                                border-radius: 7px;
+                                background: is-hi-res ? Theme.accent-soft : (spec-ta.has-hover ? Theme.high : Theme.base);
+                                border-width: 1px;
+                                border-color: is-hi-res ? Theme.accent-border : (spec-ta.has-hover ? Theme.accent-border : Theme.border-solid);
+                                spec-ta := TouchArea {
+                                    clicked => { root.spec-modal-open = !root.spec-modal-open; }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 4px;
+                                    Text {
+                                        text: quality-badge;
+                                        color: is-hi-res ? Theme.accent : Theme.ink;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -574,6 +614,106 @@ export component TurntableView inherits Rectangle {
                     spacing: 6px;
                     Text { text: time-elapsed; color: Theme.accent; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                     Text { text: "/ " + time-total; color: Theme.soft; font-size: 14px; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+
+    // Popover / Modal Spek Audio Asli (muncul saat badge Lossless / Hi-Res Lossless diklik)
+    if spec-modal-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: #00000080;
+
+        TouchArea {
+            clicked => { root.spec-modal-open = false; }
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 400px;
+            height: spec-card-col.preferred-height + 8px;
+            border-radius: 22px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border-solid;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: Theme.shadow-card;
+
+            // Cegah klik di dalam kartu ikut menutup backdrop
+            TouchArea {}
+
+            spec-card-col := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                padding: 22px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        height: 26px;
+                        horizontal-stretch: 0;
+                        border-radius: 8px;
+                        background: is-hi-res ? Theme.accent-soft : Theme.base;
+                        border-width: 1px;
+                        border-color: is-hi-res ? Theme.accent-border : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            Text {
+                                text: quality-badge;
+                                color: is-hi-res ? Theme.accent : Theme.ink;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    TactileRound {
+                        btn-size: 30px;
+                        subtle: true;
+                        icon: "close";
+                        clicked => { root.spec-modal-open = false; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text { text: track-title; color: Theme.ink; font-size: 16px; font-weight: 700; overflow: elide; }
+                    Text { text: artist-headline + (album-line != "" ? " · " + album-line : ""); color: Theme.soft; font-size: 12px; overflow: elide; }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                HorizontalLayout {
+                    Text { text: "Format"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-codec; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    Text { text: "Sample Rate & Bit"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-sample; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    Text { text: "Bitrate"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-bitrate; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    Text { text: "Kanal"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-channels; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    Text { text: "Ukuran Berkas"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-size; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    Text { text: "Output Aktif"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: dac-pill; color: Theme.vault; font-size: 12.5px; font-weight: 700; overflow: elide; }
                 }
             }
         }

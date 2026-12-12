@@ -55,7 +55,15 @@ export component MainWindow inherits Window {
     // Now Playing / Turntable state
     in-out property <string> cur-title: "Belum ada lagu diputar";
     in-out property <string> cur-artist: "BANKSAL";
-    in-out property <string> cur-spec: "FLAC LOSSLESS";
+    in-out property <string> cur-spec: "Lossless";
+    in-out property <string> cur-album-line: "";
+    in-out property <string> cur-quality-badge: "Lossless";
+    in-out property <bool> cur-is-hi-res: false;
+    in-out property <string> cur-detail-codec: "FLAC";
+    in-out property <string> cur-detail-sample: "—";
+    in-out property <string> cur-detail-bitrate: "—";
+    in-out property <string> cur-detail-channels: "2 ch (Stereo)";
+    in-out property <string> cur-detail-size: "—";
     in-out property <string> cur-pos-str: "01.";
     in-out property <string> time-elapsed: "00:00";
     in-out property <string> time-total: "00:00";
@@ -83,6 +91,7 @@ export component MainWindow inherits Window {
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
     in-out property <bool> show-inspector: true;
+    in-out property <bool> background-playback: true;
     in-out property <string> theme-mode: "dark";
     in-out property <int> ui-scale-pct: 100;
     in-out property <string> cache-path: "";
@@ -135,6 +144,7 @@ export component MainWindow inherits Window {
     callback replay-gain-changed(string);
     callback buffer-ms-changed(int);
     callback anim-toggles-changed(bool, bool, bool, bool);
+    callback background-playback-changed(bool);
     callback theme-selected(string);
     callback ui-scale-changed(int);
     callback logout();
@@ -206,7 +216,7 @@ export component MainWindow inherits Window {
                 offline-tracks: root.offline-tracks;
                 offline-summary: root.offline-summary;
                 show-inspector: root.show-inspector;
-                dac-footer: "Output · " + root.selected-device + " (" + root.cur-spec + ")";
+                dac-footer: "Output · " + root.selected-device + " (" + root.cur-quality-badge + ")";
                 scope-changed(s) => { root.scope-changed(s); }
                 search-submitted(q) => { root.search-submitted(q); }
                 open-album(i) => { root.open-album(i); }
@@ -236,6 +246,7 @@ export component MainWindow inherits Window {
                 reduce-motion <=> root.reduce-motion;
                 depth-aura <=> root.depth-aura;
                 show-inspector <=> root.show-inspector;
+                background-playback <=> root.background-playback;
                 theme-mode <=> root.theme-mode;
                 ui-scale-pct <=> root.ui-scale-pct;
                 active-account-label: root.profile-username;
@@ -247,6 +258,7 @@ export component MainWindow inherits Window {
                 replay-gain-changed(m) => { root.replay-gain-changed(m); }
                 buffer-ms-changed(ms) => { root.buffer-ms-changed(ms); }
                 anim-toggles-changed(sp, rm, da, ins) => { root.anim-toggles-changed(sp, rm, da, ins); }
+                background-playback-changed(bg) => { root.background-playback-changed(bg); }
                 theme-selected(t) => { root.theme-selected(t); }
                 ui-scale-changed(pct) => { root.ui-scale-changed(pct); }
                 clear-cache => { root.clear-offline-cache(); }
@@ -280,7 +292,7 @@ export component MainWindow inherits Window {
             x: 74px + (content-w - self.width) / 2;
             y: parent.height - 86px;
             title: root.cur-title;
-            subtitle: root.cur-artist + " · " + root.cur-spec;
+            subtitle: root.cur-artist + (root.cur-album-line != "" ? " · " + root.cur-album-line : "") + " · " + root.cur-quality-badge;
             playing: root.playing;
             has-cover: root.has-cover;
             cover: root.cur-cover;
@@ -299,7 +311,14 @@ export component MainWindow inherits Window {
         height: parent.height;
         track-title: root.cur-title;
         artist-headline: root.cur-artist;
-        spec-line: root.cur-spec;
+        album-line: root.cur-album-line;
+        quality-badge: root.cur-quality-badge;
+        is-hi-res: root.cur-is-hi-res;
+        detail-codec: root.cur-detail-codec;
+        detail-sample: root.cur-detail-sample;
+        detail-bitrate: root.cur-detail-bitrate;
+        detail-channels: root.cur-detail-channels;
+        detail-size: root.cur-detail-size;
         dac-pill: root.selected-device;
         time-elapsed: root.time-elapsed;
         time-total: root.time-total;
