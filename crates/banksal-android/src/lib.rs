@@ -98,6 +98,25 @@ impl AppState {
     }
 }
 
+// ─── Kompatibilitas ABI NDK untuk prebuilt Skia ───────────────────────────
+
+/// Prebuilt `libskia.a` (LLVM libc++ 21+) mereferensikan `std::__ndk1::__hash_memory`,
+/// yang belum diekspor oleh `libc++_static.a` pada Android NDK r27/r28.
+#[cfg(target_os = "android")]
+#[unsafe(export_name = "_ZNSt6__ndk113__hash_memoryEPKvm")]
+pub unsafe extern "C" fn ndk_compat_hash_memory(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h as usize
+}
+
 // ─── Titik masuk Android ───────────────────────────────────────────────────
 
 #[cfg(target_os = "android")]
