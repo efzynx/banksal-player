@@ -8,8 +8,10 @@ use banksal_core::{
     AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, HistoryItem, LocalStore,
     LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
+mod media;
 mod tray;
 
+use media::{OsMediaCmd, OsMediaController};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer,
     SharedString, Timer, TimerMode, VecModel, Weak,
@@ -50,6 +52,7 @@ enum UiMsg {
     OfflineCached(Result<PlayerTrack, String>),
     PlaybackFailed(String),
     Tray(TrayCmd),
+    OsMedia(OsMediaCmd),
 }
 
 struct UiContext {
@@ -118,16 +121,28 @@ struct AppState {
     auto_advancing: bool,
     disc_angle: f32,
     tray: TrayController,
+    media: OsMediaController,
     window_visible: bool,
     last_tray_playing: bool,
     last_tray_track_id: String,
+    last_media_status: PlaybackStatus,
+    last_media_track_id: String,
+    media_pos_ticks: u8,
 }
 
 impl AppState {
-    fn new(rt: Arc<Runtime>, store: Arc<LocalStore>, settings: AppSettings) -> Self {
+    fn new(
+        rt: Arc<Runtime>,
+        store: Arc<LocalStore>,
+        settings: AppSettings,
+        window: &slint::Window,
+    ) -> Self {
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
         audio.set_buffer_ms(settings.buffer_ms);
         audio.set_replay_gain_mode(&settings.replay_gain_mode);
+        audio.set_channel_mode(&settings.channel_mode);
+        audio.set_bit_perfect_fixed_volume(settings.bit_perfect_fixed_volume);
+        let media = OsMediaController::start(window, |cmd| post_ui(UiMsg::OsMedia(cmd)));
         let tray = TrayController::spawn(
             &rt,
             TraySnapshot {
@@ -174,9 +189,13 @@ impl AppState {
             auto_advancing: false,
             disc_angle: 0.0,
             tray,
+            media,
             window_visible: true,
             last_tray_playing: false,
             last_tray_track_id: String::new(),
+            last_media_status: PlaybackStatus::Stopped,
+            last_media_track_id: String::new(),
+            media_pos_ticks: 0,
         }
     }
 
@@ -197,6 +216,7 @@ fn main() -> anyhow::Result<()> {
         rt.clone(),
         store.clone(),
         settings,
+        ui.window(),
     )));
 
     UI_CTX.with(|cell| {
@@ -248,6 +268,7 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             ui.set_login_busy(false);
             match res {
                 Ok((cli, acct)) => {
+                    reset_playback_state(ui, state);
                     state.borrow_mut().client = Some(cli);
                     ui.set_logged_in(true);
                     ui.set_show_add_account(false);
@@ -402,11 +423,22 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
         },
         UiMsg::CoversDecoded(items) => {
             let mut s = state.borrow_mut();
+            let cur_hash = s
+                .current_track()
+                .map(|t| t.cover_hash.clone())
+                .unwrap_or_default();
+            let mut cur_updated = false;
             for (h, buf) in items {
+                if !cur_hash.is_empty() && h == cur_hash {
+                    cur_updated = true;
+                }
                 s.cover_cache.insert(h, Image::from_rgba8(buf));
             }
             ui.set_albums(build_album_model(&s));
             sync_current_cover(ui, &s);
+            if cur_updated {
+                sync_os_media_metadata(&mut s);
+            }
         }
         UiMsg::LyricsLoaded {
             track_id,
@@ -489,6 +521,75 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 state.borrow().audio.stop();
                 let _ = ui.window().hide();
                 let _ = slint::quit_event_loop();
+            }
+        },
+        UiMsg::OsMedia(cmd) => match cmd {
+            OsMediaCmd::Play => {
+                let s = state.borrow();
+                let snap = s.audio.snapshot();
+                match snap.status {
+                    PlaybackStatus::Paused => {
+                        s.audio.resume();
+                        ui.set_playing(true);
+                        let pos = snap.position_ms;
+                        drop(s);
+                        let mut s = state.borrow_mut();
+                        sync_tray(&s);
+                        sync_os_media_playback(&mut s, PlaybackStatus::Playing, pos);
+                    }
+                    PlaybackStatus::Playing => {}
+                    _ => {
+                        let q = s.queue.clone();
+                        let idx = s.queue_index;
+                        drop(s);
+                        if let Some(i) = idx {
+                            start_queue_at(ui, state, q, i);
+                        }
+                    }
+                }
+            }
+            OsMediaCmd::Pause => {
+                let s = state.borrow();
+                let snap = s.audio.snapshot();
+                if snap.status == PlaybackStatus::Playing {
+                    s.audio.pause();
+                    ui.set_playing(false);
+                    let pos = snap.position_ms;
+                    drop(s);
+                    let mut s = state.borrow_mut();
+                    sync_tray(&s);
+                    sync_os_media_playback(&mut s, PlaybackStatus::Paused, pos);
+                }
+            }
+            OsMediaCmd::Toggle => toggle_play_or_resume(ui, state),
+            OsMediaCmd::Next => advance_queue(ui, state, 1),
+            OsMediaCmd::Previous => advance_queue(ui, state, -1),
+            OsMediaCmd::Stop => {
+                let s = state.borrow();
+                s.audio.stop();
+                ui.set_playing(false);
+                drop(s);
+                let mut s = state.borrow_mut();
+                sync_tray(&s);
+                sync_os_media_playback(&mut s, PlaybackStatus::Stopped, 0);
+            }
+            OsMediaCmd::SeekToMs(pos_ms) => {
+                let mut s = state.borrow_mut();
+                s.audio.seek_ms(pos_ms);
+                let status = s.audio.snapshot().status;
+                sync_os_media_playback(&mut s, status, pos_ms);
+            }
+            OsMediaCmd::SeekByMs(delta_ms) => {
+                let mut s = state.borrow_mut();
+                let snap = s.audio.snapshot();
+                let target = ((snap.position_ms as i64) + delta_ms).max(0) as u64;
+                let clamped = if snap.duration_ms > 0 {
+                    target.min(snap.duration_ms)
+                } else {
+                    target
+                };
+                s.audio.seek_ms(clamped);
+                sync_os_media_playback(&mut s, snap.status, clamped);
             }
         },
     }
@@ -1118,11 +1219,32 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     {
         let st = state.clone();
+        ui.on_bit_perfect_fixed_changed(move |fixed| {
+            let mut s = st.borrow_mut();
+            s.settings.bit_perfect_fixed_volume = fixed;
+            s.audio.set_bit_perfect_fixed_volume(fixed);
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
         ui.on_replay_gain_changed(move |mode| {
             let mode_s = mode.to_string();
             let mut s = st.borrow_mut();
             s.settings.replay_gain_mode = mode_s.clone();
             s.audio.set_replay_gain_mode(&mode_s);
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_channel_mode_changed(move |mode| {
+            let mode_s = mode.to_string();
+            let mut s = st.borrow_mut();
+            s.settings.channel_mode = mode_s.clone();
+            s.audio.set_channel_mode(&mode_s);
             let _ = s.store.save_settings(&s.settings);
         });
     }
@@ -1165,9 +1287,9 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_logout(move || {
             let Some(u) = ui_w.upgrade() else { return };
+            reset_playback_state(&u, &st);
             let (cli, rt, store) = {
                 let mut s = st.borrow_mut();
-                s.audio.stop();
                 (s.client.take(), s.rt.clone(), s.store.clone())
             };
             if let Ok(Some(act)) = store.active_account() {
@@ -1179,8 +1301,6 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 });
             }
             u.set_logged_in(false);
-            u.set_now_open(false);
-            u.set_playing(false);
             refresh_accounts_and_cache_ui(&u, &st.borrow());
         });
     }
@@ -1190,6 +1310,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_switch_account(move |id| {
             let Some(u) = ui_w.upgrade() else { return };
+            reset_playback_state(&u, &st);
             let store = st.borrow().store.clone();
             if let Ok(Some(acct)) = store.switch_active_account(&id) {
                 connect_with_account(&u, &st, acct);
@@ -1245,6 +1366,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: SavedAccount) {
+    reset_playback_state(ui, state);
     if acct.token.trim().is_empty() {
         ui.set_logged_in(false);
         ui.set_login_server_url(acct.server_url.into());
@@ -1407,7 +1529,7 @@ fn start_queue_at(
     };
 
     {
-        let s = state.borrow();
+        let mut s = state.borrow_mut();
         ui.set_cur_title(track.title.clone().into());
         ui.set_cur_artist(track.artist.to_uppercase().into());
         ui.set_cur_spec(track.quality_label().into());
@@ -1427,6 +1549,8 @@ fn start_queue_at(
         ui.set_playing(true);
         sync_current_cover(ui, &s);
         refresh_track_list_models(ui, &s);
+        sync_os_media_metadata(&mut s);
+        sync_os_media_playback(&mut s, PlaybackStatus::Playing, 0);
     }
 
     if let Ok(Some(local_path)) = store.get_cached_track_path(&track.id) {
@@ -1501,6 +1625,106 @@ fn toggle_play_or_resume(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 start_queue_at(ui, state, q, i);
             }
         }
+    }
+}
+
+fn resolve_cover_uri(state: &AppState, cover_hash: &str) -> Option<String> {
+    if cover_hash.trim().is_empty() {
+        return None;
+    }
+    if let Ok(Some(path)) = state.store.read_or_write_cover(cover_hash, None) {
+        return Some(format!("file://{}", path.to_string_lossy()));
+    }
+    state
+        .client
+        .as_ref()
+        .map(|c| c.resolve_asset_url(&format!("/api/v1/covers/{}", cover_hash)))
+}
+
+fn sync_os_media_metadata(state: &mut AppState) {
+    let cover_uri = state
+        .current_track()
+        .and_then(|t| resolve_cover_uri(state, &t.cover_hash));
+    if let Some((title, artist, album, dur_ms)) = state.current_track().map(|t| {
+        (
+            t.title.clone(),
+            t.artist.clone(),
+            t.album.clone(),
+            t.duration_ms.max(0) as u64,
+        )
+    }) {
+        state.media.set_metadata(
+            &title,
+            &artist,
+            &album,
+            dur_ms,
+            cover_uri.as_deref(),
+        );
+    } else {
+        state.media.set_metadata("", "", "", 0, None);
+    }
+}
+
+fn sync_os_media_playback(state: &mut AppState, status: PlaybackStatus, position_ms: u64) {
+    state.media.set_playback(status, position_ms);
+}
+
+fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    {
+        let mut s = state.borrow_mut();
+        s.audio.stop();
+        s.queue.clear();
+        s.queue_index = None;
+        s.albums.clear();
+        s.detail_tracks.clear();
+        s.collection_tracks.clear();
+        s.favorite_tracks.clear();
+        s.playlists.clear();
+        s.selected_playlist_id.clear();
+        s.top_song_tracks.clear();
+        s.top_song_counts.clear();
+        s.lyrics.clear();
+        s.plain_lyrics.clear();
+        s.auto_advancing = false;
+        s.disc_angle = 0.0;
+        s.last_tray_playing = false;
+        s.last_tray_track_id.clear();
+        s.last_media_status = PlaybackStatus::Stopped;
+        s.last_media_track_id.clear();
+        s.media_pos_ticks = 0;
+
+        ui.set_now_open(false);
+        ui.set_album_open(false);
+        ui.set_playing(false);
+        ui.set_has_cover(false);
+        ui.set_cur_title("".into());
+        ui.set_cur_artist("".into());
+        ui.set_cur_spec("".into());
+        ui.set_cur_album_line("".into());
+        ui.set_cur_quality_badge("Lossless".into());
+        ui.set_cur_is_hi_res(false);
+        ui.set_cur_pos_str("00.".into());
+        ui.set_cur_favorite(false);
+        ui.set_time_elapsed("00:00".into());
+        ui.set_time_total("00:00".into());
+        ui.set_progress(0.0);
+        ui.set_plain_lyrics("".into());
+        ui.set_lyric_lines(ModelRc::new(VecModel::<LyricRowData>::default()));
+        ui.set_albums(ModelRc::new(VecModel::<AlbumCardData>::default()));
+        ui.set_detail_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
+        ui.set_queue_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
+        ui.set_collection_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
+        ui.set_playlists(ModelRc::new(VecModel::<PlaylistRowData>::default()));
+        ui.set_selected_playlist_id("".into());
+        ui.set_selected_playlist_name("".into());
+        ui.set_vault_quota_ratio(0.0);
+        ui.set_vault_quota_pct("0%".into());
+        ui.set_vault_quota_text("0.00 / 0.00 GB · 0%".into());
+        ui.set_audio_pipeline_text("Siap · Menunggu aliran audio".into());
+        apply_listening_stats(ui, &mut s, &[]);
+        sync_tray(&s);
+        sync_os_media_metadata(&mut s);
+        sync_os_media_playback(&mut s, PlaybackStatus::Stopped, 0);
     }
 }
 
@@ -1619,7 +1843,7 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
         drain_ui_mailbox();
         let Some(u) = ui_w.upgrade() else { return };
-        let (snap, should_advance, tray_dirty) = {
+        let (snap, should_advance, tray_dirty, media_sync) = {
             let mut s = st.borrow_mut();
             let snap = s.audio.snapshot();
             let is_playing = snap.status == PlaybackStatus::Playing;
@@ -1633,16 +1857,28 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let dirty = is_playing != s.last_tray_playing || cur_id != s.last_tray_track_id;
             if dirty {
                 s.last_tray_playing = is_playing;
-                s.last_tray_track_id = cur_id;
+                s.last_tray_track_id = cur_id.clone();
             }
+            s.media_pos_ticks = s.media_pos_ticks.wrapping_add(1);
+            let media_status_changed =
+                snap.status != s.last_media_status || cur_id != s.last_media_track_id;
+            if media_status_changed {
+                s.last_media_status = snap.status;
+                s.last_media_track_id = cur_id;
+                s.media_pos_ticks = 0;
+            }
+            let sync_media = media_status_changed || (is_playing && s.media_pos_ticks % 8 == 0);
             let ended = snap.status == PlaybackStatus::Ended && !s.auto_advancing;
             if ended {
                 s.auto_advancing = true;
             }
-            (snap, ended, dirty)
+            (snap, ended, dirty, sync_media)
         };
         if tray_dirty {
             sync_tray(&st.borrow());
+        }
+        if media_sync {
+            sync_os_media_playback(&mut st.borrow_mut(), snap.status, snap.position_ms);
         }
 
         let s = st.borrow();
@@ -1652,6 +1888,7 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 .unwrap_or(0),
         );
         u.set_playing(snap.status == PlaybackStatus::Playing);
+        u.set_audio_pipeline_text(snap.pipeline_summary().into());
         u.set_time_elapsed(format_ms(snap.position_ms).into());
         u.set_time_total(format_ms(dur_ms).into());
         u.set_progress(if dur_ms > 0 {
@@ -1693,8 +1930,10 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     ui.set_audio_devices(ModelRc::new(VecModel::from(names)));
     ui.set_selected_device(selected.into());
     ui.set_exclusive_bit_perfect(state.settings.exclusive_bit_perfect);
+    ui.set_bit_perfect_fixed_volume(state.settings.bit_perfect_fixed_volume);
     ui.set_gapless(state.settings.gapless_playback);
     ui.set_replay_gain_mode(state.settings.replay_gain_mode.clone().into());
+    ui.set_channel_mode(state.settings.channel_mode.clone().into());
     ui.set_buffer_ms(state.settings.buffer_ms as i32);
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);

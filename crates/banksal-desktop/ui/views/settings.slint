@@ -6,9 +6,12 @@ export component SettingsView inherits Rectangle {
     in property <string> selected-device: "Default Output";
     in-out property <bool> device-picker-open: false;
     in-out property <bool> exclusive-bit-perfect: false;
+    in-out property <bool> bit-perfect-fixed-volume: false;
     in-out property <bool> gapless: true;
     in-out property <string> replay-gain-mode: "album";
+    in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
+    in property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in-out property <bool> spin-disc: true;
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
@@ -23,7 +26,9 @@ export component SettingsView inherits Rectangle {
 
     callback device-selected(string);
     callback audio-toggles-changed(bool, bool);
+    callback bit-perfect-fixed-changed(bool);
     callback replay-gain-changed(string);
+    callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
@@ -97,6 +102,20 @@ export component SettingsView inherits Rectangle {
                         }
 
                         HorizontalLayout {
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 2px;
+                                Text { text: "Volume tetap saat Bit-Perfect"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                Text { text: "Bypass slider volume & ReplayGain untuk transparansi penuh"; color: Theme.soft; font-size: 11.5px; }
+                            }
+                            SwitchPill {
+                                y: 6px;
+                                checked <=> bit-perfect-fixed-volume;
+                                active-color: Theme.accent;
+                                toggled(v) => { root.bit-perfect-fixed-changed(v); }
+                            }
+                        }
+
+                        HorizontalLayout {
                             Text { horizontal-stretch: 1; text: "Gapless playback"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                             SwitchPill {
                                 checked <=> gapless;
@@ -137,6 +156,51 @@ export component SettingsView inherits Rectangle {
                                     SecondaryButton { label: "32 ms"; active: buffer-ms == 32; clicked => { buffer-ms = 32; root.buffer-ms-changed(32); } }
                                     SecondaryButton { label: "64 ms"; active: buffer-ms == 64; clicked => { buffer-ms = 64; root.buffer-ms-changed(64); } }
                                     SecondaryButton { label: "128 ms"; active: buffer-ms == 128; clicked => { buffer-ms = 128; root.buffer-ms-changed(128); } }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Channel Output"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SecondaryButton {
+                                        label: "Auto";
+                                        active: channel-mode == "auto";
+                                        clicked => { channel-mode = "auto"; root.channel-mode-changed("auto"); }
+                                    }
+                                    SecondaryButton {
+                                        label: "Stereo";
+                                        active: channel-mode == "stereo";
+                                        clicked => { channel-mode = "stereo"; root.channel-mode-changed("stereo"); }
+                                    }
+                                    SecondaryButton {
+                                        label: "Mono";
+                                        active: channel-mode == "mono";
+                                        clicked => { channel-mode = "mono"; root.channel-mode-changed("mono"); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 6px;
+                                Text { text: "Jalur Sinyal Aktif"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                Rectangle {
+                                    height: 36px; border-radius: 10px;
+                                    background: Theme.surface;
+                                    border-width: 1px; border-color: Theme.border;
+                                    HorizontalLayout {
+                                        padding-left: 12px; padding-right: 12px;
+                                        Text {
+                                            text: root.audio-pipeline-text;
+                                            color: exclusive-bit-perfect ? Theme.accent : Theme.ink;
+                                            font-size: 12px; font-weight: 600;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -14,6 +14,7 @@ export component TurntableView inherits Rectangle {
     in property <string> detail-bitrate: "—";
     in property <string> detail-channels: "2 ch (Stereo)";
     in property <string> detail-size: "—";
+    in property <string> detail-pipeline: "";
     in-out property <bool> spec-modal-open: false;
     in property <string> dac-pill: "Default CPAL";
     in property <string> time-elapsed: "00:00";
@@ -381,6 +382,7 @@ export component TurntableView inherits Rectangle {
 
                     // Stage Topbar
                     HorizontalLayout {
+                        vertical-stretch: 0;
                         spacing: 12px;
                         HorizontalLayout {
                             spacing: 10px;
@@ -412,6 +414,7 @@ export component TurntableView inherits Rectangle {
 
                     // Monumental Artist & Clickable Quality Pill (Lossless / Hi-Res Lossless)
                     VerticalLayout {
+                        vertical-stretch: 0;
                         spacing: 8px;
                         Text {
                             text: artist-headline;
@@ -456,10 +459,13 @@ export component TurntableView inherits Rectangle {
 
                     // Underline Tab Switcher ANTREAN | LIRIK
                     HorizontalLayout {
+                        vertical-stretch: 0;
+                        height: 30px;
                         alignment: start;
                         spacing: 24px;
                         VerticalLayout {
                             horizontal-stretch: 0;
+                            vertical-stretch: 0;
                             spacing: 6px;
                             TouchArea {
                                 clicked => { right-tab = "queue"; }
@@ -477,6 +483,7 @@ export component TurntableView inherits Rectangle {
                         }
                         VerticalLayout {
                             horizontal-stretch: 0;
+                            vertical-stretch: 0;
                             spacing: 6px;
                             TouchArea {
                                 clicked => { right-tab = "lyrics"; }
@@ -497,8 +504,10 @@ export component TurntableView inherits Rectangle {
                     // Queue list or Lyrics sheet
                     if right-tab == "queue" : Flickable {
                         vertical-stretch: 1;
-                        content-height: dq-col.preferred-height;
+                        content-height: max(self.height, dq-col.preferred-height);
                         dq-col := VerticalLayout {
+                            x: 0;
+                            y: 0;
                             width: parent.width;
                             spacing: 4px;
                             for trk[idx] in queue-tracks : TrackRow {
@@ -511,8 +520,10 @@ export component TurntableView inherits Rectangle {
 
                     if right-tab == "lyrics" : Flickable {
                         vertical-stretch: 1;
-                        content-height: lyr-col.preferred-height;
+                        content-height: max(self.height, lyr-col.preferred-height);
                         lyr-col := VerticalLayout {
+                            x: 0;
+                            y: 0;
                             width: parent.width;
                             spacing: 12px;
                             if lyric-lines.length > 0 : VerticalLayout {
@@ -710,6 +721,10 @@ export component TurntableView inherits Rectangle {
                 HorizontalLayout {
                     Text { text: "Output Aktif"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
                     Text { text: dac-pill; color: Theme.vault; font-size: 12.5px; font-weight: 700; overflow: elide; }
+                }
+                if detail-pipeline != "" : HorizontalLayout {
+                    Text { text: "Jalur Sinyal"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
+                    Text { text: detail-pipeline; color: Theme.accent; font-size: 12px; font-weight: 700; overflow: elide; }
                 }
             }
         }

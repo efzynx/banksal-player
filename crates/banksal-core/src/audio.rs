@@ -31,6 +31,33 @@ pub enum PlaybackStatus {
     Error,
 }
 
+/// Mode perutean kanal output audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ChannelMode {
+    Auto = 0,
+    Stereo = 1,
+    Mono = 2,
+}
+
+impl ChannelMode {
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stereo" => Self::Stereo,
+            "mono" => Self::Mono,
+            _ => Self::Auto,
+        }
+    }
+
+    fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Stereo,
+            2 => Self::Mono,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// Snapshot kondisi pemutaran untuk UI Slint.
 #[derive(Debug, Clone)]
 pub struct AudioSnapshot {
@@ -38,9 +65,52 @@ pub struct AudioSnapshot {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub sample_rate: u32,
+    pub source_bit_depth: u32,
     pub channels: u32,
+    pub output_sample_rate: u32,
+    pub output_channels: u32,
+    pub output_format: String,
+    pub bit_perfect_active: bool,
+    pub resampling: bool,
     pub output_device: String,
     pub last_error: Option<String>,
+}
+
+impl AudioSnapshot {
+    /// Ringkasan jalur sinyal aktif (ala Audio Pipeline di BitChord Desktop).
+    pub fn pipeline_summary(&self) -> String {
+        if self.status == PlaybackStatus::Stopped {
+            return format!("Siap · {}", self.output_device);
+        }
+        let src_khz = self.sample_rate as f64 / 1000.0;
+        let out_khz = self.output_sample_rate as f64 / 1000.0;
+        let src_sr = if (src_khz - src_khz.round()).abs() < 0.05 {
+            format!("{} kHz", src_khz.round() as i32)
+        } else {
+            format!("{:.1} kHz", src_khz)
+        };
+        let out_sr = if (out_khz - out_khz.round()).abs() < 0.05 {
+            format!("{} kHz", out_khz.round() as i32)
+        } else {
+            format!("{:.1} kHz", out_khz)
+        };
+        let bits = if self.source_bit_depth > 0 {
+            format!("{}-bit / ", self.source_bit_depth)
+        } else {
+            String::new()
+        };
+        let mode_tag = if self.bit_perfect_active {
+            "Bit-Perfect"
+        } else if self.resampling {
+            "Resampled"
+        } else {
+            "Shared"
+        };
+        format!(
+            "{bits}{src_sr} ({} ch) -> {out_sr} · {} ch · {} [{mode_tag}]",
+            self.channels, self.output_channels, self.output_format
+        )
+    }
 }
 
 /// Sumber audio yang dapat dibuka oleh decoder `symphonia`.
@@ -67,10 +137,17 @@ struct SharedState {
     status: Mutex<PlaybackStatus>,
     last_error: Mutex<Option<String>>,
     output_device: Mutex<String>,
+    output_format: Mutex<String>,
     position_ms: AtomicU64,
     duration_ms: AtomicU64,
     sample_rate: AtomicU32,
+    source_bit_depth: AtomicU32,
     channels: AtomicU32,
+    output_sample_rate: AtomicU32,
+    output_channels: AtomicU32,
+    channel_mode: AtomicU32,
+    exclusive_active: AtomicBool,
+    bit_perfect_fixed_volume: AtomicBool,
     volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
     buffer_ms: AtomicU32,
@@ -83,10 +160,17 @@ impl SharedState {
             status: Mutex::new(PlaybackStatus::Stopped),
             last_error: Mutex::new(None),
             output_device: Mutex::new("Default".to_string()),
+            output_format: Mutex::new("F32".to_string()),
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             sample_rate: AtomicU32::new(44_100),
+            source_bit_depth: AtomicU32::new(16),
             channels: AtomicU32::new(2),
+            output_sample_rate: AtomicU32::new(44_100),
+            output_channels: AtomicU32::new(2),
+            channel_mode: AtomicU32::new(ChannelMode::Auto as u32),
+            exclusive_active: AtomicBool::new(false),
+            bit_perfect_fixed_volume: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             buffer_ms: AtomicU32::new(64),
@@ -235,6 +319,17 @@ impl AudioEngine {
             .store(gain.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn set_channel_mode(&self, mode: &str) {
+        let cm = ChannelMode::from_str_lossy(mode);
+        self.shared.channel_mode.store(cm as u32, Ordering::Relaxed);
+    }
+
+    pub fn set_bit_perfect_fixed_volume(&self, fixed: bool) {
+        self.shared
+            .bit_perfect_fixed_volume
+            .store(fixed, Ordering::Relaxed);
+    }
+
     pub fn play(
         &self,
         input: AudioInput,
@@ -282,6 +377,12 @@ impl AudioEngine {
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {
+        let src_rate = self.shared.sample_rate.load(Ordering::Relaxed);
+        let out_rate = self.shared.output_sample_rate.load(Ordering::Relaxed);
+        let src_ch = self.shared.channels.load(Ordering::Relaxed);
+        let out_ch = self.shared.output_channels.load(Ordering::Relaxed);
+        let exclusive = self.shared.exclusive_active.load(Ordering::Relaxed);
+        let resampling = src_rate != out_rate;
         AudioSnapshot {
             status: self
                 .shared
@@ -291,8 +392,19 @@ impl AudioEngine {
                 .unwrap_or(PlaybackStatus::Stopped),
             position_ms: self.shared.position_ms.load(Ordering::Relaxed),
             duration_ms: self.shared.duration_ms.load(Ordering::Relaxed),
-            sample_rate: self.shared.sample_rate.load(Ordering::Relaxed),
-            channels: self.shared.channels.load(Ordering::Relaxed),
+            sample_rate: src_rate,
+            source_bit_depth: self.shared.source_bit_depth.load(Ordering::Relaxed),
+            channels: src_ch,
+            output_sample_rate: out_rate,
+            output_channels: out_ch,
+            output_format: self
+                .shared
+                .output_format
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "F32".to_string()),
+            bit_perfect_active: exclusive && !resampling && src_ch == out_ch,
+            resampling,
             output_device: self
                 .shared
                 .output_device
@@ -317,6 +429,7 @@ struct ActiveDecoder {
     track_id: u32,
     dst_rate: u32,
     dst_channels: usize,
+    shared: Arc<SharedState>,
     pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
     paused: Arc<AtomicBool>,
     _stream: Stream,
@@ -517,6 +630,7 @@ fn start_playback(
 
     let track_id = track.id;
     let src_rate = track.codec_params.sample_rate.unwrap_or(44_100);
+    let src_bit_depth = track.codec_params.bits_per_sample.unwrap_or(16);
     let src_channels = track
         .codec_params
         .channels
@@ -532,19 +646,46 @@ fn start_playback(
     let decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())?;
 
+    let ch_mode = ChannelMode::from_u32(shared.channel_mode.load(Ordering::Relaxed));
+    let desired_channels: u16 = match ch_mode {
+        ChannelMode::Stereo => 2,
+        ChannelMode::Mono => 1,
+        ChannelMode::Auto => src_channels as u16,
+    };
+
     let (device, dev_name) = pick_output_device(preferred_device.as_deref())?;
-    let (config, sample_format) =
-        select_stream_config(&device, src_rate, src_channels as u16, exclusive_bit_perfect)?;
+    let (config, sample_format) = select_stream_config(
+        &device,
+        src_rate,
+        src_bit_depth,
+        desired_channels,
+        exclusive_bit_perfect,
+    )?;
 
     let dst_rate = config.sample_rate.0;
     let dst_channels = config.channels as usize;
+    let fmt_name = match sample_format {
+        SampleFormat::I16 => "I16",
+        SampleFormat::I32 => "I32",
+        SampleFormat::F32 => "F32",
+        SampleFormat::F64 => "F64",
+        SampleFormat::U16 => "U16",
+        _ => "PCM",
+    };
 
     shared.position_ms.store(0, Ordering::Relaxed);
     shared.duration_ms.store(duration_ms, Ordering::Relaxed);
     shared.sample_rate.store(src_rate, Ordering::Relaxed);
+    shared.source_bit_depth.store(src_bit_depth, Ordering::Relaxed);
     shared.channels.store(src_channels as u32, Ordering::Relaxed);
+    shared.output_sample_rate.store(dst_rate, Ordering::Relaxed);
+    shared.output_channels.store(dst_channels as u32, Ordering::Relaxed);
+    shared.exclusive_active.store(exclusive_bit_perfect, Ordering::Relaxed);
     if let Ok(mut guard) = shared.output_device.lock() {
         *guard = dev_name;
+    }
+    if let Ok(mut guard) = shared.output_format.lock() {
+        *guard = fmt_name.to_string();
     }
 
     let pcm = Arc::new((
@@ -574,6 +715,7 @@ fn start_playback(
         track_id,
         dst_rate,
         dst_channels,
+        shared: shared.clone(),
         pcm,
         paused,
         _stream: stream,
@@ -604,12 +746,14 @@ fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {
                 let frames = decoded.frames();
                 let mut sbuf = SampleBuffer::<f32>::new(frames as u64, spec);
                 sbuf.copy_interleaved_ref(decoded);
-                let out_samples = resample_interleaved(
+                let ch_mode = ChannelMode::from_u32(dec.shared.channel_mode.load(Ordering::Relaxed));
+                let out_samples = route_and_resample_interleaved(
                     sbuf.samples(),
                     spec.rate.max(1),
                     spec.channels.count().max(1),
                     dec.dst_rate,
                     dec.dst_channels,
+                    ch_mode,
                 );
                 let (lock, _) = &*dec.pcm;
                 let mut q = lock.lock().unwrap();
@@ -668,24 +812,66 @@ fn pick_output_device(preferred: Option<&str>) -> anyhow::Result<(cpal::Device, 
 fn select_stream_config(
     device: &cpal::Device,
     src_rate: u32,
-    src_channels: u16,
+    src_bit_depth: u32,
+    desired_channels: u16,
     exclusive_bit_perfect: bool,
 ) -> anyhow::Result<(StreamConfig, SampleFormat)> {
-    if exclusive_bit_perfect {
+    if exclusive_bit_perfect || desired_channels == 1 {
         if let Ok(ranges) = device.supported_output_configs() {
+            let mut best: Option<(i32, StreamConfig, SampleFormat)> = None;
             for range in ranges {
+                let fmt = range.sample_format();
+                if !matches!(
+                    fmt,
+                    SampleFormat::F32
+                        | SampleFormat::F64
+                        | SampleFormat::I32
+                        | SampleFormat::I16
+                        | SampleFormat::U16
+                ) {
+                    continue;
+                }
                 let min_r = range.min_sample_rate().0;
                 let max_r = range.max_sample_rate().0;
-                if src_rate >= min_r
-                    && src_rate <= max_r
-                    && range.channels() >= src_channels
-                {
-                    let fmt = range.sample_format();
-                    let cfg = range
-                        .with_sample_rate(cpal::SampleRate(src_rate))
-                        .config();
-                    return Ok((cfg, fmt));
+                let rate_matches = src_rate >= min_r && src_rate <= max_r;
+                if exclusive_bit_perfect && !rate_matches {
+                    continue;
                 }
+
+                let ch = range.channels();
+                let mut score: i32 = 0;
+                if rate_matches {
+                    score += 1000;
+                }
+                if ch == desired_channels {
+                    score += 500;
+                } else if ch >= desired_channels {
+                    score += 200;
+                }
+                // Prioritaskan format integer presisi tinggi saat Bit-Perfect aktif.
+                score += match (src_bit_depth >= 24, fmt) {
+                    (true, SampleFormat::I32) => 240,
+                    (true, SampleFormat::F32) => 220,
+                    (true, SampleFormat::F64) => 210,
+                    (true, SampleFormat::I16) => 50,
+                    (false, SampleFormat::I16) => 240,
+                    (false, SampleFormat::I32) => 220,
+                    (false, SampleFormat::F32) => 200,
+                    _ => 100,
+                };
+
+                let chosen_rate = if rate_matches {
+                    cpal::SampleRate(src_rate)
+                } else {
+                    range.max_sample_rate()
+                };
+                let cfg = range.with_sample_rate(chosen_rate).config();
+                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                    best = Some((score, cfg, fmt));
+                }
+            }
+            if let Some((_, cfg, fmt)) = best {
+                return Ok((cfg, fmt));
             }
         }
     }
@@ -709,6 +895,24 @@ fn build_cpal_stream(
             config,
             move |data: &mut [f32], _| {
                 fill_audio_buffer(data, &pcm, &paused, &shared, |s| s);
+            },
+            err_fn,
+            None,
+        )?,
+        SampleFormat::F64 => device.build_output_stream(
+            config,
+            move |data: &mut [f64], _| {
+                fill_audio_buffer(data, &pcm, &paused, &shared, |s| s as f64);
+            },
+            err_fn,
+            None,
+        )?,
+        SampleFormat::I32 => device.build_output_stream(
+            config,
+            move |data: &mut [i32], _| {
+                fill_audio_buffer(data, &pcm, &paused, &shared, |s| {
+                    (s.clamp(-1.0, 1.0) as f64 * i32::MAX as f64) as i32
+                });
             },
             err_fn,
             None,
@@ -752,6 +956,10 @@ fn fill_audio_buffer<T: Copy>(
     }
     let gain = if shared.muted.load(Ordering::Relaxed) {
         0.0
+    } else if shared.exclusive_active.load(Ordering::Relaxed)
+        && shared.bit_perfect_fixed_volume.load(Ordering::Relaxed)
+    {
+        1.0
     } else {
         f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
             * f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
@@ -775,18 +983,19 @@ fn fill_audio_buffer<T: Copy>(
     q.played_frames += (consumed_samples / ch) as u64;
 }
 
-/// Adaptasi channel + resampling linier ringan bila laju sampel berkas != perangkat audio OS.
-pub fn resample_interleaved(
+/// Adaptasi channel (`Auto` / `Stereo` / `Mono` downmix) + resampling bila laju sampel != perangkat.
+pub fn route_and_resample_interleaved(
     src: &[f32],
     src_rate: u32,
     src_ch: usize,
     dst_rate: u32,
     dst_ch: usize,
+    mode: ChannelMode,
 ) -> Vec<f32> {
     if src.is_empty() || src_ch == 0 || dst_ch == 0 {
         return Vec::new();
     }
-    if src_rate == dst_rate && src_ch == dst_ch {
+    if mode != ChannelMode::Mono && src_rate == dst_rate && src_ch == dst_ch {
         return src.to_vec();
     }
     let src_frames = src.len() / src_ch;
@@ -803,14 +1012,39 @@ pub fn resample_interleaved(
         let idx1 = (idx0 + 1).min(src_frames - 1);
         let frac = (pos - idx0 as f64) as f32;
 
-        for dc in 0..dst_ch {
-            let sc = if src_ch == 1 { 0 } else { dc.min(src_ch - 1) };
-            let s0 = src[idx0 * src_ch + sc];
-            let s1 = src[idx1 * src_ch + sc];
-            out.push(s0 + (s1 - s0) * frac);
+        if mode == ChannelMode::Mono {
+            let mut m0 = 0.0f32;
+            let mut m1 = 0.0f32;
+            for sc in 0..src_ch {
+                m0 += src[idx0 * src_ch + sc];
+                m1 += src[idx1 * src_ch + sc];
+            }
+            let inv = 1.0 / (src_ch as f32);
+            let val = (m0 * inv) + ((m1 - m0) * inv) * frac;
+            for _ in 0..dst_ch {
+                out.push(val);
+            }
+        } else {
+            for dc in 0..dst_ch {
+                let sc = if src_ch == 1 { 0 } else { dc.min(src_ch - 1) };
+                let s0 = src[idx0 * src_ch + sc];
+                let s1 = src[idx1 * src_ch + sc];
+                out.push(s0 + (s1 - s0) * frac);
+            }
         }
     }
     out
+}
+
+/// Adaptasi channel + resampling linier ringan bila laju sampel berkas != perangkat audio OS.
+pub fn resample_interleaved(
+    src: &[f32],
+    src_rate: u32,
+    src_ch: usize,
+    dst_rate: u32,
+    dst_ch: usize,
+) -> Vec<f32> {
+    route_and_resample_interleaved(src, src_rate, src_ch, dst_rate, dst_ch, ChannelMode::Auto)
 }
 
 struct StreamBufState {
@@ -979,5 +1213,16 @@ mod tests {
         assert!(!is_clean_output_device_name("oss"));
         assert!(!is_clean_output_device_name("dsnoop:CARD=PCH,DEV=0"));
         assert!(!is_clean_output_device_name("surround71:CARD=PCH,DEV=0"));
+    }
+
+    #[test]
+    fn channel_mode_mono_downmixes_stereo() {
+        let src = vec![0.8_f32, 0.2, 0.4, 0.0];
+        let out = route_and_resample_interleaved(&src, 44_100, 2, 44_100, 2, ChannelMode::Mono);
+        assert_eq!(out.len(), 4);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] - 0.5).abs() < 1e-5);
+        assert!((out[2] - 0.2).abs() < 1e-5);
+        assert!((out[3] - 0.2).abs() < 1e-5);
     }
 }
