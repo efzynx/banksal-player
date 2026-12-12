@@ -1,7 +1,31 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
-import { AccountRowData, TrackRowData } from "../types.slint";
-import { SurfaceCard, SecondaryButton, TactileRound, MeterBar, TrackRow } from "../components.slint";
+import { AccountRowData, TopArtistRowData, TopSongRowData } from "../types.slint";
+import { SurfaceCard, SecondaryButton, TactileRound, MeterBar } from "../components.slint";
+
+component KpiTile inherits SurfaceCard {
+    in property <string> label;
+    in property <string> value;
+    in property <string> sub;
+    in property <color> value-color: Theme.ink;
+
+    horizontal-stretch: 1;
+    radius: 18px;
+    height: kpi-col.preferred-height + 8px;
+
+    kpi-col := VerticalLayout {
+        x: 0; y: 0; width: parent.width;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 4px;
+
+        Text { text: label; color: Theme.soft; font-size: 12px; font-weight: 600; overflow: elide; }
+        Text { text: value; color: value-color; font-size: 24px; font-weight: 700; overflow: elide; }
+        Text { text: sub; color: Theme.soft; font-size: 11px; overflow: elide; }
+    }
+}
 
 export component ProfileView inherits Rectangle {
     in property <string> username: "owner";
@@ -9,16 +33,26 @@ export component ProfileView inherits Rectangle {
     in property <string> vault-quota-text: "0 / 1 GB · 0%";
     in property <float> vault-quota-ratio: 0.0;
     in property <[AccountRowData]> accounts;
-    in property <[TrackRowData]> history-tracks;
+
+    // Listening statistics (N04)
+    in property <string> stat-total-plays: "0x";
+    in property <string> stat-total-sub: "0 lagu unik";
+    in property <string> stat-listen-time: "0m";
+    in property <string> stat-listen-sub: "0 artis unik";
+    in property <string> stat-hires-pct: "0%";
+    in property <string> stat-hires-sub: "Hi-Res Lossless";
+    in property <string> stat-top-album: "—";
+    in property <string> stat-top-album-sub: "Belum ada data";
+    in property <[TopArtistRowData]> top-artists;
+    in property <[TopSongRowData]> top-songs;
 
     callback logout();
     callback switch-account(string);
     callback remove-account(string);
     callback add-account();
-    callback play-history-index(int);
-    callback play-all-history();
-    callback clear-history-view();
-    callback refresh-history();
+    callback play-top-song-index(int);
+    callback play-all-top-songs();
+    callback refresh-stats();
 
     background: Theme.canvas;
 
@@ -34,12 +68,13 @@ export component ProfileView inherits Rectangle {
             padding-top: 26px;
             padding-left: 34px;
             padding-right: 34px;
-            padding-bottom: 108px;
+            padding-bottom: 112px;
             spacing: 20px;
 
             HorizontalLayout {
-                Text { horizontal-stretch: 1; text: "Profil"; color: Theme.ink; font-size: 28px; font-weight: 700; }
-                Text { text: account-subtitle; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+                spacing: 12px;
+                Text { horizontal-stretch: 1; text: "Profil & Statistik"; color: Theme.ink; font-size: 28px; font-weight: 700; vertical-alignment: center; }
+                SecondaryButton { label: "Muat ulang"; clicked => { root.refresh-stats(); } }
             }
 
             HorizontalLayout {
@@ -47,7 +82,7 @@ export component ProfileView inherits Rectangle {
 
                 // Left column: Active session + Switch Account (N04)
                 VerticalLayout {
-                    width: 440px;
+                    width: 420px;
                     horizontal-stretch: 0;
                     spacing: 18px;
 
@@ -108,6 +143,7 @@ export component ProfileView inherits Rectangle {
                                 border-width: 1px;
                                 border-color: acct.active ? Theme.accent-border : Theme.border-soft;
                                 HorizontalLayout {
+                                    x: 0; y: 0; width: parent.width; height: parent.height;
                                     padding-left: 12px; padding-right: 12px; spacing: 10px;
                                     Rectangle {
                                         y: (parent.height - self.height) / 2;
@@ -146,24 +182,165 @@ export component ProfileView inherits Rectangle {
                     }
                 }
 
-                // Right column: Play History
-                SurfaceCard {
+                // Right column: Listening Statistics (KPI Row + Top Artis + Top Lagu)
+                VerticalLayout {
                     horizontal-stretch: 1;
-                    height: hist-col.preferred-height + 16px;
-                    hist-col := VerticalLayout {
-                        x: 0; y: 0; width: parent.width;
-                        padding: 22px; spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { horizontal-stretch: 1; text: "Riwayat pemutaran"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
-                            SecondaryButton { icon: "play"; label: "Putar semua"; clicked => { root.play-all-history(); } }
-                            SecondaryButton { label: "Muat ulang"; clicked => { root.refresh-history(); } }
-                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; icon: "delete"; clicked => { root.clear-history-view(); } }
+                    spacing: 16px;
+
+                    // 4 KPI Summary Cards
+                    HorizontalLayout {
+                        spacing: 12px;
+                        KpiTile { label: "Total Putar"; value: stat-total-plays; sub: stat-total-sub; value-color: Theme.ink; }
+                        KpiTile { label: "Waktu Dengar"; value: stat-listen-time; sub: stat-listen-sub; value-color: Theme.accent; }
+                        KpiTile { label: "Dominasi"; value: stat-hires-pct; sub: stat-hires-sub; value-color: Theme.vault; }
+                        KpiTile { label: "Top Album"; value: stat-top-album; sub: stat-top-album-sub; value-color: Theme.ink; }
+                    }
+
+                    // Top Artis + Top Lagu (2 kolom sejajar)
+                    HorizontalLayout {
+                        spacing: 16px;
+
+                        SurfaceCard {
+                            horizontal-stretch: 1;
+                            height: art-col.preferred-height + 16px;
+                            art-col := VerticalLayout {
+                                x: 0; y: 0; width: parent.width;
+                                padding: 20px; spacing: 12px;
+
+                                HorizontalLayout {
+                                    Text { horizontal-stretch: 1; text: "Top artis"; color: Theme.ink; font-size: 17px; font-weight: 700; }
+                                    Text { text: "Jumlah putar"; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
+                                }
+                                Rectangle { height: 1px; background: Theme.border; }
+
+                                if top-artists.length == 0 : Text {
+                                    text: "Belum ada data pemutaran.";
+                                    color: Theme.soft;
+                                    font-size: 12.5px;
+                                }
+
+                                for row in top-artists : VerticalLayout {
+                                    spacing: 5px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            width: 24px;
+                                            horizontal-stretch: 0;
+                                            text: row.rank-str;
+                                            color: row.is-first ? Theme.accent : Theme.soft;
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: row.artist;
+                                            color: Theme.ink;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 0;
+                                            text: row.stat-str;
+                                            color: Theme.soft;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.lowest;
+                                        clip: true;
+                                        Rectangle {
+                                            x: 0; y: 0;
+                                            height: parent.height;
+                                            width: parent.width * max(0.05, min(1.0, row.ratio));
+                                            border-radius: 3px;
+                                            background: row.is-first ? Theme.accent : Theme.vault;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Rectangle { height: 1px; background: Theme.border; }
-                        for trk[idx] in history-tracks : TrackRow {
-                            item: trk;
-                            play-clicked => { root.play-history-index(idx); }
+
+                        SurfaceCard {
+                            horizontal-stretch: 1;
+                            height: song-col.preferred-height + 16px;
+                            song-col := VerticalLayout {
+                                x: 0; y: 0; width: parent.width;
+                                padding: 20px; spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { horizontal-stretch: 1; text: "Top lagu"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                                    SecondaryButton { icon: "play"; label: "Putar Top"; clicked => { root.play-all-top-songs(); } }
+                                }
+                                Rectangle { height: 1px; background: Theme.border; }
+
+                                if top-songs.length == 0 : Text {
+                                    text: "Belum ada data pemutaran.";
+                                    color: Theme.soft;
+                                    font-size: 12.5px;
+                                }
+
+                                for row in top-songs : Rectangle {
+                                    height: 52px;
+                                    border-radius: 12px;
+                                    background: row.active ? Theme.low : (st.has-hover ? Theme.low : transparent);
+                                    border-width: row.active ? 1px : 0px;
+                                    border-color: Theme.accent-border;
+                                    st := TouchArea {
+                                        clicked => { root.play-top-song-index(row.index); }
+                                    }
+                                    HorizontalLayout {
+                                        x: 0; y: 0; width: parent.width; height: parent.height;
+                                        padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                        Text {
+                                            width: 24px;
+                                            horizontal-stretch: 0;
+                                            text: row.rank-str;
+                                            color: row.active || row.is-first ? Theme.accent : Theme.soft;
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text {
+                                                text: row.title;
+                                                color: row.active ? Theme.accent : Theme.ink;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: row.subtitle;
+                                                color: Theme.soft;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Rectangle {
+                                            y: (parent.height - self.height) / 2;
+                                            height: 22px;
+                                            width: pcnt-txt.preferred-width + 14px;
+                                            horizontal-stretch: 0;
+                                            border-radius: 6px;
+                                            background: row.is-first ? Theme.accent-soft : Theme.high;
+                                            pcnt-txt := Text {
+                                                x: 7px;
+                                                y: (parent.height - self.height) / 2;
+                                                text: row.plays-str;
+                                                color: row.is-first ? Theme.accent : Theme.soft;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

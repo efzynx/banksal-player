@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData } from "types.slint";
+import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData } from "types.slint";
 import { SpatialRail, CapsuleBar } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
@@ -7,7 +7,7 @@ import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 
-export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData }
+export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
@@ -105,7 +105,16 @@ export component MainWindow inherits Window {
     in-out property <string> vault-quota-pct: "0%";
     in-out property <float> vault-quota-ratio: 0.0;
     in-out property <[AccountRowData]> saved-accounts: [];
-    in-out property <[TrackRowData]> history-tracks: [];
+    in-out property <string> stat-total-plays: "0x";
+    in-out property <string> stat-total-sub: "0 lagu unik";
+    in-out property <string> stat-listen-time: "0m";
+    in-out property <string> stat-listen-sub: "0 artis unik";
+    in-out property <string> stat-hires-pct: "0%";
+    in-out property <string> stat-hires-sub: "Hi-Res Lossless";
+    in-out property <string> stat-top-album: "—";
+    in-out property <string> stat-top-album-sub: "Belum ada data";
+    in-out property <[TopArtistRowData]> top-artists: [];
+    in-out property <[TopSongRowData]> top-songs: [];
 
     // Callbacks
     callback login-credentials(string, string, string);
@@ -151,10 +160,9 @@ export component MainWindow inherits Window {
     callback switch-account(string);
     callback remove-account(string);
     callback add-account();
-    callback refresh-history();
-    callback play-history-index(int);
-    callback play-all-history();
-    callback clear-history-view();
+    callback refresh-stats();
+    callback play-top-song-index(int);
+    callback play-all-top-songs();
 
     if !logged-in || show-add-account : LoginView {
         width: parent.width;
@@ -272,15 +280,23 @@ export component MainWindow inherits Window {
                 vault-quota-text: root.vault-quota-text;
                 vault-quota-ratio: root.vault-quota-ratio;
                 accounts: root.saved-accounts;
-                history-tracks: root.history-tracks;
+                stat-total-plays: root.stat-total-plays;
+                stat-total-sub: root.stat-total-sub;
+                stat-listen-time: root.stat-listen-time;
+                stat-listen-sub: root.stat-listen-sub;
+                stat-hires-pct: root.stat-hires-pct;
+                stat-hires-sub: root.stat-hires-sub;
+                stat-top-album: root.stat-top-album;
+                stat-top-album-sub: root.stat-top-album-sub;
+                top-artists: root.top-artists;
+                top-songs: root.top-songs;
                 logout => { root.logout(); }
                 switch-account(id) => { root.switch-account(id); }
                 remove-account(id) => { root.remove-account(id); }
                 add-account => { root.add-account(); }
-                refresh-history => { root.refresh-history(); }
-                play-history-index(i) => { root.play-history-index(i); }
-                play-all-history => { root.play-all-history(); }
-                clear-history-view => { root.clear-history-view(); }
+                refresh-stats => { root.refresh-stats(); }
+                play-top-song-index(i) => { root.play-top-song-index(i); }
+                play-all-top-songs => { root.play-all-top-songs(); }
             }
         }
 

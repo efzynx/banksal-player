@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use banksal_core::{
-    AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, LocalStore, LyricLine,
-    PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
+    AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, HistoryItem, LocalStore,
+    LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
 mod tray;
 
@@ -24,7 +24,7 @@ enum UiMsg {
     ProfileDataLoaded {
         favorites: Option<Vec<PlayerTrack>>,
         playlists: Option<Vec<PlaylistSummary>>,
-        history: Option<Vec<PlayerTrack>>,
+        history: Option<Vec<HistoryItem>>,
         quota: Option<VaultQuota>,
     },
     AlbumsLoaded(Result<Vec<AlbumSummary>, String>),
@@ -102,7 +102,8 @@ struct AppState {
     playlists: Vec<PlaylistSummary>,
     selected_playlist_id: String,
     offline_tracks: Vec<PlayerTrack>,
-    history_tracks: Vec<PlayerTrack>,
+    top_song_tracks: Vec<PlayerTrack>,
+    top_song_counts: Vec<usize>,
     queue: Vec<PlayerTrack>,
     queue_index: Option<usize>,
 
@@ -158,7 +159,8 @@ impl AppState {
             playlists: Vec::new(),
             selected_playlist_id: String::new(),
             offline_tracks: Vec::new(),
-            history_tracks: Vec::new(),
+            top_song_tracks: Vec::new(),
+            top_song_counts: Vec::new(),
             queue: Vec::new(),
             queue_index: None,
             lyrics: Vec::new(),
@@ -278,8 +280,7 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 ui.set_playlists(build_playlist_model(&s.playlists));
             }
             if let Some(hist) = history {
-                s.history_tracks = hist;
-                ui.set_history_tracks(build_track_model(&s, &s.history_tracks));
+                apply_listening_stats(ui, &mut s, &hist);
             }
             if let Some(q) = quota {
                 let ratio = if q.quota_bytes > 0 {
@@ -429,7 +430,7 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 .iter_mut()
                 .chain(st.detail_tracks.iter_mut())
                 .chain(st.collection_tracks.iter_mut())
-                .chain(st.history_tracks.iter_mut())
+                .chain(st.top_song_tracks.iter_mut())
             {
                 if t.id == track_id {
                     t.favorite = favorite;
@@ -937,10 +938,10 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
-        ui.on_play_history_index(move |idx| {
+        ui.on_play_top_song_index(move |idx| {
             let Some(u) = ui_w.upgrade() else { return };
-            let hist = st.borrow().history_tracks.clone();
-            start_queue_at(&u, &st, hist, idx as usize);
+            let tracks = st.borrow().top_song_tracks.clone();
+            start_queue_at(&u, &st, tracks, idx as usize);
         });
     }
 
@@ -1210,23 +1211,12 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
-        ui.on_play_all_history(move || {
+        ui.on_play_all_top_songs(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            let hist = st.borrow().history_tracks.clone();
-            if !hist.is_empty() {
-                start_queue_at(&u, &st, hist, 0);
+            let tracks = st.borrow().top_song_tracks.clone();
+            if !tracks.is_empty() {
+                start_queue_at(&u, &st, tracks, 0);
             }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let st = state.clone();
-        ui.on_clear_history_view(move || {
-            let Some(u) = ui_w.upgrade() else { return };
-            let mut s = st.borrow_mut();
-            s.history_tracks.clear();
-            u.set_history_tracks(build_track_model(&s, &s.history_tracks));
         });
     }
 
@@ -1246,7 +1236,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
-        ui.on_refresh_history(move || {
+        ui.on_refresh_stats(move || {
             if let Some(u) = ui_w.upgrade() {
                 load_library_and_profile(&u, &st);
             }
@@ -1290,15 +1280,13 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let (fav_res, pl_res, hist_res, quota_res) = tokio::join!(
             cli.list_favorites(),
             cli.list_playlists(),
-            cli.list_history(40),
+            cli.list_history(200),
             cli.vault_quota()
         );
         post_ui(UiMsg::ProfileDataLoaded {
             favorites: fav_res.ok().map(|f| f.tracks),
             playlists: pl_res.ok().map(|p| p.playlists),
-            history: hist_res
-                .ok()
-                .map(|h| h.history.into_iter().map(|i| i.track).collect()),
+            history: hist_res.ok().map(|h| h.history),
             quota: quota_res.ok(),
         });
     });
@@ -1766,6 +1754,11 @@ fn refresh_track_list_models(ui: &MainWindow, state: &AppState) {
         state.queue_index,
     ));
     ui.set_collection_tracks(build_track_model(state, &state.collection_tracks));
+    ui.set_top_songs(build_top_song_model(
+        state,
+        &state.top_song_tracks,
+        &state.top_song_counts,
+    ));
     let cached = state.store.list_cached_tracks().unwrap_or_default();
     let offline_list: Vec<PlayerTrack> = cached.into_iter().map(|c| c.track).collect();
     ui.set_offline_tracks(build_track_model(state, &offline_list));
@@ -1888,6 +1881,183 @@ fn bytes_gb(b: i64) -> f64 {
     (b.max(0) as f64) / (1024.0 * 1024.0 * 1024.0)
 }
 
+fn format_listen_duration(total_ms: i64) -> String {
+    let mins = (total_ms.max(0) / 60_000) as u64;
+    if mins >= 60 {
+        format!("{}j {}m", mins / 60, mins % 60)
+    } else {
+        format!("{mins}m")
+    }
+}
+
+struct ListeningStats {
+    total_plays: usize,
+    unique_tracks: usize,
+    total_ms: i64,
+    unique_artists: usize,
+    hires_pct: i32,
+    dominance_label: String,
+    top_album: String,
+    top_album_sub: String,
+    top_artists: Vec<(String, usize, i64)>,
+    top_songs: Vec<(PlayerTrack, usize)>,
+}
+
+fn compute_listening_stats(items: &[HistoryItem]) -> ListeningStats {
+    let total_plays = items.len();
+    let mut total_ms: i64 = 0;
+    let mut hires_plays: usize = 0;
+
+    let mut artist_map: HashMap<String, (usize, i64)> = HashMap::new();
+    let mut album_map: HashMap<(String, String), usize> = HashMap::new();
+    let mut song_map: HashMap<String, (PlayerTrack, usize, i64)> = HashMap::new();
+
+    for item in items {
+        let t = &item.track;
+        let ms = if item.duration_played_ms > 0 {
+            item.duration_played_ms
+        } else {
+            t.duration_ms.max(0)
+        };
+        total_ms += ms;
+        if t.is_hi_res() {
+            hires_plays += 1;
+        }
+        let artist_name = if t.artist.trim().is_empty() {
+            "Artis Tidak Diketahui".to_string()
+        } else {
+            t.artist.trim().to_string()
+        };
+        let a_entry = artist_map.entry(artist_name.clone()).or_insert((0, 0));
+        a_entry.0 += 1;
+        a_entry.1 += ms;
+
+        if !t.album.trim().is_empty() {
+            *album_map
+                .entry((t.album.trim().to_string(), artist_name))
+                .or_insert(0) += 1;
+        }
+
+        let s_entry = song_map
+            .entry(t.id.clone())
+            .or_insert_with(|| (t.clone(), 0, 0));
+        s_entry.1 += 1;
+        s_entry.2 += ms;
+    }
+
+    let unique_artists = artist_map.len();
+    let unique_tracks = song_map.len();
+    let hires_pct = if total_plays > 0 {
+        ((hires_plays as f64 / total_plays as f64) * 100.0).round() as i32
+    } else {
+        0
+    };
+    let dominance_label = if total_plays == 0 || hires_plays * 2 >= total_plays {
+        "Hi-Res Lossless".to_string()
+    } else {
+        "Lossless".to_string()
+    };
+
+    let (top_album, top_album_sub) = album_map
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.0.cmp(&a.0.0)))
+        .map(|((alb, art), cnt)| (alb, format!("{art} · {cnt}x")))
+        .unwrap_or_else(|| ("—".to_string(), "Belum ada data".to_string()));
+
+    let mut top_artists: Vec<(String, usize, i64)> = artist_map
+        .into_iter()
+        .map(|(name, (cnt, ms))| (name, cnt, ms))
+        .collect();
+    top_artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    top_artists.truncate(5);
+
+    let mut top_songs_raw: Vec<(PlayerTrack, usize, i64)> =
+        song_map.into_values().collect();
+    top_songs_raw.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    let top_songs = top_songs_raw
+        .into_iter()
+        .take(5)
+        .map(|(t, cnt, _)| (t, cnt))
+        .collect();
+
+    ListeningStats {
+        total_plays,
+        unique_tracks,
+        total_ms,
+        unique_artists,
+        hires_pct,
+        dominance_label,
+        top_album,
+        top_album_sub,
+        top_artists,
+        top_songs,
+    }
+}
+
+fn build_top_song_model(
+    state: &AppState,
+    tracks: &[PlayerTrack],
+    counts: &[usize],
+) -> ModelRc<TopSongRowData> {
+    let active_id = state.current_track().map(|t| t.id.as_str());
+    let rows: Vec<TopSongRowData> = tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| {
+            let cnt = counts.get(idx).copied().unwrap_or(1);
+            TopSongRowData {
+                index: idx as i32,
+                rank_str: format!("{:02}.", idx + 1).into(),
+                title: t.title.clone().into(),
+                subtitle: format!("{} · {}", t.artist, t.quality_label()).into(),
+                plays_str: format!("{cnt}x").into(),
+                is_first: idx == 0,
+                active: active_id == Some(t.id.as_str()),
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn apply_listening_stats(ui: &MainWindow, state: &mut AppState, items: &[HistoryItem]) {
+    let stats = compute_listening_stats(items);
+    ui.set_stat_total_plays(format!("{}x", stats.total_plays).into());
+    ui.set_stat_total_sub(format!("{} lagu unik", stats.unique_tracks).into());
+    ui.set_stat_listen_time(format_listen_duration(stats.total_ms).into());
+    ui.set_stat_listen_sub(format!("{} artis unik", stats.unique_artists).into());
+    ui.set_stat_hires_pct(format!("{}%", stats.hires_pct).into());
+    ui.set_stat_hires_sub(stats.dominance_label.into());
+    ui.set_stat_top_album(stats.top_album.into());
+    ui.set_stat_top_album_sub(stats.top_album_sub.into());
+
+    let max_artist_cnt = stats
+        .top_artists
+        .first()
+        .map(|a| a.1.max(1) as f32)
+        .unwrap_or(1.0);
+    let artist_rows: Vec<TopArtistRowData> = stats
+        .top_artists
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, cnt, ms))| TopArtistRowData {
+            rank_str: format!("{:02}.", idx + 1).into(),
+            artist: name.clone().into(),
+            stat_str: format!("{cnt}x · {}", format_listen_duration(*ms)).into(),
+            ratio: (*cnt as f32) / max_artist_cnt,
+            is_first: idx == 0,
+        })
+        .collect();
+    ui.set_top_artists(ModelRc::new(VecModel::from(artist_rows)));
+
+    state.top_song_tracks = stats.top_songs.iter().map(|(t, _)| t.clone()).collect();
+    state.top_song_counts = stats.top_songs.iter().map(|(_, c)| *c).collect();
+    ui.set_top_songs(build_top_song_model(
+        state,
+        &state.top_song_tracks,
+        &state.top_song_counts,
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1910,5 +2080,44 @@ mod tests {
         assert_eq!(uniq.len(), 3);
         assert_eq!(uniq[idx].id, "t3");
         assert_eq!(idx, 2);
+    }
+
+    #[test]
+    fn compute_listening_stats_aggregates_top_artists_songs_and_hires() {
+        let mk_item = |id: &str, title: &str, artist: &str, album: &str, sr: i32, bd: i32, ms: i64| {
+            HistoryItem {
+                id: 1,
+                played_at: 100,
+                duration_played_ms: ms,
+                source_client: "desktop".into(),
+                track: PlayerTrack {
+                    id: id.into(),
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: album.into(),
+                    codec: "flac".into(),
+                    sample_rate: sr,
+                    bit_depth: bd,
+                    duration_ms: ms,
+                    ..Default::default()
+                },
+            }
+        };
+        let items = vec![
+            mk_item("s1", "bye", "Ariana Grande", "eternal sunshine", 96000, 24, 180_000),
+            mk_item("s1", "bye", "Ariana Grande", "eternal sunshine", 96000, 24, 180_000),
+            mk_item("s1", "bye", "Ariana Grande", "eternal sunshine", 96000, 24, 180_000),
+            mk_item("s2", "Getting Older", "Billie Eilish", "Happier Than Ever", 44100, 16, 240_000),
+        ];
+        let stats = compute_listening_stats(&items);
+        assert_eq!(stats.total_plays, 4);
+        assert_eq!(stats.unique_tracks, 2);
+        assert_eq!(stats.unique_artists, 2);
+        assert_eq!(stats.hires_pct, 75);
+        assert_eq!(stats.top_album, "eternal sunshine");
+        assert_eq!(stats.top_artists[0].0, "Ariana Grande");
+        assert_eq!(stats.top_artists[0].1, 3);
+        assert_eq!(stats.top_songs[0].0.title, "bye");
+        assert_eq!(stats.top_songs[0].1, 3);
     }
 }
