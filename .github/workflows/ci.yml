@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       include_mobile:
-        description: "Ikutkan build Android NDK (mobile masih dalam penundaan)"
+        description: "Ikutkan build APK Android (arm64-v8a)"
         type: boolean
         required: false
         default: false
@@ -25,6 +25,9 @@ jobs:
       - name: Install system audio & font libraries
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
       - run: cargo test -p banksal-core
+      # Mengompilasi `ui/mobile.slint` + logika Android di host, sehingga
+      # regresi UI mobile atau kode non-JNI tertangkap di setiap PR.
+      - run: cargo check -p banksal-android
 
   desktop-build:
     name: Desktop Build (${{ matrix.os }})
@@ -62,8 +65,27 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/
 
+  android-check:
+    name: Android Cross Check (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK & cargo-ndk
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+      - name: Cross-check banksal-android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: cargo ndk -t arm64-v8a check -p banksal-android
+
   android-ndk:
-    name: Android ARM64 NDK Build (Manual Only)
+    name: Android ARM64 APK Build (Manual Only)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_mobile == true }}
     runs-on: ubuntu-latest
     steps:
@@ -81,6 +103,9 @@ jobs:
           sdkmanager "ndk;27.2.12479018"
           cargo install cargo-ndk
       - uses: Swatinem/rust-cache@v2
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
       - name: Compile libbanksal_android.so (arm64-v8a)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
@@ -89,3 +114,11 @@ jobs:
         with:
           name: banksal-android-jniLibs
           path: crates/banksal-android/app/src/main/jniLibs/
+      - name: Assemble APK (debug-signed)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+        run: gradle -p crates/banksal-android assembleRelease -PbanksalVersionName=0.1.0-ci -PbanksalVersionCode=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-android-apk
+          path: crates/banksal-android/app/build/outputs/apk/release/*.apk

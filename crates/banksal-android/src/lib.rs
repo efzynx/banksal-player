@@ -1,63 +1,1460 @@
-#[cfg(target_os = "android")]
-use std::sync::Arc;
+//! Aplikasi Android BANKSAL Player (`N05`–`N08`).
+//!
+//! Lapisan UI memakai `ui/mobile.slint` (dikompilasi lewat `build.rs`), seluruh
+//! logika pustaka/pemutar memakai `banksal-core`, dan pemutaran latar belakang
+//! dijembatani ke `PlayerService` (Java) agar Android bisa menampilkan
+//! MediaSession + notifikasi media tanpa mematikan audio saat aplikasi
+//! ditinggalkan.
+
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 #[cfg(target_os = "android")]
-use banksal_core::{AudioEngine, BanksalClient, LocalStore};
+mod service;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use banksal_core::{
+    AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, CachedTrackEntry,
+    LocalStore, PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode, VaultQuota,
+};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak,
+};
 
 slint::include_modules!();
 
-/// Titik masuk resmi Android NativeActivity melalui backend `slint` + `android-activity`.
+// ─── Kotak surat UI (aman dipanggil dari thread tokio) ──────────────────────
+
+enum UiMsg {
+    LoginDone(Box<Result<(BanksalClient, SavedAccount), String>>),
+    SessionRestored(Box<Result<(BanksalClient, SavedAccount), String>>),
+    Albums(Result<Vec<AlbumSummary>, String>),
+    AlbumDetail(Result<(String, String, Vec<PlayerTrack>), String>),
+    Covers(Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>),
+    Cached(Result<PlayerTrack, String>),
+    CacheChanged,
+    Favorite(Result<(String, bool), String>),
+    Quota(Option<VaultQuota>),
+    Error(String),
+    DebouncedSearch(u64),
+}
+
+struct UiContext {
+    ui: Weak<MobileWindow>,
+    state: Rc<RefCell<AppState>>,
+}
+
+thread_local! {
+    static UI_CTX: RefCell<Option<UiContext>> = const { RefCell::new(None) };
+}
+
+static UI_MAILBOX: Mutex<VecDeque<UiMsg>> = Mutex::new(VecDeque::new());
+
+fn post_ui(msg: UiMsg) {
+    if let Ok(mut q) = UI_MAILBOX.lock() {
+        q.push_back(msg);
+    }
+    let _ = slint::invoke_from_event_loop(drain_ui_mailbox);
+}
+
+/// Perintah dari Java (`PlayerService` + MediaSession) yang harus dijalankan
+/// pada thread UI Slint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCommand {
+    Toggle,
+    Prev,
+    Next,
+    Stop,
+    Play,
+    Pause,
+}
+
+static MEDIA_COMMANDS: Mutex<VecDeque<MediaCommand>> = Mutex::new(VecDeque::new());
+
+/// Dipanggil oleh native method Java saat tombol MediaSession/notifikasi ditekan.
+pub fn push_media_command(cmd: MediaCommand) {
+    if let Ok(mut q) = MEDIA_COMMANDS.lock() {
+        q.push_back(cmd);
+    }
+    let _ = slint::invoke_from_event_loop(drain_ui_mailbox);
+}
+
+// ─── State aplikasi ────────────────────────────────────────────────────────
+
+struct AppState {
+    rt: Arc<tokio::runtime::Runtime>,
+    store: Arc<LocalStore>,
+    audio: Arc<AudioEngine>,
+    client: Option<BanksalClient>,
+    account: Option<SavedAccount>,
+    settings: AppSettings,
+    logged_in: bool,
+
+    albums: Vec<AlbumSummary>,
+    detail_tracks: Vec<PlayerTrack>,
+    detail_album: String,
+    detail_artist: String,
+    offline: Vec<CachedTrackEntry>,
+    covers: HashMap<String, Image>,
+    cached_ids: HashSet<String>,
+    queue: Vec<PlayerTrack>,
+    queue_index: Option<usize>,
+    shuffle_on: bool,
+    repeat_on: bool,
+    auto_advancing: bool,
+    scope: String,
+    query: String,
+    vault: VaultQuota,
+    media_tick: u64,
+    search_epoch: u64,
+    last_media_status: PlaybackStatus,
+    last_media_title: String,
+}
+
+impl AppState {
+    fn current_track(&self) -> Option<&PlayerTrack> {
+        self.queue_index.and_then(|i| self.queue.get(i))
+    }
+
+    fn current_texts(&self) -> (String, String, String, u64) {
+        match self.current_track() {
+            Some(t) => (
+                t.title.clone(),
+                t.artist.clone(),
+                t.album.clone(),
+                t.duration_ms.max(0) as u64,
+            ),
+            None => (
+                "Belum ada lagu".to_string(),
+                "BANKSAL".to_string(),
+                String::new(),
+                0,
+            ),
+        }
+    }
+}
+
+// ─── Titik masuk Android ───────────────────────────────────────────────────
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub fn android_main(app: slint::android::AndroidApp) {
+    service::capture_jvm(&app);
+    let data_dir = app
+        .internal_data_path()
+        .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp"));
     slint::android::init(app).expect("gagal menginisialisasi Slint Android backend");
 
     let rt = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let store = Arc::new(
+        LocalStore::open_in(&data_dir).expect("gagal membuka penyimpanan lokal Android"),
+    );
+    let settings = store.load_settings().unwrap_or_default();
     let ui = MobileWindow::new().expect("gagal membuat MobileWindow");
-    let audio = Arc::new(AudioEngine::start(0.9, false));
 
-    let ui_w = ui.as_weak();
-    let rt_login = rt.clone();
-    ui.on_login(move |server, user, pass| {
-        let srv = server.to_string();
-        let usr = user.to_string();
-        let pwd = pass.to_string();
-        let ui_cb = ui_w.clone();
-        rt_login.spawn(async move {
-            let ok = async {
-                let cli = BanksalClient::new(&srv, None)?;
-                cli.login_and_mint_token(&usr, &pwd, "BANKSAL Android")
-                    .await
-            }
-            .await;
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(u) = ui_cb.upgrade() {
-                    match ok {
-                        Ok(_) => u.set_logged_in(true),
-                        Err(err) => u.set_status_text(err.to_string().into()),
-                    }
-                }
-            });
+    service::request_notification_permission();
+
+    start_app(ui, rt, store, settings);
+}
+
+// ─── Bootstrap bersama (dipakai Android maupun `cargo check` host) ─────────
+
+fn start_app(
+    ui: MobileWindow,
+    rt: Arc<tokio::runtime::Runtime>,
+    store: Arc<LocalStore>,
+    settings: AppSettings,
+) {
+    let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
+    audio.set_channel_mode(&settings.channel_mode);
+    audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
+    audio.set_buffer_ms(settings.buffer_ms);
+    audio.set_replay_gain_mode(&settings.replay_gain_mode);
+
+    let offline = store.list_cached_tracks().unwrap_or_default();
+    let cached_ids: HashSet<String> = offline.iter().map(|c| c.track.id.clone()).collect();
+
+    let state = Rc::new(RefCell::new(AppState {
+        rt,
+        store,
+        audio,
+        client: None,
+        account: None,
+        settings,
+        logged_in: false,
+        albums: Vec::new(),
+        detail_tracks: Vec::new(),
+        detail_album: String::new(),
+        detail_artist: String::new(),
+        offline,
+        covers: HashMap::new(),
+        cached_ids,
+        queue: Vec::new(),
+        queue_index: None,
+        shuffle_on: false,
+        repeat_on: false,
+        auto_advancing: false,
+        scope: "all".to_string(),
+        query: String::new(),
+        vault: VaultQuota::default(),
+        media_tick: 0,
+        search_epoch: 0,
+        last_media_status: PlaybackStatus::Stopped,
+        last_media_title: String::new(),
+    }));
+
+    UI_CTX.with(|cell| {
+        *cell.borrow_mut() = Some(UiContext {
+            ui: ui.as_weak(),
+            state: state.clone(),
         });
     });
 
-    let audio_ctl = audio.clone();
-    ui.on_toggle_play(move || {
-        let snap = audio_ctl.snapshot();
-        if snap.status == banksal_core::PlaybackStatus::Playing {
-            audio_ctl.pause();
-        } else {
-            audio_ctl.resume();
+    bind_callbacks(&ui, &state);
+    sync_settings_to_ui(&ui, &state.borrow());
+    refresh_offline_ui(&ui, &state.borrow());
+    restore_session(&ui, &state);
+    start_tick_timer(&ui, &state);
+
+    ui.run().expect("event loop Android berhenti tak terduga");
+}
+
+/// Pulihkan akun aktif yang tersimpan (token `bks_pat_`) agar pengguna tidak
+/// perlu login ulang setiap aplikasi dibuka.
+fn restore_session(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let stored = state.borrow().store.active_account().ok().flatten();
+    let Some(acct) = stored else {
+        ui.set_status_text("Masuk untuk mulai memutar koleksi lossless.".into());
+        return;
+    };
+    if acct.token.trim().is_empty() {
+        return;
+    }
+
+    let client = match BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
+        Ok(c) => c,
+        Err(err) => {
+            ui.set_status_text(format!("Server tersimpan tidak valid: {err}").into());
+            return;
+        }
+    };
+    ui.set_busy(true);
+
+    let rt = state.borrow().rt.clone();
+    let c = client.clone();
+    rt.spawn(async move {
+        let res = async {
+            let sess = c.get_session().await?;
+            if !sess.authenticated {
+                anyhow::bail!("token tersimpan sudah tidak berlaku");
+            }
+            let mut acct = acct;
+            if let Some(user) = sess.user {
+                acct.username = user.username;
+                acct.tier = user.tier;
+            }
+            Ok::<_, anyhow::Error>((c, acct))
+        }
+        .await
+        .map_err(|e| e.to_string());
+        post_ui(UiMsg::SessionRestored(Box::new(res)));
+    });
+}
+
+fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_login(move |server, user, pass| {
+        let server = server.to_string();
+        let (user, pass) = (user.to_string(), pass.to_string());
+        let Some(u) = ui_w.upgrade() else { return };
+        if server.trim().is_empty() || user.trim().is_empty() || pass.is_empty() {
+            u.set_status_text("Server, username, dan kata sandi wajib diisi.".into());
+            return;
+        }
+        u.set_busy(true);
+        u.set_status_text("Menghubungkan ke server...".into());
+
+        let rt = st.borrow().rt.clone();
+        rt.spawn(async move {
+            let res = async {
+                let client = BanksalClient::new(server.trim(), None)?;
+                let (sess, token) = client
+                    .login_and_mint_token(&user, &pass, "BANKSAL Android")
+                    .await?;
+                let token = token.unwrap_or_default();
+                let user_info = sess.user.clone().unwrap_or_default();
+                let acct = SavedAccount {
+                    id: format!("{}|{}", server.trim(), user_info.username),
+                    server_url: server.trim().to_string(),
+                    username: user_info.username,
+                    tier: user_info.tier,
+                    token_hint: if token.is_empty() {
+                        "sesi browser".to_string()
+                    } else {
+                        token.chars().take(10).collect::<String>() + "…"
+                    },
+                    token,
+                    active: true,
+                };
+                Ok::<_, anyhow::Error>((client, acct))
+            }
+            .await
+            .map_err(|e| e.to_string());
+            post_ui(UiMsg::LoginDone(Box::new(res)));
+        });
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_login_token(move |server, token| {
+        let server = server.to_string();
+        let token = token.trim().to_string();
+        let Some(u) = ui_w.upgrade() else { return };
+        if token.is_empty() {
+            u.set_status_text("Tempel token bks_pat_ terlebih dahulu.".into());
+            return;
+        }
+        u.set_busy(true);
+        u.set_status_text("Memeriksa token...".into());
+
+        let rt = st.borrow().rt.clone();
+        rt.spawn(async move {
+            let res = async {
+                let client = BanksalClient::new(server.trim(), Some(token.clone()))?;
+                let sess = client.get_session().await?;
+                if !sess.authenticated {
+                    anyhow::bail!("token ditolak server");
+                }
+                let user_info = sess.user.clone().unwrap_or_default();
+                let acct = SavedAccount {
+                    id: format!("{}|{}", server.trim(), user_info.username),
+                    server_url: server.trim().to_string(),
+                    username: user_info.username,
+                    tier: user_info.tier,
+                    token_hint: token.chars().take(10).collect::<String>() + "…",
+                    token,
+                    active: true,
+                };
+                Ok::<_, anyhow::Error>((client, acct))
+            }
+            .await
+            .map_err(|e| e.to_string());
+            post_ui(UiMsg::SessionRestored(Box::new(res)));
+        });
+    });
+
+    let ui_w = ui.as_weak();
+    ui.on_set_auth_mode(move |mode| {
+        if let Some(u) = ui_w.upgrade() {
+            u.set_auth_mode(mode);
+            u.set_status_text("".into());
         }
     });
 
-    if let Ok(store) = LocalStore::open_default() {
-        if let Ok((cnt, bytes)) = store.cache_total_bytes() {
-            ui.set_offline_summary(
-                format!("{cnt} FLAC · {:.1} MB", (bytes as f64) / (1024.0 * 1024.0)).into(),
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_refresh_library(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        load_library(&u, &st);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_scope_changed(move |scope| {
+        let Some(u) = ui_w.upgrade() else { return };
+        u.set_scope(scope.clone());
+        st.borrow_mut().scope = scope.to_string();
+        load_library(&u, &st);
+    });
+
+    let st = state.clone();
+    ui.on_search_changed(move |q| {
+        // Debounce: hanya muat ulang bila tidak ada ketikan baru selama 350 ms.
+        let epoch = {
+            let mut s = st.borrow_mut();
+            s.query = q.to_string();
+            s.search_epoch = s.search_epoch.wrapping_add(1);
+            s.search_epoch
+        };
+        let rt = st.borrow().rt.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            post_ui(UiMsg::DebouncedSearch(epoch));
+        });
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_open_album(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        open_album(&u, &st, idx as usize);
+    });
+
+    let ui_w = ui.as_weak();
+    ui.on_close_album(move || {
+        if let Some(u) = ui_w.upgrade() {
+            u.set_album_open(false);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_play_album_track(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let tracks = st.borrow().detail_tracks.clone();
+        play_track_at(&u, &st, tracks, idx.max(0) as usize);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_favorite_track(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let track = st
+            .borrow()
+            .detail_tracks
+            .get(idx.max(0) as usize)
+            .cloned();
+        if let Some(t) = track {
+            toggle_favorite(&u, &st, &t.id, !t.favorite);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_cache_track(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let track = st.borrow().detail_tracks.get(idx.max(0) as usize).cloned();
+        if let Some(t) = track {
+            toggle_cache(&u, &st, t);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_play_offline(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let entries = st.borrow().offline.clone();
+        let tracks: Vec<PlayerTrack> = entries.iter().map(|e| e.track.clone()).collect();
+        play_track_at(&u, &st, tracks, idx.max(0) as usize);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_remove_offline(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let entry = st.borrow().offline.get(idx.max(0) as usize).cloned();
+        if let Some(e) = entry {
+            let store = st.borrow().store.clone();
+            let _ = store.remove_cached_track(&e.track.id);
+            {
+                let mut s = st.borrow_mut();
+                s.cached_ids.remove(&e.track.id);
+                s.offline.retain(|c| c.track.id != e.track.id);
+            }
+            refresh_offline_ui(&u, &st.borrow());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_clear_cache(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        {
+            let s = st.borrow();
+            let _ = s.store.clear_audio_cache();
+        }
+        {
+            let mut s = st.borrow_mut();
+            s.cached_ids.clear();
+            s.offline.clear();
+        }
+        refresh_offline_ui(&u, &st.borrow());
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_play(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        toggle_play(&u, &st);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_next_track(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        advance_queue(&u, &st, 1);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_prev_track(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        advance_queue(&u, &st, -1);
+    });
+
+    let st = state.clone();
+    ui.on_seek(move |ratio| {
+        let elapsed_ms = st
+            .borrow()
+            .current_track()
+            .map(|t| t.duration_ms.max(0) as f64 * ratio.clamp(0.0, 1.0) as f64)
+            .unwrap_or(0.0);
+        let audio = st.borrow().audio.clone();
+        audio.seek_ms(elapsed_ms as u64);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_shuffle(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        let on = {
+            let mut s = st.borrow_mut();
+            s.shuffle_on = !s.shuffle_on;
+            s.shuffle_on
+        };
+        u.set_shuffle_on(on);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_cycle_repeat(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        let on = {
+            let mut s = st.borrow_mut();
+            s.repeat_on = !s.repeat_on;
+            s.repeat_on
+        };
+        u.set_repeat_on(on);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_favorite(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        let cur = st.borrow().current_track().cloned();
+        if let Some(t) = cur {
+            toggle_favorite(&u, &st, &t.id, !t.favorite);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_cache_current(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        if let Some(t) = st.borrow().current_track().cloned() {
+            toggle_cache(&u, &st, t);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_theme(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        let dark = {
+            let mut s = st.borrow_mut();
+            s.settings.theme = match s.settings.theme {
+                ThemeMode::Dark => ThemeMode::Light,
+                _ => ThemeMode::Dark,
+            };
+            let _ = s.store.save_settings(&s.settings);
+            matches!(s.settings.theme, ThemeMode::Dark)
+        };
+        u.global::<Theme>().set_is_dark(dark);
+    });
+
+    let st = state.clone();
+    ui.on_set_bit_perfect(move |on| {
+        let mut s = st.borrow_mut();
+        s.settings.exclusive_bit_perfect = on;
+        s.audio.set_bit_perfect_app_volume(on);
+        s.audio.reconfigure_output(None, on);
+        let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    ui.on_set_gapless(move |on| {
+        let mut s = st.borrow_mut();
+        s.settings.gapless_playback = on;
+        let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    ui.on_set_spin(move |on| {
+        let mut s = st.borrow_mut();
+        s.settings.spin_disc = on;
+        let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    ui.on_set_reduce_motion(move |on| {
+        let mut s = st.borrow_mut();
+        s.settings.reduce_motion = on;
+        let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_stop_playback(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        {
+            let s = st.borrow();
+            s.audio.stop();
+        }
+        stop_media();
+        u.set_playing(false);
+        u.set_progress(0.0);
+        u.set_time_elapsed("00:00".into());
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_logout(move || {
+        let Some(u) = ui_w.upgrade() else { return };
+        {
+            let s = st.borrow();
+            s.audio.stop();
+            if let Some(acct) = &s.account {
+                let _ = s.store.remove_account(&acct.id);
+            }
+        }
+        stop_media();
+        {
+            let mut s = st.borrow_mut();
+            s.client = None;
+            s.account = None;
+            s.queue.clear();
+            s.queue_index = None;
+            s.albums.clear();
+            s.detail_tracks.clear();
+            s.logged_in = false;
+            s.vault = VaultQuota::default();
+        }
+        u.set_logged_in(false);
+        u.set_album_open(false);
+        u.set_now_open(false);
+        u.set_albums(ModelRc::new(VecModel::from(Vec::<AlbumCardData>::new())));
+        u.set_status_text("".into());
+    });
+}
+
+// ─── Alur sesi & pustaka ───────────────────────────────────────────────────
+
+fn apply_session(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, client: BanksalClient, acct: SavedAccount) {
+    {
+        let mut s = state.borrow_mut();
+        s.client = Some(client);
+        s.account = Some(acct.clone());
+        s.logged_in = true;
+        let _ = s.store.upsert_account(acct.clone(), true);
+    }
+    ui.set_logged_in(true);
+    ui.set_busy(false);
+    ui.set_status_text("".into());
+    ui.set_acct_name(acct.username.clone().into());
+    ui.set_acct_tier(
+        if acct.tier.is_empty() {
+            "free".to_string()
+        } else {
+            acct.tier.clone()
+        }
+        .into(),
+    );
+    ui.set_acct_server(acct.server_url.clone().into());
+    load_library(ui, state);
+    load_quota(ui, state);
+}
+
+fn load_quota(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let _ = ui;
+    let (cli, rt) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone())
+    };
+    rt.spawn(async move {
+        let quota = cli.vault_quota().await.ok();
+        post_ui(UiMsg::Quota(quota));
+    });
+}
+
+fn load_library(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let (cli, rt, scope, q) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone(), s.scope.clone(), s.query.clone())
+    };
+    ui.set_library_hint("Memuat pustaka...".into());
+    rt.spawn(async move {
+        let res = cli
+            .list_albums(&scope, &q, "recent", 120, 0)
+            .await
+            .map(|p| p.albums)
+            .map_err(|e| e.to_string());
+        post_ui(UiMsg::Albums(res));
+    });
+}
+
+fn open_album(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, idx: usize) {
+    let album = state.borrow().albums.get(idx).cloned();
+    let Some(album) = album else { return };
+    let (cli, rt, scope) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone(), s.scope.clone())
+    };
+    ui.set_album_open(true);
+    ui.set_album_title(album.album.clone().into());
+    ui.set_album_artist(album.artist.clone().into());
+    ui.set_album_hint("Memuat daftar lagu...".into());
+    ui.set_album_tracks(ModelRc::new(VecModel::from(Vec::<TrackRowData>::new())));
+    {
+        let mut s = state.borrow_mut();
+        s.detail_album = album.album.clone();
+        s.detail_artist = album.artist.clone();
+    }
+
+    let (artist, name) = (album.artist.clone(), album.album.clone());
+    rt.spawn(async move {
+        let res = cli
+            .album_detail(&artist, &name, &scope)
+            .await
+            .map(|d| (name, artist, d.tracks))
+            .map_err(|e| e.to_string());
+        post_ui(UiMsg::AlbumDetail(res));
+    });
+}
+
+// ─── Pemutaran ─────────────────────────────────────────────────────────────
+
+fn dedup_queue_with_target(tracks: Vec<PlayerTrack>, idx: usize) -> (Vec<PlayerTrack>, usize) {
+    if tracks.is_empty() || idx >= tracks.len() {
+        return (tracks, 0);
+    }
+    let target = tracks[idx].id.clone();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(tracks.len());
+    for t in tracks {
+        if seen.insert(t.id.clone()) {
+            unique.push(t);
+        }
+    }
+    let new_idx = unique.iter().position(|t| t.id == target).unwrap_or(0);
+    (unique, new_idx)
+}
+
+fn play_track_at(
+    ui: &MobileWindow,
+    state: &Rc<RefCell<AppState>>,
+    tracks: Vec<PlayerTrack>,
+    idx: usize,
+) {
+    if tracks.is_empty() || idx >= tracks.len() {
+        return;
+    }
+    let (tracks, idx) = dedup_queue_with_target(tracks, idx);
+    let track = tracks[idx].clone();
+
+    let (client, rt, store, audio, exclusive) = {
+        let mut s = state.borrow_mut();
+        s.queue = tracks;
+        s.queue_index = Some(idx);
+        s.auto_advancing = false;
+        (
+            s.client.clone(),
+            s.rt.clone(),
+            s.store.clone(),
+            s.audio.clone(),
+            s.settings.exclusive_bit_perfect,
+        )
+    };
+
+    {
+        let mut s = state.borrow_mut();
+        ui.set_cur_title(track.title.clone().into());
+        ui.set_cur_artist(track.artist.to_uppercase().into());
+        ui.set_favorite(track.favorite);
+        ui.set_playing(true);
+        ui.set_progress(0.0);
+        ui.set_time_elapsed("00:00".into());
+        ui.set_time_total(format_ms(track.duration_ms.max(0) as u64).into());
+        ui.set_cur_cached(s.cached_ids.contains(&track.id));
+        ui.set_cur_dac(
+            format!(
+                "AAudio · {} · {}",
+                track.short_spec(),
+                if exclusive { "Exclusive" } else { "Shared" }
+            )
+            .into(),
+        );
+        sync_current_cover(ui, &s);
+        s.last_media_status = PlaybackStatus::Loading;
+        s.last_media_title = track.title.clone();
+    }
+
+    start_media(&track.title, &track.artist);
+
+    if let Ok(Some(local)) = store.get_cached_track_path(&track.id) {
+        audio.play_at(
+            AudioInput::LocalFile {
+                path: local,
+                codec_hint: track.codec.clone(),
+            },
+            None,
+            exclusive,
+            0,
+        );
+    } else if let Some(c) = client {
+        let (tid, codec) = (track.id.clone(), track.codec.clone());
+        let c_stream = c.clone();
+        rt.spawn(async move {
+            match c_stream.track_stream(&tid).await {
+                Ok(stream) => {
+                    let url = c_stream.resolve_asset_url(&stream.url);
+                    audio.play_at(AudioInput::HttpUrl { url, codec_hint: codec }, None, exclusive, 0);
+                }
+                Err(err) => post_ui(UiMsg::Error(format!("Gagal memutar: {err}"))),
+            }
+        });
+        let c_hist = c;
+        let (tid, dur) = (track.id.clone(), track.duration_ms);
+        rt.spawn(async move {
+            let _ = c_hist.record_history(&tid, dur).await;
+        });
+    }
+}
+
+fn toggle_play(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let (snap, queued, idx) = {
+        let s = state.borrow();
+        (s.audio.snapshot(), s.queue.clone(), s.queue_index)
+    };
+    match snap.status {
+        PlaybackStatus::Playing => {
+            state.borrow().audio.pause();
+            ui.set_playing(false);
+            publish_media(false, snap.position_ms, snap.duration_ms);
+        }
+        PlaybackStatus::Paused | PlaybackStatus::Loading => {
+            state.borrow().audio.resume();
+            ui.set_playing(true);
+            publish_media(true, snap.position_ms, snap.duration_ms);
+        }
+        _ => {
+            if let Some(i) = idx {
+                play_track_at(ui, state, queued, i);
+            }
+        }
+    }
+}
+
+fn advance_queue(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, delta: isize) {
+    let (queue, next) = {
+        let s = state.borrow();
+        let len = s.queue.len();
+        if len == 0 {
+            return;
+        }
+        let cur = s.queue_index.unwrap_or(0);
+        let target = if s.shuffle_on {
+            // Pilih acak selain lagu aktif bila ada lebih dari satu lagu.
+            let mut pick = cur;
+            if len > 1 {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(0);
+                pick = seed % len;
+                if pick == cur {
+                    pick = (pick + 1) % len;
+                }
+            }
+            pick
+        } else if delta >= 0 {
+            let nxt = cur as isize + delta;
+            if nxt >= len as isize {
+                if s.repeat_on {
+                    0
+                } else {
+                    return;
+                }
+            } else {
+                nxt as usize
+            }
+        } else {
+            let prv = cur as isize + delta;
+            if prv < 0 {
+                0
+            } else {
+                prv as usize
+            }
+        };
+        (s.queue.clone(), target)
+    };
+    play_track_at(ui, state, queue, next);
+}
+
+fn toggle_favorite(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, track_id: &str, target: bool) {
+    let (cli, rt) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone())
+    };
+    let id = track_id.to_string();
+    let _ = ui;
+    rt.spawn(async move {
+        let res = cli
+            .set_favorite(&id, target)
+            .await
+            .map(|_| (id, target))
+            .map_err(|e| e.to_string());
+        post_ui(UiMsg::Favorite(res));
+    });
+}
+
+fn toggle_cache(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, track: PlayerTrack) {
+    let already = state.borrow().cached_ids.contains(&track.id);
+    if already {
+        {
+            let s = state.borrow();
+            let _ = s.store.remove_cached_track(&track.id);
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.cached_ids.remove(&track.id);
+            s.offline.retain(|c| c.track.id != track.id);
+        }
+        ui.set_cur_cached(false);
+        refresh_offline_ui(ui, &state.borrow());
+        return;
+    }
+
+    let (cli, rt, store) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone(), s.store.clone())
+    };
+    ui.set_library_hint(format!("Mengunduh {}...", track.title).into());
+    rt.spawn(async move {
+        let res = async {
+            let stream = cli.track_stream(&track.id).await?;
+            let bytes = cli.download_stream_bytes(&stream).await?;
+            store.store_cached_audio(&track, &bytes)?;
+            Ok::<_, anyhow::Error>(track)
+        }
+        .await
+        .map_err(|e| e.to_string());
+        post_ui(UiMsg::Cached(res));
+    });
+}
+
+fn sync_current_cover(ui: &MobileWindow, state: &AppState) {
+    if let Some(t) = state.current_track() {
+        if let Some(img) = state.covers.get(&t.cover_hash) {
+            ui.set_cur_cover(img.clone());
+            ui.set_has_cover(true);
+            return;
+        }
+    }
+    ui.set_has_cover(false);
+}
+
+// ─── Timer UI ──────────────────────────────────────────────────────────────
+
+fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let timer = Timer::default();
+    let ui_w = ui.as_weak();
+    let st = state.clone();
+
+    timer.start(TimerMode::Repeated, Duration::from_millis(400), move || {
+        drain_ui_mailbox();
+        let Some(u) = ui_w.upgrade() else { return };
+        let (snap, ended) = {
+            let mut s = st.borrow_mut();
+            let snap = s.audio.snapshot();
+            let ended = snap.status == PlaybackStatus::Ended && !s.auto_advancing;
+            if ended {
+                s.auto_advancing = true;
+            }
+            s.media_tick = s.media_tick.wrapping_add(1);
+            (snap, ended)
+        };
+
+        let dur_ms = snap.duration_ms.max(
+            st.borrow()
+                .current_track()
+                .map(|t| t.duration_ms.max(0) as u64)
+                .unwrap_or(0),
+        );
+        u.set_playing(snap.status == PlaybackStatus::Playing);
+        u.set_time_elapsed(format_ms(snap.position_ms).into());
+        u.set_time_total(format_ms(dur_ms).into());
+        u.set_progress(if dur_ms > 0 {
+            (snap.position_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        });
+        if let Some(err) = snap.last_error.clone() {
+            u.set_status_text(err.into());
+        }
+
+        // Perbarui MediaSession tiap ~1,2 detik dan langsung saat status berubah.
+        let status_changed = snap.status != st.borrow().last_media_status;
+        let tick = st.borrow().media_tick;
+        if status_changed || (snap.status == PlaybackStatus::Playing && tick % 3 == 0) {
+            st.borrow_mut().last_media_status = snap.status;
+            publish_media(
+                snap.status == PlaybackStatus::Playing,
+                snap.position_ms,
+                dur_ms,
             );
+        }
+
+        if ended {
+            advance_queue(&u, &st, 1);
+        }
+    });
+    std::mem::forget(timer);
+}
+
+// ─── Sinkronisasi UI ───────────────────────────────────────────────────────
+
+fn refresh_offline_ui(ui: &MobileWindow, state: &AppState) {
+    let total_bytes: i64 = state.offline.iter().map(|c| c.size_bytes.max(0)).sum();
+    ui.set_offline_summary(
+        format!("{} FLAC · {}", state.offline.len(), format_bytes(total_bytes)).into(),
+    );
+    ui.set_offline_ratio((total_bytes as f32 / (2.0 * 1024.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0));
+    ui.set_cache_dir(state.store.cache_dir_display().into());
+    ui.set_offline_tracks(build_offline_model(state));
+}
+
+fn sync_settings_to_ui(ui: &MobileWindow, state: &AppState) {
+    ui.global::<Theme>()
+        .set_is_dark(matches!(state.settings.theme, ThemeMode::Dark | ThemeMode::System));
+    ui.set_bit_perfect(state.settings.exclusive_bit_perfect);
+    ui.set_gapless(state.settings.gapless_playback);
+    ui.set_spin_disc(state.settings.spin_disc);
+    ui.set_reduce_motion(state.settings.reduce_motion);
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    apply_quota_ui(ui, &state.vault);
+}
+
+fn apply_quota_ui(ui: &MobileWindow, quota: &VaultQuota) {
+    ui.set_vault_tier(
+        if quota.tier.is_empty() {
+            "free".to_string()
+        } else {
+            quota.tier.clone()
+        }
+        .into(),
+    );
+    ui.set_vault_usage(
+        format!(
+            "{} / {}",
+            format_bytes(quota.used_bytes),
+            format_bytes(quota.quota_bytes)
+        )
+        .into(),
+    );
+    ui.set_vault_ratio(if quota.quota_bytes > 0 {
+        (quota.used_bytes as f32 / quota.quota_bytes as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    });
+}
+
+fn sync_after_media_toggle(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let (status, pos, dur) = {
+        let s = state.borrow();
+        let snap = s.audio.snapshot();
+        (snap.status, snap.position_ms, snap.duration_ms)
+    };
+    ui.set_playing(status == PlaybackStatus::Playing);
+    publish_media(status == PlaybackStatus::Playing, pos, dur);
+}
+
+// ─── Kotak surat: penerapan pesan ─────────────────────────────────────────
+
+fn drain_ui_mailbox() {
+    let msgs: Vec<UiMsg> = {
+        let Ok(mut q) = UI_MAILBOX.lock() else { return };
+        q.drain(..).collect()
+    };
+    let cmds: Vec<MediaCommand> = {
+        let Ok(mut q) = MEDIA_COMMANDS.lock() else { return };
+        q.drain(..).collect()
+    };
+    if msgs.is_empty() && cmds.is_empty() {
+        return;
+    }
+
+    UI_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else { return };
+        let Some(ui) = ctx.ui.upgrade() else { return };
+        let state = ctx.state.clone();
+
+        for msg in msgs {
+            handle_ui_msg(&ui, &state, msg);
+        }
+        for cmd in cmds {
+            match cmd {
+                MediaCommand::Toggle => toggle_play(&ui, &state),
+                MediaCommand::Play => {
+                    let s = state.borrow();
+                    s.audio.resume();
+                    drop(s);
+                    sync_after_media_toggle(&ui, &state);
+                }
+                MediaCommand::Pause => {
+                    let s = state.borrow();
+                    s.audio.pause();
+                    drop(s);
+                    sync_after_media_toggle(&ui, &state);
+                }
+                MediaCommand::Next => advance_queue(&ui, &state, 1),
+                MediaCommand::Prev => advance_queue(&ui, &state, -1),
+                MediaCommand::Stop => {
+                    state.borrow().audio.stop();
+                    stop_media();
+                    ui.set_playing(false);
+                    ui.set_progress(0.0);
+                }
+            }
+        }
+    });
+}
+
+fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
+    match msg {
+        UiMsg::LoginDone(res) | UiMsg::SessionRestored(res) => match *res {
+            Ok((client, acct)) => apply_session(ui, state, client, acct),
+            Err(err) => {
+                ui.set_busy(false);
+                ui.set_logged_in(false);
+                ui.set_status_text(err.into());
+            }
+        },
+        UiMsg::Albums(res) => match res {
+            Ok(albums) => {
+                let hashes: Vec<String> = albums
+                    .iter()
+                    .map(|a| a.cover_hash.clone())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                ui.set_library_hint(if albums.is_empty() {
+                    "Belum ada album pada filter ini.".to_string()
+                } else {
+                    String::new()
+                }
+                .into());
+                state.borrow_mut().albums = albums;
+                refresh_album_model(ui, &state.borrow());
+                prefetch_covers(state, hashes);
+            }
+            Err(err) => {
+                ui.set_library_hint(format!("Gagal memuat pustaka: {err}").into());
+            }
+        },
+        UiMsg::AlbumDetail(res) => match res {
+            Ok((album, artist, tracks)) => {
+                {
+                    let mut s = state.borrow_mut();
+                    s.detail_album = album.clone();
+                    s.detail_artist = artist.clone();
+                    s.detail_tracks = tracks.clone();
+                }
+                ui.set_album_title(album.into());
+                ui.set_album_artist(artist.into());
+                ui.set_album_hint(format!("{} lagu", tracks.len()).into());
+                ui.set_album_tracks(build_track_model(&state.borrow(), &tracks));
+                let hashes: Vec<String> = tracks
+                    .iter()
+                    .map(|t| t.cover_hash.clone())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                prefetch_covers(state, hashes);
+            }
+            Err(err) => ui.set_album_hint(format!("Gagal memuat album: {err}").into()),
+        },
+        UiMsg::Covers(batch) => {
+            let mut s = state.borrow_mut();
+            for (hash, buf) in batch {
+                s.covers.insert(hash, Image::from_rgba8(buf));
+            }
+            sync_current_cover(ui, &s);
+            refresh_album_model(ui, &s);
+            let tracks = s.detail_tracks.clone();
+            ui.set_album_tracks(build_track_model(&s, &tracks));
+        }
+        UiMsg::Cached(res) => match res {
+            Ok(track) => {
+                ui.set_library_hint(format!("{} tersimpan untuk offline.", track.title).into());
+                reload_offline(state);
+                ui.set_cur_cached(true);
+                refresh_offline_ui(ui, &state.borrow());
+                refresh_album_tracks(ui, state);
+            }
+            Err(err) => ui.set_library_hint(format!("Gagal menyimpan offline: {err}").into()),
+        },
+        UiMsg::CacheChanged => {
+            reload_offline(state);
+            refresh_offline_ui(ui, &state.borrow());
+        }
+        UiMsg::Favorite(res) => match res {
+            Ok((id, fav)) => {
+                {
+                    let mut s = state.borrow_mut();
+                    for t in s.detail_tracks.iter_mut() {
+                        if t.id == id {
+                            t.favorite = fav;
+                        }
+                    }
+                    for t in s.queue.iter_mut() {
+                        if t.id == id {
+                            t.favorite = fav;
+                        }
+                    }
+                    let is_current = s.current_track().map(|t| t.id == id).unwrap_or(false);
+                    if is_current {
+                        ui.set_favorite(fav);
+                    }
+                }
+                refresh_album_tracks(ui, state);
+            }
+            Err(err) => ui.set_status_text(format!("Gagal memperbarui favorit: {err}").into()),
+        },
+        UiMsg::Quota(quota) => {
+            if let Some(q) = quota {
+                state.borrow_mut().vault = q.clone();
+                apply_quota_ui(ui, &q);
+            }
+        }
+        UiMsg::Error(err) => ui.set_status_text(err.into()),
+        UiMsg::DebouncedSearch(epoch) => {
+            if state.borrow().search_epoch == epoch {
+                load_library(ui, state);
+            }
+        }
+    }
+}
+
+fn reload_offline(state: &Rc<RefCell<AppState>>) {
+    let mut s = state.borrow_mut();
+    let entries = s.store.list_cached_tracks().unwrap_or_default();
+    s.cached_ids = entries.iter().map(|c| c.track.id.clone()).collect();
+    s.offline = entries;
+}
+
+fn refresh_album_tracks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let tracks = state.borrow().detail_tracks.clone();
+    ui.set_album_tracks(build_track_model(&state.borrow(), &tracks));
+}
+
+fn prefetch_covers(state: &Rc<RefCell<AppState>>, hashes: Vec<String>) {
+    let (cli, rt, store, missing) = {
+        let mut s = state.borrow_mut();
+        let Some(c) = s.client.clone() else { return };
+        let mut todo = Vec::new();
+        for h in hashes {
+            if h.is_empty() || s.covers.contains_key(&h) || todo.contains(&h) {
+                continue;
+            }
+            if let Ok(Some(path)) = s.store.read_or_write_cover(&h, None) {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if let Some(buf) = decode_pixel_buffer(&bytes) {
+                        s.covers.insert(h.clone(), Image::from_rgba8(buf));
+                        continue;
+                    }
+                }
+            }
+            todo.push(h);
+        }
+        (c, s.rt.clone(), s.store.clone(), todo)
+    };
+    if missing.is_empty() {
+        return;
+    }
+    rt.spawn(async move {
+        let mut batch = Vec::new();
+        for h in missing.into_iter().take(30) {
+            if let Ok(bytes) = cli.fetch_cover_bytes(&h).await {
+                let _ = store.read_or_write_cover(&h, Some(&bytes));
+                if let Some(buf) = decode_pixel_buffer(&bytes) {
+                    batch.push((h, buf));
+                }
+            }
+        }
+        if !batch.is_empty() {
+            post_ui(UiMsg::Covers(batch));
+        }
+    });
+}
+
+// ─── Model Slint ───────────────────────────────────────────────────────────
+
+fn refresh_album_model(ui: &MobileWindow, state: &AppState) {
+    let rows: Vec<AlbumCardData> = state
+        .albums
+        .iter()
+        .map(|a| {
+            let img = state.covers.get(&a.cover_hash).cloned();
+            AlbumCardData {
+                album: a.album.clone().into(),
+                artist: a.artist.clone().into(),
+                year: a.year,
+                spec: if a.scope == "personal" {
+                    "Vault".to_string()
+                } else {
+                    a.track_count.to_string() + " lagu"
+                }
+                .into(),
+                scope: a.scope.clone().into(),
+                track_count: a.track_count as i32,
+                has_cover: img.is_some(),
+                cover: img.unwrap_or_default(),
+            }
+        })
+        .collect();
+    ui.set_albums(ModelRc::new(VecModel::from(rows)));
+}
+
+fn build_track_model(state: &AppState, list: &[PlayerTrack]) -> ModelRc<TrackRowData> {
+    let active_id = state.current_track().map(|t| t.id.clone());
+    let rows: Vec<TrackRowData> = list
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TrackRowData {
+            index: i as i32,
+            id: t.id.clone().into(),
+            title: t.title.clone().into(),
+            artist: t.artist.clone().into(),
+            album: t.album.clone().into(),
+            duration_str: format_ms(t.duration_ms.max(0) as u64).into(),
+            spec: t.short_spec().into(),
+            scope: t.scope.clone().into(),
+            favorite: t.favorite,
+            cached: state.cached_ids.contains(&t.id),
+            active: active_id.as_deref() == Some(t.id.as_str()),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn build_offline_model(state: &AppState) -> ModelRc<TrackRowData> {
+    let active_id = state.current_track().map(|t| t.id.clone());
+    let rows: Vec<TrackRowData> = state
+        .offline
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let t = &entry.track;
+            TrackRowData {
+                index: i as i32,
+                id: t.id.clone().into(),
+                title: t.title.clone().into(),
+                artist: t.artist.clone().into(),
+                album: t.album.clone().into(),
+                duration_str: format_bytes(entry.size_bytes).into(),
+                spec: t.short_spec().into(),
+                scope: t.scope.clone().into(),
+                favorite: t.favorite,
+                cached: true,
+                active: active_id.as_deref() == Some(t.id.as_str()),
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn decode_pixel_buffer(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        rgba.as_raw(),
+        w,
+        h,
+    ))
+}
+
+fn format_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+fn format_bytes(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GB", b / (1024.0 * 1024.0 * 1024.0))
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.0} MB", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.0} KB", b / 1024.0)
+    }
+}
+
+// ─── MediaSession / foreground service facade ─────────────────────────────
+
+#[cfg(target_os = "android")]
+fn start_media(title: &str, artist: &str) {
+    service::start_foreground(title, artist);
+}
+
+#[cfg(not(target_os = "android"))]
+fn start_media(_title: &str, _artist: &str) {}
+
+#[cfg(target_os = "android")]
+fn publish_media(playing: bool, position_ms: u64, duration_ms: u64) {
+    service::publish_state(playing, position_ms as i64, duration_ms as i64);
+}
+
+#[cfg(not(target_os = "android"))]
+fn publish_media(_playing: bool, _position_ms: u64, _duration_ms: u64) {}
+
+#[cfg(target_os = "android")]
+fn stop_media() {
+    service::stop_foreground();
+}
+
+#[cfg(not(target_os = "android"))]
+fn stop_media() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> PlayerTrack {
+        PlayerTrack {
+            id: id.to_string(),
+            title: format!("Track {id}"),
+            ..Default::default()
         }
     }
 
-    ui.run().expect("event loop Android berhenti tak terduga");
+    #[test]
+    fn dedup_queue_keeps_target_index() {
+        let tracks = vec![track("a"), track("b"), track("a"), track("c")];
+        let (unique, idx) = dedup_queue_with_target(tracks, 2);
+        assert_eq!(unique.len(), 3);
+        assert_eq!(unique[idx].id, "a");
+    }
+
+    #[test]
+    fn format_bytes_is_human_readable() {
+        assert_eq!(format_bytes(0), "0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5 MB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn format_ms_pads_minutes_and_seconds() {
+        assert_eq!(format_ms(0), "00:00");
+        assert_eq!(format_ms(65_000), "01:05");
+    }
 }

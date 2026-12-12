@@ -17,9 +17,35 @@ android {
         }
     }
 
+    // Rilis resmi memakai keystore permanen (env var), build lokal/CI beta
+    // otomatis jatuh ke keystore debug.
+    signingConfigs {
+        val keystorePath = System.getenv("BANKSAL_ANDROID_KEYSTORE")
+        if (!keystorePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("BANKSAL_ANDROID_STORE_PASSWORD")
+                keyAlias = System.getenv("BANKSAL_ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("BANKSAL_ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
         }
     }
 }
