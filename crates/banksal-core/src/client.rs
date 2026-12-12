@@ -290,16 +290,26 @@ impl BanksalClient {
         album: &str,
         scope: &str,
     ) -> Result<AlbumDetailResponse, ApiError> {
-        let mut url = self.base_url.clone();
-        {
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-            segs.extend(["api", "v1", "library", "albums", artist, album]);
-        }
-        url.query_pairs_mut().append_pair("scope", scope);
-        self.send_json::<AlbumDetailResponse, ()>(Method::GET, url, None)
-            .await
+        let mut all_tracks = Vec::new();
+        let mut offset = 0u32;
+        let limit = 200u32;
+        let total = loop {
+            let page = self
+                .list_tracks(scope, "", artist, album, limit, offset)
+                .await?;
+            let got = page.tracks.len();
+            all_tracks.extend(page.tracks);
+            if got == 0 || (all_tracks.len() as i64) >= page.total || (got as u32) < limit {
+                break page.total;
+            }
+            offset += got as u32;
+        };
+        Ok(AlbumDetailResponse {
+            artist: artist.to_string(),
+            album: album.to_string(),
+            total: total.max(all_tracks.len() as i64),
+            tracks: all_tracks,
+        })
     }
 
     pub async fn track_stream(&self, track_id: &str) -> Result<StreamResponse, ApiError> {
@@ -565,5 +575,41 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.albums[0].album, "AM");
         assert_eq!(page.albums[0].artist, "Arctic Monkeys");
+    }
+
+    #[tokio::test]
+    async fn client_album_detail_queries_library_tracks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req_text.contains("GET /api/v1/library/tracks?"));
+            assert!(req_text.contains("artist=Billie+Eilish"));
+            assert!(req_text.contains("album=Happier+Than+Ever"));
+
+            let body = r#"{"tracks":[{"id":"trk-1","title":"Getting Older","artist":"Billie Eilish","album":"Happier Than Ever","duration_ms":244000,"codec":"flac","sample_rate":44100,"bit_depth":24,"scope":"global"}],"total":1,"limit":200,"offset":0}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = BanksalClient::new(
+            &format!("http://{addr}"),
+            Some("bks_pat_demo123".to_string()),
+        )
+        .unwrap();
+        let detail = client
+            .album_detail("Billie Eilish", "Happier Than Ever", "all")
+            .await
+            .unwrap();
+        assert_eq!(detail.total, 1);
+        assert_eq!(detail.tracks[0].title, "Getting Older");
     }
 }

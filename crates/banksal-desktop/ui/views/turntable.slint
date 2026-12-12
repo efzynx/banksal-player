@@ -79,6 +79,10 @@ export component TurntableView inherits Rectangle {
     }
 
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: 0px;
 
         // Upper Stage (Left Half-Bleed Turntable + Right Monumental Info & Queue/Lyrics)
@@ -87,10 +91,11 @@ export component TurntableView inherits Rectangle {
 
             // Left Half-Bleed Turntable Stage (W02 / N02)
             Rectangle {
-                width: 470px;
+                width: 520px;
+                horizontal-stretch: 0;
                 clip: true;
 
-                property <length> stage-d: min(560px, parent.height - 48px);
+                property <length> stage-d: min(580px, parent.height - 48px);
                 property <length> stage-x: -stage-d * 0.44;
                 property <length> stage-y: (parent.height - stage-d) / 2;
 
@@ -184,31 +189,6 @@ export component TurntableView inherits Rectangle {
                                 width: 8px; height: 8px;
                                 border-radius: 4px;
                                 background: Theme.canvas;
-
-    // Keyboard shortcuts khusus saat layar Turntable aktif (tidak mengganggu TextInput di Login/Browse).
-    FocusScope {
-        width: parent.width;
-        height: parent.height;
-        key-pressed(ev) => {
-            if (ev.text == Key.Escape) {
-                root.close-player();
-                return accept;
-            }
-            if (ev.text == " ") {
-                root.toggle-play();
-                return accept;
-            }
-            if (ev.text == Key.LeftArrow) {
-                root.prev();
-                return accept;
-            }
-            if (ev.text == Key.RightArrow) {
-                root.next();
-                return accept;
-            }
-            return reject;
-        }
-    }
                             }
                         }
                     }
@@ -301,12 +281,13 @@ export component TurntableView inherits Rectangle {
 
                 // Hairline Vertical Volume Rail right beside Turntable (N02)
                 Rectangle {
-                    x: parent.stage-x + parent.stage-d + 54px;
+                    x: parent.stage-x + parent.stage-d + 44px;
                     y: (parent.height - 290px) / 2;
                     width: 36px;
                     height: 290px;
 
                     VerticalLayout {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
                         spacing: 14px;
                         alignment: center;
 
@@ -368,6 +349,10 @@ export component TurntableView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
                     padding-top: 22px;
                     padding-right: 40px;
                     padding-bottom: 18px;
@@ -411,7 +396,7 @@ export component TurntableView inherits Rectangle {
                         Text {
                             text: artist-headline;
                             color: Theme.ink;
-                            font-size: 46px;
+                            font-size: 56px;
                             font-weight: 700;
                             wrap: word-wrap;
                         }
@@ -426,8 +411,10 @@ export component TurntableView inherits Rectangle {
 
                     // Underline Tab Switcher ANTREAN | LIRIK
                     HorizontalLayout {
+                        alignment: start;
                         spacing: 24px;
                         VerticalLayout {
+                            horizontal-stretch: 0;
                             spacing: 6px;
                             TouchArea {
                                 clicked => { right-tab = "queue"; }
@@ -444,6 +431,7 @@ export component TurntableView inherits Rectangle {
                             }
                         }
                         VerticalLayout {
+                            horizontal-stretch: 0;
                             spacing: 6px;
                             TouchArea {
                                 clicked => { right-tab = "lyrics"; }
@@ -516,10 +504,17 @@ export component TurntableView inherits Rectangle {
         Rectangle {
             height: 82px;
             background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
+
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 1px;
+                background: Theme.border;
+            }
 
             HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 16px;

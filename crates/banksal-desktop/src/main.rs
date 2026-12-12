@@ -242,13 +242,15 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 } else {
                     0.0
                 };
+                let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as i32;
                 ui.set_vault_quota_ratio(ratio.clamp(0.0, 1.0));
+                ui.set_vault_quota_pct(format!("{pct}%").into());
                 ui.set_vault_quota_text(
                     format!(
                         "{:.2} / {:.2} GB · {}%",
                         bytes_gb(q.used_bytes),
                         bytes_gb(q.quota_bytes),
-                        (ratio * 100.0).round() as i32
+                        pct
                     )
                     .into(),
                 );
@@ -328,8 +330,19 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
         UiMsg::AlbumDetailLoaded(res) => match res {
             Ok(tracks) => {
                 let mut s = state.borrow_mut();
+                let count = tracks.len();
+                let total_ms: u64 = tracks.iter().map(|t| t.duration_ms.max(0) as u64).sum();
+                let spec = tracks
+                    .first()
+                    .map(|t| format!("{} FLAC", t.short_spec()))
+                    .unwrap_or_else(|| "FLAC".into());
                 s.detail_tracks = tracks;
                 ui.set_detail_tracks(build_track_model(&s, &s.detail_tracks));
+                if count > 0 {
+                    ui.set_selected_album_meta(
+                        format!("{count} lagu · {} · {spec}", format_ms(total_ms)).into(),
+                    );
+                }
                 ui.set_status_text("".into());
             }
             Err(err) => ui.set_status_text(err.into()),
@@ -513,7 +526,20 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let Some(u) = ui_w.upgrade() else { return };
             let r = route.to_string();
             u.set_active_route(route);
-            if r == "offline" {
+            if r == "vault" {
+                u.set_album_open(false);
+                st.borrow_mut().active_scope = "personal".into();
+                u.set_scope("personal".into());
+                load_albums(&u, &st);
+            } else if r == "browse" {
+                u.set_album_open(false);
+                let was_vault = st.borrow().active_scope == "personal";
+                if was_vault {
+                    st.borrow_mut().active_scope = "all".into();
+                    u.set_scope("all".into());
+                    load_albums(&u, &st);
+                }
+            } else if r == "offline" {
                 refresh_accounts_and_cache_ui(&u, &st.borrow());
             } else if r == "collections" || r == "profile" {
                 load_library_and_profile(&u, &st);
@@ -592,16 +618,39 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_open_album(move |idx| {
             let Some(u) = ui_w.upgrade() else { return };
-            let (cli, rt, album, artist, scope) = {
+            let (cli, rt, album, artist, scope, meta, cov_opt) = {
                 let s = st.borrow();
                 let Some(a) = s.albums.get(idx as usize) else { return };
                 let Some(c) = s.client.clone() else { return };
-                (c, s.rt.clone(), a.album.clone(), a.artist.clone(), s.active_scope.clone())
+                let cov = s.cover_cache.get(&a.cover_hash).cloned();
+                let m = if a.year > 0 {
+                    format!("{} · {} lagu", a.year, a.track_count)
+                } else {
+                    format!("{} lagu", a.track_count)
+                };
+                (
+                    c,
+                    s.rt.clone(),
+                    a.album.clone(),
+                    a.artist.clone(),
+                    s.active_scope.clone(),
+                    m,
+                    cov,
+                )
             };
             u.set_selected_album_title(album.clone().into());
             u.set_selected_album_artist(artist.clone().into());
+            u.set_selected_album_meta(meta.into());
+            if let Some(img) = cov_opt {
+                u.set_selected_album_cover(img);
+                u.set_selected_album_has_cover(true);
+            } else {
+                u.set_selected_album_has_cover(false);
+            }
+            st.borrow_mut().detail_tracks.clear();
+            u.set_detail_tracks(ModelRc::default());
             u.set_album_open(true);
-            u.set_status_text("Memuat daftar track...".into());
+            u.set_status_text("".into());
 
             rt.spawn(async move {
                 let res = cli
@@ -632,6 +681,47 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if !tracks.is_empty() {
                 start_queue_at(&u, &st, tracks, 0);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_play_album_shuffled(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut tracks = st.borrow().detail_tracks.clone();
+            if tracks.is_empty() {
+                return;
+            }
+            let len = tracks.len();
+            if len > 1 {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(1);
+                for i in (1..len).rev() {
+                    let j = (seed.wrapping_mul(i + 7) ^ (i * 13)) % (i + 1);
+                    tracks.swap(i, j);
+                }
+            }
+            st.borrow_mut().shuffle_on = true;
+            u.set_shuffle(true);
+            start_queue_at(&u, &st, tracks, 0);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_toggle_inspector(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let next = {
+                let mut s = st.borrow_mut();
+                s.settings.browse_queue_inspector = !s.settings.browse_queue_inspector;
+                let _ = s.store.save_settings(&s.settings);
+                s.settings.browse_queue_inspector
+            };
+            u.set_show_inspector(next);
         });
     }
 
@@ -1527,7 +1617,12 @@ fn build_album_model(state: &AppState) -> ModelRc<AlbumCardData> {
                 album: a.album.clone().into(),
                 artist: a.artist.clone().into(),
                 year: a.year,
-                spec: if a.scope == "personal" { "VAULT" } else { "LOSSLESS" }.into(),
+                spec: if a.scope == "personal" {
+                    "Vault".to_string()
+                } else {
+                    format!("{} lagu", a.track_count)
+                }
+                .into(),
                 scope: a.scope.clone().into(),
                 track_count: a.track_count as i32,
                 has_cover: img_opt.is_some(),

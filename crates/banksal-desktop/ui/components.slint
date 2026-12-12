@@ -52,6 +52,7 @@ export component PrimaryButton inherits Rectangle {
     callback clicked();
 
     height: 38px;
+    horizontal-stretch: 0;
     border-radius: 14px;
     background: enabled
         ? @linear-gradient(135deg, Theme.accent 0%, Theme.primary 100%)
@@ -90,6 +91,7 @@ export component SecondaryButton inherits Rectangle {
     callback clicked();
 
     height: 36px;
+    horizontal-stretch: 0;
     border-radius: 12px;
     background: destructive ? Theme.error-bg : (active ? Theme.high : Theme.base);
     border-width: 1px;
@@ -322,22 +324,36 @@ component RailItem inherits Rectangle {
 
 export component SpatialRail inherits Rectangle {
     in property <string> active-route: "browse";
+    in property <float> vault-quota-ratio: 0.0;
+    in property <string> vault-quota-pct: "0%";
     callback navigate(string);
     callback toggle-theme();
 
     width: 74px;
+    horizontal-stretch: 0;
     background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.border;
+
+    // Border kanan tipis 1px sesuai FigCraft N01
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
 
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         padding-top: 16px;
         padding-bottom: 16px;
         spacing: 8px;
         alignment: space-between;
 
         VerticalLayout {
-            spacing: 8px;
+            spacing: 10px;
             alignment: start;
 
             // Brand mark
@@ -357,23 +373,69 @@ export component SpatialRail inherits Rectangle {
                 }
             }
 
-            Rectangle { height: 6px; }
+            Rectangle { height: 4px; }
 
             RailItem { x: 6px; icon: "library_music"; caption: "Jelajah"; active: active-route == "browse"; clicked => { root.navigate("browse"); } }
-            RailItem { x: 6px; icon: "queue_music"; caption: "Koleksi"; active: active-route == "collections"; clicked => { root.navigate("collections"); } }
+            RailItem { x: 6px; icon: "favorite"; caption: "Koleksi"; active: active-route == "collections"; clicked => { root.navigate("collections"); } }
+            RailItem { x: 6px; icon: "cloud"; caption: "Vault"; active: active-route == "vault"; clicked => { root.navigate("vault"); } }
             RailItem { x: 6px; icon: "offline_pin"; caption: "Offline"; active: active-route == "offline"; clicked => { root.navigate("offline"); } }
             RailItem { x: 6px; icon: "tune"; caption: "Setelan"; active: active-route == "settings"; clicked => { root.navigate("settings"); } }
-            RailItem { x: 6px; icon: "person"; caption: "Profil"; active: active-route == "profile"; clicked => { root.navigate("profile"); } }
         }
 
         VerticalLayout {
             spacing: 10px;
             alignment: end;
+
+            // Vault Quota Ring (N01 Rail Foot)
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: 42px;
+                height: 42px;
+                background: transparent;
+                TouchArea { clicked => { root.navigate("profile"); } }
+
+                Rectangle {
+                    width: 42px;
+                    height: 42px;
+                    border-radius: 21px;
+                    border-width: 3px;
+                    border-color: Theme.lowest;
+                    background: transparent;
+                }
+                Path {
+                    width: 42px;
+                    height: 42px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 42; viewbox-height: 42;
+                    fill: transparent;
+                    stroke: Theme.vault;
+                    stroke-width: 3px;
+                    property <float> clamped: max(0.02, min(0.995, vault-quota-ratio));
+                    property <angle> sweep: (-90.0 + 360.0 * clamped) * 1deg;
+                    commands: "M 21 3 A 18 18 0 " + (clamped > 0.5 ? "1" : "0") + " 1 "
+                        + (21.0 + 18.0 * cos(sweep)) + " " + (21.0 + 18.0 * sin(sweep));
+                }
+                Text {
+                    text: root.vault-quota-pct;
+                    color: Theme.vault;
+                    font-size: 9.5px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
             TactileRound {
                 x: (parent.width - self.width) / 2;
-                btn-size: 40px;
+                btn-size: 38px;
                 icon: Theme.is-dark ? "light_mode" : "dark_mode";
                 clicked => { root.toggle-theme(); }
+            }
+            TactileRound {
+                x: (parent.width - self.width) / 2;
+                btn-size: 38px;
+                icon: "person";
+                active: active-route == "profile";
+                clicked => { root.navigate("profile"); }
             }
         }
     }
@@ -386,13 +448,13 @@ export component CapsuleBar inherits Rectangle {
     in property <bool> has-cover: false;
     in property <image> cover;
     in property <string> time-str: "00:00 / 00:00";
-    in property <string> dac-label: "CPAL";
     callback open-now();
     callback toggle-play();
     callback prev();
     callback next();
+    callback toggle-queue();
 
-    height: 76px;
+    height: 72px;
     border-radius: 22px;
     background: Theme.surface;
     border-width: 1px;
@@ -402,20 +464,26 @@ export component CapsuleBar inherits Rectangle {
     drop-shadow-color: Theme.shadow-card;
 
     HorizontalLayout {
-        padding-left: 16px;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 14px;
         padding-right: 16px;
-        spacing: 16px;
+        spacing: 14px;
 
         TouchArea {
             horizontal-stretch: 1;
             clicked => { root.open-now(); }
             HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
                 spacing: 12px;
                 Rectangle {
                     y: (parent.height - self.height) / 2;
-                    width: 48px;
-                    height: 48px;
-                    border-radius: 12px;
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 11px;
                     background: Theme.base;
                     border-width: 1px;
                     border-color: Theme.border;
@@ -429,7 +497,7 @@ export component CapsuleBar inherits Rectangle {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                         name: "album";
-                        size: 22px;
+                        size: 20px;
                         color: Theme.accent;
                     }
                 }
@@ -444,16 +512,18 @@ export component CapsuleBar inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 10px;
-            TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; icon: "skip_previous"; clicked => { root.prev(); } }
-            TactileRound { y: (parent.height - self.height) / 2; btn-size: 46px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
-            TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; icon: "skip_next"; clicked => { root.next(); } }
+            horizontal-stretch: 0;
+            spacing: 8px;
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; subtle: true; icon: "skip_previous"; clicked => { root.prev(); } }
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 44px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; subtle: true; icon: "skip_next"; clicked => { root.next(); } }
         }
 
         HorizontalLayout {
-            spacing: 12px;
-            Text { text: root.dac-label; color: Theme.vault; font-size: 11px; font-weight: 700; vertical-alignment: center; }
-            Text { text: root.time-str; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+            horizontal-stretch: 0;
+            spacing: 10px;
+            Text { text: root.time-str; color: Theme.soft; font-size: 11.5px; vertical-alignment: center; }
+            TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; subtle: true; icon: "queue_music"; clicked => { root.toggle-queue(); } }
         }
     }
 }

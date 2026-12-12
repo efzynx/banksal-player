@@ -23,6 +23,10 @@ export component ProfileView inherits Rectangle {
     background: Theme.canvas;
 
     Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         content-height: pcol.preferred-height + 40px;
 
         pcol := VerticalLayout {
@@ -43,12 +47,14 @@ export component ProfileView inherits Rectangle {
 
                 // Left column: Active session + Switch Account (N04)
                 VerticalLayout {
-                    width: 420px;
+                    width: 440px;
+                    horizontal-stretch: 0;
                     spacing: 18px;
 
                     SurfaceCard {
                         height: sess-col.preferred-height + 16px;
                         sess-col := VerticalLayout {
+                            x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
                             HorizontalLayout {
                                 spacing: 12px;
@@ -91,6 +97,7 @@ export component ProfileView inherits Rectangle {
                     SurfaceCard {
                         height: sw-col.preferred-height + 16px;
                         sw-col := VerticalLayout {
+                            x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 12px;
                             Text { text: "Ganti akun"; color: Theme.ink; font-size: 17px; font-weight: 700; }
 
@@ -144,6 +151,7 @@ export component ProfileView inherits Rectangle {
                     horizontal-stretch: 1;
                     height: hist-col.preferred-height + 16px;
                     hist-col := VerticalLayout {
+                        x: 0; y: 0; width: parent.width;
                         padding: 22px; spacing: 10px;
                         HorizontalLayout {
                             spacing: 8px;

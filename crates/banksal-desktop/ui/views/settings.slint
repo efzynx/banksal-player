@@ -33,6 +33,10 @@ export component SettingsView inherits Rectangle {
     background: Theme.canvas;
 
     Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         content-height: col.preferred-height + 40px;
 
         col := VerticalLayout {
@@ -53,6 +57,7 @@ export component SettingsView inherits Rectangle {
                     horizontal-stretch: 1;
                     height: audio-col.preferred-height + 16px;
                     audio-col := VerticalLayout {
+                        x: 0; y: 0; width: parent.width;
                         padding: 22px; spacing: 14px;
                         Text { text: "Audio & DAC"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
@@ -140,6 +145,7 @@ export component SettingsView inherits Rectangle {
                     horizontal-stretch: 1;
                     height: anim-col.preferred-height + 16px;
                     anim-col := VerticalLayout {
+                        x: 0; y: 0; width: parent.width;
                         padding: 22px; spacing: 14px;
                         Text { text: "Animasi & tata letak"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
@@ -194,6 +200,7 @@ export component SettingsView inherits Rectangle {
                     horizontal-stretch: 1;
                     height: thm-col.preferred-height + 16px;
                     thm-col := VerticalLayout {
+                        x: 0; y: 0; width: parent.width;
                         padding: 22px; spacing: 14px;
                         Text { text: "Tema & tampilan"; color: Theme.ink; font-size: 18px; font-weight: 700; }
                         HorizontalLayout {
@@ -241,6 +248,7 @@ export component SettingsView inherits Rectangle {
                     horizontal-stretch: 1;
                     height: cac-col.preferred-height + 16px;
                     cac-col := VerticalLayout {
+                        x: 0; y: 0; width: parent.width;
                         padding: 22px; spacing: 12px;
                         HorizontalLayout {
                             Text { horizontal-stretch: 1; text: "Akun & cache offline"; color: Theme.ink; font-size: 18px; font-weight: 700; }

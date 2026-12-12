@@ -7,69 +7,67 @@ component AlbumCard inherits Rectangle {
     in property <AlbumCardData> item;
     callback clicked();
 
-    border-radius: 16px;
-    background: ta.has-hover ? Theme.high : Theme.surface;
-    border-width: 1px;
-    border-color: ta.has-hover ? Theme.accent-border : Theme.border;
-    clip: true;
+    background: transparent;
 
     ta := TouchArea {
         clicked => { root.clicked(); }
     }
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px;
 
+        // Recessed outer frame sesuai FigCraft N01 album_card
         Rectangle {
             height: self.width;
-            border-radius: 12px;
-            background: Theme.base;
+            border-radius: 20px;
+            background: ta.has-hover ? Theme.high : Theme.lowest;
             border-width: 1px;
-            border-color: Theme.border-soft;
-            clip: true;
+            border-color: ta.has-hover ? Theme.accent-border : Theme.border-soft;
 
-            if item.has-cover : Image {
-                width: parent.width;
-                height: parent.height;
-                source: item.cover;
-                image-fit: ImageFit.cover;
-            }
-            if !item.has-cover : Icon {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                name: "album";
-                size: 48px;
-                color: Theme.soft;
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: parent.height - 16px;
+                border-radius: 14px;
+                background: Theme.base;
+                clip: true;
+
+                if item.has-cover : Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: item.cover;
+                    image-fit: ImageFit.cover;
+                }
+                if !item.has-cover : Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "album";
+                    size: 48px;
+                    color: Theme.soft;
+                }
             }
         }
 
         VerticalLayout {
-            spacing: 4px;
+            spacing: 2px;
             Text {
                 text: item.album;
-                color: Theme.ink;
-                font-size: 13.5px;
+                color: ta.has-hover ? Theme.accent : Theme.ink;
+                font-size: 14px;
                 font-weight: 700;
                 overflow: elide;
             }
-            HorizontalLayout {
-                spacing: 6px;
-                Text {
-                    horizontal-stretch: 1;
-                    text: item.artist;
-                    color: Theme.soft;
-                    font-size: 12px;
-                    overflow: elide;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: item.spec;
-                    color: item.scope == "personal" ? Theme.vault : Theme.accent;
-                    font-size: 10.5px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
+            Text {
+                text: item.artist + " · " + (item.scope == "personal" ? "Vault" : item.spec);
+                color: item.scope == "personal" ? Theme.vault : Theme.soft;
+                font-size: 12px;
+                font-weight: 500;
+                overflow: elide;
             }
         }
     }
@@ -85,6 +83,9 @@ export component BrowseView inherits HorizontalLayout {
     in property <bool> album-open: false;
     in property <string> selected-album-title: "";
     in property <string> selected-album-artist: "";
+    in property <string> selected-album-meta: "";
+    in property <bool> selected-album-has-cover: false;
+    in property <image> selected-album-cover;
     in property <[TrackRowData]> detail-tracks;
     in property <[TrackRowData]> queue-tracks;
     in property <[TrackRowData]> collection-tracks;
@@ -103,6 +104,8 @@ export component BrowseView inherits HorizontalLayout {
     callback open-album(int);
     callback close-album();
     callback play-album();
+    callback play-album-shuffled();
+    callback toggle-inspector();
     callback play-all-library();
     callback play-track-in-list(string, int);
     callback toggle-favorite(string);
@@ -113,45 +116,55 @@ export component BrowseView inherits HorizontalLayout {
     callback create-playlist(string);
     callback delete-playlist(string);
 
+    property <bool> is-library: active-route == "browse" || active-route == "vault";
+
+    spacing: 0px;
+
     // Main content column
     Rectangle {
         horizontal-stretch: 1;
         background: Theme.canvas;
 
         VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
             padding-top: 24px;
-            padding-left: 28px;
-            padding-right: 28px;
-            padding-bottom: 96px;
+            padding-left: 30px;
+            padding-right: 30px;
+            padding-bottom: 98px;
             spacing: 18px;
 
-            // Header bar
-            HorizontalLayout {
+            // Header bar (disembunyikan saat album-open agar mengikuti hero W03)
+            if !album-open || !is-library : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: active-route == "collections" ? "Koleksi"
                         : (active-route == "offline" ? "Offline"
-                        : (album-open ? selected-album-title : "Pustaka"));
+                        : (active-route == "vault" ? "Vault Pribadi" : "Pustaka"));
                     color: Theme.ink;
-                    font-size: 28px;
+                    font-size: 30px;
                     font-weight: 700;
                     horizontal-stretch: 1;
                     overflow: elide;
                     vertical-alignment: center;
                 }
 
-                if active-route == "browse" && !album-open : HorizontalLayout {
+                if is-library : HorizontalLayout {
+                    horizontal-stretch: 0;
                     spacing: 8px;
                     Rectangle {
                         width: 240px;
-                        height: 36px;
+                        height: 38px;
                         border-radius: 12px;
                         background: Theme.lowest;
                         border-width: 1px;
                         border-color: Theme.border-solid;
                         HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px; spacing: 8px;
-                            VerticalLayout { alignment: center; Icon { name: "search"; size: 15px; color: Theme.soft; } }
+                            x: 0; y: 0; width: parent.width; height: parent.height;
+                            padding-left: 12px; padding-right: 12px; spacing: 8px;
+                            VerticalLayout { alignment: center; horizontal-stretch: 0; Icon { name: "search"; size: 15px; color: Theme.soft; } }
                             TextInput {
                                 horizontal-stretch: 1;
                                 text <=> search-query;
@@ -164,21 +177,26 @@ export component BrowseView inherits HorizontalLayout {
                         }
                     }
 
-                    SecondaryButton {
-                        label: "Semua";
-                        active: scope == "all";
-                        clicked => { root.scope-changed("all"); }
+                    if active-route == "browse" : HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 6px;
+                        SecondaryButton {
+                            label: "Semua";
+                            active: scope == "all";
+                            clicked => { root.scope-changed("all"); }
+                        }
+                        SecondaryButton {
+                            label: "Global";
+                            active: scope == "global";
+                            clicked => { root.scope-changed("global"); }
+                        }
+                        SecondaryButton {
+                            label: "Vault";
+                            active: scope == "personal";
+                            clicked => { root.scope-changed("personal"); }
+                        }
                     }
-                    SecondaryButton {
-                        label: "Global";
-                        active: scope == "global";
-                        clicked => { root.scope-changed("global"); }
-                    }
-                    SecondaryButton {
-                        label: "Vault";
-                        active: scope == "personal";
-                        clicked => { root.scope-changed("personal"); }
-                    }
+
                     PrimaryButton {
                         icon: "play";
                         label: "Putar";
@@ -187,6 +205,7 @@ export component BrowseView inherits HorizontalLayout {
                 }
 
                 if active-route == "collections" : HorizontalLayout {
+                    horizontal-stretch: 0;
                     spacing: 8px;
                     SecondaryButton {
                         label: "Favorit";
@@ -200,21 +219,8 @@ export component BrowseView inherits HorizontalLayout {
                     }
                 }
 
-                if active-route == "browse" && album-open : HorizontalLayout {
-                    spacing: 8px;
-                    SecondaryButton {
-                        icon: "chevron_left";
-                        label: "Kembali";
-                        clicked => { root.close-album(); }
-                    }
-                    PrimaryButton {
-                        icon: "play";
-                        label: "Putar Album";
-                        clicked => { root.play-album(); }
-                    }
-                }
-
                 if active-route == "offline" : HorizontalLayout {
+                    horizontal-stretch: 0;
                     spacing: 10px;
                     Text { text: offline-summary; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                     SecondaryButton {
@@ -226,23 +232,40 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
-            if status-text != "" : Text {
-                text: status-text;
-                color: Theme.soft;
-                font-size: 12.5px;
+            if status-text != "" : Rectangle {
+                height: st-txt.preferred-height + 14px;
+                border-radius: 12px;
+                background: Theme.low;
+                border-width: 1px;
+                border-color: Theme.border;
+                st-txt := Text {
+                    x: 14px; y: 7px;
+                    width: parent.width - 28px;
+                    text: status-text;
+                    color: Theme.soft;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
             }
 
-            // Route 1A: Browse Albums Grid
-            if active-route == "browse" && !album-open : Flickable {
+            // Route 1A: Browse Albums Grid (N01)
+            if is-library && !album-open : Flickable {
                 vertical-stretch: 1;
-                property <int> cols: max(2, floor((self.width + 16px) / 224px));
-                property <length> cell-w: (self.width - (cols - 1) * 16px) / cols;
-                property <length> card-h: cell-w + 56px;
-                content-height: ceil(albums.length / cols) * (card-h + 16px) + 20px;
+                property <int> cols: max(2, floor((self.width + 18px) / 228px));
+                property <length> cell-w: (self.width - (cols - 1) * 18px) / cols;
+                property <length> card-h: cell-w + 52px;
+                content-height: max(self.height, ceil(albums.length / cols) * (card-h + 18px) + 24px);
+
+                if albums.length == 0 : Text {
+                    x: 0; y: 12px;
+                    text: "Belum ada album ditemukan.";
+                    color: Theme.soft;
+                    font-size: 13.5px;
+                }
 
                 for item[idx] in albums : AlbumCard {
-                    x: mod(idx, cols) * (cell-w + 16px);
-                    y: floor(idx / cols) * (card-h + 16px);
+                    x: mod(idx, cols) * (cell-w + 18px);
+                    y: floor(idx / cols) * (card-h + 18px);
                     width: cell-w;
                     height: card-h;
                     item: item;
@@ -250,25 +273,124 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
-            // Route 1B: Album Detail Track List
-            if active-route == "browse" && album-open : Flickable {
+            // Route 1B: Album Detail Track List sesuai FigCraft W03
+            if is-library && album-open : Flickable {
                 vertical-stretch: 1;
-                content-height: detail-col.preferred-height;
+                content-height: detail-col.preferred-height + 24px;
+
                 detail-col := VerticalLayout {
                     width: parent.width;
-                    spacing: 4px;
-                    Text {
-                        text: selected-album-artist;
-                        color: Theme.soft;
-                        font-size: 14px;
-                        font-weight: 600;
+                    spacing: 20px;
+
+                    // Back Pill Bar
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 10px;
+                        TactileRound {
+                            btn-size: 36px;
+                            icon: "chevron_left";
+                            clicked => { root.close-album(); }
+                        }
+                        Text {
+                            text: active-route == "vault" ? "Vault Pribadi" : "Pustaka";
+                            color: Theme.soft;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            TouchArea { clicked => { root.close-album(); } }
+                        }
                     }
-                    Rectangle { height: 8px; }
-                    for trk[idx] in detail-tracks : TrackRow {
-                        item: trk;
-                        play-clicked => { root.play-track-in-list("detail", idx); }
-                        fav-clicked => { root.toggle-favorite(trk.id); }
-                        cache-clicked => { root.toggle-cache(trk.id); }
+
+                    // Album Hero (Cover 156x156 + Judul + Metadata + Tombol Kompak)
+                    HorizontalLayout {
+                        spacing: 22px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 156px;
+                            height: 156px;
+                            horizontal-stretch: 0;
+                            border-radius: 20px;
+                            background: Theme.lowest;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            Rectangle {
+                                x: 8px; y: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height - 16px;
+                                border-radius: 14px;
+                                background: Theme.base;
+                                clip: true;
+                                if selected-album-has-cover : Image {
+                                    width: parent.width; height: parent.height;
+                                    source: selected-album-cover;
+                                    image-fit: ImageFit.cover;
+                                }
+                                if !selected-album-has-cover : Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "album";
+                                    size: 52px;
+                                    color: Theme.accent;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 10px;
+
+                            Text {
+                                text: selected-album-title;
+                                color: Theme.ink;
+                                font-size: 28px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: selected-album-artist + (selected-album-meta != "" ? " · " + selected-album-meta : "");
+                                color: Theme.soft;
+                                font-size: 13.5px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 10px;
+                                PrimaryButton {
+                                    icon: "play";
+                                    label: "Putar";
+                                    clicked => { root.play-album(); }
+                                }
+                                SecondaryButton {
+                                    icon: "shuffle";
+                                    label: "Acak";
+                                    clicked => { root.play-album-shuffled(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Card Daftar Lagu (W03)
+                    SurfaceCard {
+                        height: tracks-list-col.preferred-height + 12px;
+                        tracks-list-col := VerticalLayout {
+                            x: 0; y: 0;
+                            width: parent.width;
+                            padding: 12px;
+                            spacing: 4px;
+                            if detail-tracks.length == 0 : Text {
+                                text: "Memuat daftar lagu...";
+                                color: Theme.soft;
+                                font-size: 13px;
+                            }
+                            for trk[idx] in detail-tracks : TrackRow {
+                                item: trk;
+                                play-clicked => { root.play-track-in-list("detail", idx); }
+                                fav-clicked => { root.toggle-favorite(trk.id); }
+                                cache-clicked => { root.toggle-cache(trk.id); }
+                            }
+                        }
                     }
                 }
             }
@@ -281,17 +403,21 @@ export component BrowseView inherits HorizontalLayout {
                 if collections-tab == "playlists" : VerticalLayout {
                     spacing: 10px;
                     HorizontalLayout {
+                        alignment: start;
                         spacing: 8px;
                         Rectangle {
                             width: 240px;
                             height: 36px;
+                            horizontal-stretch: 0;
                             border-radius: 12px;
                             background: Theme.lowest;
                             border-width: 1px;
                             border-color: Theme.border-solid;
                             TextInput {
                                 x: 12px;
+                                y: 0;
                                 width: parent.width - 24px;
+                                height: parent.height;
                                 text <=> new-playlist-name;
                                 color: Theme.ink;
                                 font-size: 12.5px;
@@ -313,6 +439,7 @@ export component BrowseView inherits HorizontalLayout {
                         }
                     }
                     HorizontalLayout {
+                        alignment: start;
                         spacing: 8px;
                         for pl in playlists : SecondaryButton {
                             label: pl.name + " (" + pl.count-text + ")";
@@ -350,6 +477,11 @@ export component BrowseView inherits HorizontalLayout {
                 off-col := VerticalLayout {
                     width: parent.width;
                     spacing: 4px;
+                    if offline-tracks.length == 0 : Text {
+                        text: "Belum ada lagu tersimpan untuk pemutaran offline.";
+                        color: Theme.soft;
+                        font-size: 13px;
+                    }
                     for trk[idx] in offline-tracks : TrackRow {
                         item: trk;
                         play-clicked => { root.play-track-in-list("offline", idx); }
@@ -361,21 +493,39 @@ export component BrowseView inherits HorizontalLayout {
         }
     }
 
-    // Native Right Queue Inspector (320px, N01)
-    if show-inspector && active-route == "browse" : Rectangle {
+    // Native Right Queue Inspector (312px, N01)
+    if show-inspector && is-library : Rectangle {
         width: 312px;
+        horizontal-stretch: 0;
         background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.border;
+
+        // Border kiri tipis 1px
+        Rectangle {
+            x: 0; y: 0;
+            width: 1px;
+            height: parent.height;
+            background: Theme.border;
+        }
 
         VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
             padding: 18px;
-            padding-bottom: 96px;
+            padding-bottom: 24px;
             spacing: 12px;
 
             HorizontalLayout {
+                spacing: 8px;
                 Text { text: "Antrean"; color: Theme.ink; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                 Text { text: queue-tracks.length + ""; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+                TactileRound {
+                    btn-size: 28px;
+                    subtle: true;
+                    icon: "close";
+                    clicked => { root.toggle-inspector(); }
+                }
             }
 
             Rectangle { height: 1px; background: Theme.border; }
@@ -386,9 +536,15 @@ export component BrowseView inherits HorizontalLayout {
                 q-col := VerticalLayout {
                     width: parent.width;
                     spacing: 4px;
+                    if queue-tracks.length == 0 : Text {
+                        text: "Pilih lagu atau tekan Putar untuk mengisi antrean.";
+                        color: Theme.soft;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
                     for trk[idx] in queue-tracks : Rectangle {
-                        height: 48px;
-                        border-radius: 10px;
+                        height: 50px;
+                        border-radius: 12px;
                         background: trk.active ? Theme.base : (qt.has-hover ? Theme.low : transparent);
                         border-width: trk.active ? 1px : 0px;
                         border-color: Theme.accent-border;
@@ -396,6 +552,7 @@ export component BrowseView inherits HorizontalLayout {
                             clicked => { root.play-track-in-list("queue", idx); }
                         }
                         HorizontalLayout {
+                            x: 0; y: 0; width: parent.width; height: parent.height;
                             padding-left: 10px; padding-right: 10px; spacing: 8px;
                             Text {
                                 width: 22px;

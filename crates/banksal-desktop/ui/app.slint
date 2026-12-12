@@ -38,6 +38,9 @@ export component MainWindow inherits Window {
     in-out property <bool> album-open: false;
     in-out property <string> selected-album-title: "";
     in-out property <string> selected-album-artist: "";
+    in-out property <string> selected-album-meta: "";
+    in-out property <bool> selected-album-has-cover: false;
+    in-out property <image> selected-album-cover;
     in-out property <[TrackRowData]> detail-tracks: [];
     in-out property <[TrackRowData]> queue-tracks: [];
     in-out property <[TrackRowData]> collection-tracks: [];
@@ -90,6 +93,7 @@ export component MainWindow inherits Window {
     in-out property <string> profile-username: "owner";
     in-out property <string> profile-subtitle: "";
     in-out property <string> vault-quota-text: "0 / 1 GB · 0%";
+    in-out property <string> vault-quota-pct: "0%";
     in-out property <float> vault-quota-ratio: 0.0;
     in-out property <[AccountRowData]> saved-accounts: [];
     in-out property <[TrackRowData]> history-tracks: [];
@@ -105,6 +109,8 @@ export component MainWindow inherits Window {
     callback open-album(int);
     callback close-album();
     callback play-album();
+    callback play-album-shuffled();
+    callback toggle-inspector();
     callback play-all-library();
     callback play-track-in-list(string, int);
     callback play-queue-index(int);
@@ -156,17 +162,27 @@ export component MainWindow inherits Window {
     }
 
     if logged-in && !show-add-account && !now-open : Rectangle {
+        x: 0;
+        y: 0;
         width: parent.width;
         height: parent.height;
 
         HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            spacing: 0px;
+
             SpatialRail {
                 active-route: root.active-route;
+                vault-quota-ratio: root.vault-quota-ratio;
+                vault-quota-pct: root.vault-quota-pct;
                 navigate(r) => { root.navigate(r); }
                 toggle-theme => { root.toggle-theme(); }
             }
 
-            if active-route == "browse" || active-route == "collections" || active-route == "offline" : BrowseView {
+            if active-route == "browse" || active-route == "vault" || active-route == "collections" || active-route == "offline" : BrowseView {
                 horizontal-stretch: 1;
                 active-route: root.active-route;
                 scope: root.scope;
@@ -176,6 +192,9 @@ export component MainWindow inherits Window {
                 album-open: root.album-open;
                 selected-album-title: root.selected-album-title;
                 selected-album-artist: root.selected-album-artist;
+                selected-album-meta: root.selected-album-meta;
+                selected-album-has-cover: root.selected-album-has-cover;
+                selected-album-cover: root.selected-album-cover;
                 detail-tracks: root.detail-tracks;
                 queue-tracks: root.queue-tracks;
                 collection-tracks: root.collection-tracks;
@@ -193,6 +212,8 @@ export component MainWindow inherits Window {
                 open-album(i) => { root.open-album(i); }
                 close-album => { root.close-album(); }
                 play-album => { root.play-album(); }
+                play-album-shuffled => { root.play-album-shuffled(); }
+                toggle-inspector => { root.toggle-inspector(); }
                 play-all-library => { root.play-all-library(); }
                 play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
@@ -251,22 +272,24 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Persistent Floating Capsule Bar above bottom edge
+        // Persistent Floating Capsule Bar centered in main content area (N01/N03/N04)
         CapsuleBar {
-            x: 98px;
-            y: parent.height - 90px;
-            width: min(860px, parent.width - 124px);
+            property <bool> insp-visible: root.show-inspector && (root.active-route == "browse" || root.active-route == "vault");
+            property <length> content-w: max(320px, parent.width - 74px - (insp-visible ? 312px : 0px));
+            width: min(860px, max(320px, content-w - 64px));
+            x: 74px + (content-w - self.width) / 2;
+            y: parent.height - 86px;
             title: root.cur-title;
             subtitle: root.cur-artist + " · " + root.cur-spec;
             playing: root.playing;
             has-cover: root.has-cover;
             cover: root.cur-cover;
             time-str: root.time-elapsed + " / " + root.time-total;
-            dac-label: root.selected-device;
             open-now => { root.now-open = true; }
             toggle-play => { root.toggle-play(); }
             prev => { root.prev-track(); }
             next => { root.next-track(); }
+            toggle-queue => { root.toggle-inspector(); }
         }
     }
 
