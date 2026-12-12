@@ -159,6 +159,10 @@ enum EngineCmd {
         exclusive_bit_perfect: bool,
         start_pos_ms: u64,
     },
+    SwitchOutputSink {
+        preferred_device: Option<String>,
+        exclusive_bit_perfect: bool,
+    },
     Pause,
     Resume,
     Stop,
@@ -476,6 +480,19 @@ impl AudioEngine {
         let _ = self.tx.send(EngineCmd::SetDevice(dev));
     }
 
+    /// Menukar jalur output aktif (`ALSA Direct` <-> `CPAL Shared`) atau DAC/Channel secara live
+    /// tanpa memutus unduhan stream HTTP maupun mengulang lagu.
+    pub fn reconfigure_output(
+        &self,
+        preferred_device: Option<String>,
+        exclusive_bit_perfect: bool,
+    ) {
+        let _ = self.tx.send(EngineCmd::SwitchOutputSink {
+            preferred_device,
+            exclusive_bit_perfect,
+        });
+    }
+
     pub fn set_volume(&self, volume: f32) {
         let clamped = volume.clamp(0.0, 1.0);
         self.shared
@@ -602,12 +619,15 @@ struct ActiveDecoder {
     format: Box<dyn symphonia::core::formats::FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
     track_id: u32,
+    src_rate: u32,
+    src_bit_depth: u32,
+    src_channels: usize,
     dst_rate: u32,
     dst_channels: usize,
     shared: Arc<SharedState>,
     pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
     paused: Arc<AtomicBool>,
-    _sink: ActiveOutputSink,
+    _sink: Option<ActiveOutputSink>,
 }
 
 fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
@@ -628,13 +648,15 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         preferred_dev = preferred_device.clone();
                         let was_direct = active
                             .as_ref()
-                            .map(|d| matches!(d._sink, ActiveOutputSink::AlsaDirect(_)))
+                            .and_then(|d| d._sink.as_ref())
+                            .map(|s| matches!(s, ActiveOutputSink::AlsaDirect(_)))
                             .unwrap_or(false);
                         active = None;
                         if was_direct && !exclusive_bit_perfect {
-                            // Beri waktu PipeWire/WirePlumber mengklaim kembali DAC setelah D-Bus dilepas
-                            // agar tombol volume OS segera berfungsi normal.
-                            thread::sleep(Duration::from_millis(220));
+                            #[cfg(target_os = "linux")]
+                            crate::linux_alsa::wait_for_pipewire_restore(true);
+                            #[cfg(not(target_os = "linux"))]
+                            thread::sleep(Duration::from_millis(120));
                         }
                         match start_playback(
                             input,
@@ -650,6 +672,54 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             }
                         }
                         break;
+                    }
+                    EngineCmd::SwitchOutputSink {
+                        preferred_device,
+                        exclusive_bit_perfect,
+                    } => {
+                        preferred_dev = preferred_device.clone();
+                        let old_rate = dec.dst_rate;
+                        let old_ch = dec.dst_channels;
+                        let was_direct = dec
+                            ._sink
+                            .as_ref()
+                            .map(|s| matches!(s, ActiveOutputSink::AlsaDirect(_)))
+                            .unwrap_or(false);
+                        dec._sink = None;
+                        if was_direct && !exclusive_bit_perfect {
+                            #[cfg(target_os = "linux")]
+                            crate::linux_alsa::wait_for_pipewire_restore(true);
+                            #[cfg(not(target_os = "linux"))]
+                            thread::sleep(Duration::from_millis(120));
+                        }
+                        match open_output_sink(
+                            preferred_device,
+                            exclusive_bit_perfect,
+                            dec.src_rate,
+                            dec.src_bit_depth,
+                            dec.src_channels,
+                            dec.pcm.clone(),
+                            dec.paused.clone(),
+                            &shared,
+                        ) {
+                            Ok((new_sink, new_rate, new_ch)) => {
+                                if new_rate != old_rate || new_ch != old_ch {
+                                    let pos_ms = shared.position_ms.load(Ordering::Relaxed);
+                                    if let Ok(mut q) = dec.pcm.0.lock() {
+                                        q.samples.clear();
+                                        q.channels = new_ch;
+                                        q.played_frames = (pos_ms * new_rate as u64) / 1000;
+                                    }
+                                }
+                                dec.dst_rate = new_rate;
+                                dec.dst_channels = new_ch;
+                                dec._sink = Some(new_sink);
+                                shared.set_error(None);
+                            }
+                            Err(err) => {
+                                shared.set_error(Some(err.to_string()));
+                            }
+                        }
                     }
                     EngineCmd::Pause => {
                         dec.paused.store(true, Ordering::Relaxed);
@@ -850,13 +920,75 @@ fn start_playback(
     let paused = Arc::new(AtomicBool::new(false));
     let pcm = Arc::new((
         Mutex::new(PcmQueue {
-            samples: VecDeque::with_capacity(src_rate.max(44_100) as usize * desired_channels.max(2) as usize),
+            samples: VecDeque::with_capacity(
+                src_rate.max(44_100) as usize * desired_channels.max(2) as usize,
+            ),
             eof: false,
             played_frames: 0,
             channels: desired_channels.max(1) as usize,
         }),
         Condvar::new(),
     ));
+
+    shared.position_ms.store(start_pos_ms, Ordering::Relaxed);
+    shared.duration_ms.store(duration_ms, Ordering::Relaxed);
+    shared.sample_rate.store(src_rate, Ordering::Relaxed);
+    shared.source_bit_depth.store(src_bit_depth, Ordering::Relaxed);
+    shared.channels.store(src_channels as u32, Ordering::Relaxed);
+    if let Ok(mut guard) = shared.codec_name.lock() {
+        *guard = codec_label;
+    }
+
+    let (sink, dst_rate, dst_channels) = open_output_sink(
+        preferred_device,
+        exclusive_bit_perfect,
+        src_rate,
+        src_bit_depth,
+        src_channels,
+        pcm.clone(),
+        paused.clone(),
+        shared,
+    )?;
+
+    let mut active_dec = ActiveDecoder {
+        format,
+        decoder,
+        track_id,
+        src_rate,
+        src_bit_depth,
+        src_channels,
+        dst_rate,
+        dst_channels,
+        shared: shared.clone(),
+        pcm,
+        paused,
+        _sink: Some(sink),
+    };
+    if start_pos_ms > 0 {
+        let _ = seek_decoder(&mut active_dec, start_pos_ms, shared);
+    }
+    shared.set_status(PlaybackStatus::Playing);
+
+    Ok(active_dec)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_output_sink(
+    preferred_device: Option<String>,
+    exclusive_bit_perfect: bool,
+    src_rate: u32,
+    src_bit_depth: u32,
+    src_channels: usize,
+    pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
+    paused: Arc<AtomicBool>,
+    shared: &Arc<SharedState>,
+) -> anyhow::Result<(ActiveOutputSink, u32, usize)> {
+    let ch_mode = ChannelMode::from_u32(shared.channel_mode.load(Ordering::Relaxed));
+    let desired_channels: u16 = match ch_mode {
+        ChannelMode::Stereo => 2,
+        ChannelMode::Mono => 1,
+        ChannelMode::Auto => src_channels as u16,
+    };
 
     let mut fallback_reason: Option<String> = None;
     let mut direct_opened: Option<(
@@ -918,10 +1050,11 @@ fn start_playback(
                     Err(err) => {
                         tracing::warn!("ALSA Direct Bit-Perfect fallback ke CPAL Shared: {err}");
                         fallback_reason = Some(err.to_string());
+                        crate::linux_alsa::wait_for_pipewire_restore(true);
                     }
                 }
-            } else if exclusive_bit_perfect {
-                fallback_reason = Some("Endpoint ALSA hw:X,Y tidak ditemukan".into());
+            } else {
+                fallback_reason = Some("Endpoint ALSA DAC yang dipilih tidak ditemukan".into());
             }
         }
     }
@@ -955,7 +1088,7 @@ fn start_playback(
                 format_hz_khz(src_rate),
                 format_hz_khz(out_rate)
             )
-        } else if ch_mode == ChannelMode::Mono && src_ch_diff(src_channels, out_ch) {
+        } else if ch_mode == ChannelMode::Mono {
             "Direct ALSA aktif (Downmix Mono)".to_string()
         } else if app_vol {
             format!("Aktif (Direct DAC {dev_name}) · Mixer OS dilewati · Volume via aplikasi")
@@ -991,8 +1124,8 @@ fn start_playback(
             &device,
             &config,
             sample_format,
-            pcm.clone(),
-            paused.clone(),
+            pcm,
+            paused,
             shared.clone(),
         )?;
         stream.play()?;
@@ -1017,20 +1150,12 @@ fn start_playback(
         )
     };
 
-    shared.position_ms.store(start_pos_ms, Ordering::Relaxed);
-    shared.duration_ms.store(duration_ms, Ordering::Relaxed);
-    shared.sample_rate.store(src_rate, Ordering::Relaxed);
-    shared.source_bit_depth.store(src_bit_depth, Ordering::Relaxed);
-    shared.channels.store(src_channels as u32, Ordering::Relaxed);
     shared.output_sample_rate.store(dst_rate, Ordering::Relaxed);
     shared.output_bit_depth.store(out_bits, Ordering::Relaxed);
     shared.output_channels.store(dst_channels as u32, Ordering::Relaxed);
     shared.buffer_frames.store(buf_frames, Ordering::Relaxed);
     shared.exclusive_active.store(exclusive_bit_perfect, Ordering::Relaxed);
     shared.direct_exclusive_active.store(direct_exclusive, Ordering::Relaxed);
-    if let Ok(mut guard) = shared.codec_name.lock() {
-        *guard = codec_label;
-    }
     if let Ok(mut guard) = shared.output_device.lock() {
         *guard = dev_name;
     }
@@ -1044,27 +1169,7 @@ fn start_playback(
         *guard = reason;
     }
 
-    let mut active_dec = ActiveDecoder {
-        format,
-        decoder,
-        track_id,
-        dst_rate,
-        dst_channels,
-        shared: shared.clone(),
-        pcm,
-        paused,
-        _sink: sink,
-    };
-    if start_pos_ms > 0 {
-        let _ = seek_decoder(&mut active_dec, start_pos_ms, shared);
-    }
-    shared.set_status(PlaybackStatus::Playing);
-
-    Ok(active_dec)
-}
-
-fn src_ch_diff(src_ch: usize, out_ch: usize) -> bool {
-    src_ch != out_ch || out_ch == 2
+    Ok((sink, dst_rate, dst_channels))
 }
 
 fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {

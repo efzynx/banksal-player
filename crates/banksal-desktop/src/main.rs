@@ -1559,20 +1559,22 @@ fn start_queue_at(
     start_queue_at_pos(ui, state, tracks, idx, 0);
 }
 
-fn reopen_current_track_if_active(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
-    let (tracks, idx, pos_ms) = {
-        let s = state.borrow();
-        let snap = s.audio.snapshot();
-        if !matches!(
-            snap.status,
-            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
-        ) {
-            return;
-        }
-        let Some(idx) = s.queue_index else { return };
-        (s.queue.clone(), idx, snap.position_ms)
+fn reopen_current_track_if_active(_ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    let s = state.borrow();
+    let snap = s.audio.snapshot();
+    if !matches!(
+        snap.status,
+        PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+    ) {
+        return;
+    }
+    let pref_dev = if s.settings.output_device.is_empty() {
+        None
+    } else {
+        Some(s.settings.output_device.clone())
     };
-    start_queue_at_pos(ui, state, tracks, idx, pos_ms);
+    s.audio
+        .reconfigure_output(pref_dev, s.settings.exclusive_bit_perfect);
 }
 
 fn start_queue_at_pos(

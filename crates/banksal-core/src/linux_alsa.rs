@@ -145,14 +145,12 @@ pub fn resolve_hw_target(preferred: Option<&str>) -> Option<AlsaHwDevice> {
 
     if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(hw) = extract_hw_id(pref) {
-            if let Some(found) = devices.iter().find(|d| d.hw_id == hw) {
-                return Some(found.clone());
-            }
+            return devices.into_iter().find(|d| d.hw_id == hw);
         }
         let lower = pref.to_ascii_lowercase();
         if !matches!(
             lower.as_str(),
-            "default" | "default output" | "pipewire" | "pulse" | "sysdefault"
+            "auto" | "default" | "default output" | "pipewire" | "pulse" | "sysdefault"
         ) {
             if let Some(found) = devices.iter().find(|d| {
                 d.display_name.eq_ignore_ascii_case(pref)
@@ -171,6 +169,44 @@ pub fn resolve_hw_target(preferred: Option<&str>) -> Option<AlsaHwDevice> {
         .or_else(|| devices.iter().find(|d| !d.is_hdmi))
         .or_else(|| devices.first())
         .cloned()
+}
+
+/// Menunggu WirePlumber/PipeWire mengembalikan sink audio fisik (mis. USB DAC)
+/// setelah reservasi ALSA Direct dilepas agar mode Shared tidak jatuh ke Dummy Output / speaker laptop.
+pub(crate) fn wait_for_pipewire_restore(prefer_usb: bool) {
+    for _ in 0..16 {
+        if let Ok(out) = std::process::Command::new("pactl")
+            .args(["list", "sinks", "short"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut usb_sink: Option<String> = None;
+                let mut has_real_sink = false;
+                for line in text.lines() {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if let Some(&sink_name) = parts.get(1) {
+                        if sink_name != "auto_null" && !sink_name.contains("dummy") {
+                            has_real_sink = true;
+                            if sink_name.contains("usb-") {
+                                usb_sink = Some(sink_name.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(ref usb) = usb_sink {
+                    let _ = std::process::Command::new("pactl")
+                        .args(["set-default-sink", usb])
+                        .output();
+                    return;
+                }
+                if has_real_sink && !prefer_usb {
+                    return;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn extract_hw_id(raw: &str) -> Option<String> {
@@ -339,13 +375,13 @@ pub(crate) fn open_direct_stream(
     let reservation = AlsaDbusReservation::acquire(hw.card)
         .map_err(|e| anyhow::anyhow!("Gagal reservasi kartu ALSA: {e}"))?;
 
-    if !shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
-        ensure_hardware_mixer_unity(hw.card);
-    }
+    // Selalu pastikan mixer hardware DAC tidak bisu & berada di 0 dB saat mode Direct dibuka,
+    // agar kontrol volume aplikasi maupun bypass 100% mengeluarkan suara penuh ke DAC.
+    ensure_hardware_mixer_unity(hw.card);
 
     let mut pcm_opt = None;
     let mut last_open_err = None;
-    for attempt in 0..6 {
+    for attempt in 0..10 {
         match PCM::new(&hw.hw_id, Direction::Playback, false) {
             Ok(p) => {
                 pcm_opt = Some(p);
@@ -353,8 +389,8 @@ pub(crate) fn open_direct_stream(
             }
             Err(err) => {
                 last_open_err = Some(err);
-                if attempt < 5 {
-                    thread::sleep(Duration::from_millis(90));
+                if attempt < 9 {
+                    thread::sleep(Duration::from_millis(100));
                 }
             }
         }

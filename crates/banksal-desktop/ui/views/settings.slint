@@ -3,71 +3,12 @@ import { Icon } from "../icons.slint";
 import { DacDeviceRowData } from "../types.slint";
 import { SurfaceCard, SecondaryButton, SwitchPill } from "../components.slint";
 
-component SettingsNavItem inherits Rectangle {
-    in property <string> icon;
-    in property <string> title;
-    in property <string> subtitle;
-    in property <bool> active: false;
-    callback clicked();
-
-    height: 58px;
-    border-radius: 14px;
-    background: active ? Theme.high : (ta.has-hover ? Theme.low : transparent);
-    border-width: 1px;
-    border-color: active ? Theme.accent-border : transparent;
-
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        x: 0; y: 0; width: parent.width; height: parent.height;
-        padding-left: 12px; padding-right: 12px; spacing: 11px;
-
-        Rectangle {
-            y: (parent.height - self.height) / 2;
-            width: 34px; height: 34px;
-            border-radius: 10px;
-            background: active ? Theme.accent-soft : Theme.base;
-            border-width: 1px;
-            border-color: active ? Theme.accent-border : Theme.border;
-            Icon {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                name: root.icon;
-                size: 17px;
-                color: active ? Theme.accent : Theme.soft;
-            }
-        }
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.title;
-                color: active ? Theme.ink : Theme.ink;
-                font-size: 13px;
-                font-weight: active ? 700 : 600;
-                overflow: elide;
-            }
-            Text {
-                text: root.subtitle;
-                color: active ? Theme.accent : Theme.soft;
-                font-size: 11px;
-                overflow: elide;
-            }
-        }
-    }
-}
-
 export component SettingsView inherits Rectangle {
     in property <[string]> devices: [];
     in property <string> selected-device: "Default Output";
     in-out property <bool> device-picker-open: false;
     in property <[DacDeviceRowData]> dac-devices: [];
     in-out property <string> selected-dac: "auto";
-    in-out property <string> active-section: "audio";
     in-out property <bool> exclusive-bit-perfect: false;
     in-out property <bool> bit-perfect-app-volume: false;
     in property <bool> bit-perfect-active: false;
@@ -112,146 +53,75 @@ export component SettingsView inherits Rectangle {
 
     background: transparent;
 
-    // Double-Pane Layout (Left Category Sidebar + Right Detail View)
-    HorizontalLayout {
-        x: 0; y: 0;
+    Flickable {
         width: parent.width;
         height: parent.height;
-        spacing: 0px;
+        content-height: root-col.preferred-height;
 
-        // Left Pane: Category Navigation
-        Rectangle {
-            width: 276px;
-            horizontal-stretch: 0;
-            background: Theme.low;
+        root-col := VerticalLayout {
+            x: 0; y: 0;
+            width: parent.width;
+            padding-top: 26px;
+            padding-left: 34px;
+            padding-right: 34px;
+            padding-bottom: 112px;
+            spacing: 20px;
 
-            Rectangle {
-                x: parent.width - 1px;
-                y: 0;
-                width: 1px;
-                height: parent.height;
-                background: Theme.border;
-            }
-
-            VerticalLayout {
-                x: 0; y: 0;
-                width: parent.width;
-                height: parent.height;
-                padding-top: 26px;
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-bottom: 104px;
-                spacing: 14px;
-
-                VerticalLayout {
-                    spacing: 6px;
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: "Setelan";
-                        color: Theme.ink;
-                        font-size: 24px;
+            // Header bar
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Setelan";
+                    color: Theme.ink;
+                    font-size: 28px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 28px;
+                    width: hdr-st-txt.preferred-width + 22px;
+                    border-radius: 9px;
+                    background: bit-perfect-active ? Theme.vault-soft : Theme.base;
+                    border-width: 1px;
+                    border-color: bit-perfect-active ? Theme.vault-border : Theme.border-solid;
+                    TouchArea { clicked => { root.open-audio-pipeline(); } }
+                    hdr-st-txt := Text {
+                        x: 11px;
+                        y: (parent.height - self.height) / 2;
+                        text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "● SHARED MIXER OS";
+                        color: bit-perfect-active ? Theme.vault : Theme.soft;
+                        font-size: 11px;
                         font-weight: 800;
                     }
-                    Rectangle {
-                        height: 24px;
-                        width: nav-st-txt.preferred-width + 18px;
-                        border-radius: 8px;
-                        background: bit-perfect-active ? Theme.vault-soft : Theme.base;
-                        border-width: 1px;
-                        border-color: bit-perfect-active ? Theme.vault-border : Theme.border;
-                        nav-st-txt := Text {
-                            x: 9px;
-                            y: (parent.height - self.height) / 2;
-                            text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "● SHARED OS MIXER";
-                            color: bit-perfect-active ? Theme.vault : Theme.soft;
-                            font-size: 10.5px;
-                            font-weight: 800;
-                        }
-                    }
                 }
-
-                Rectangle { height: 1px; background: Theme.border; }
-
-                VerticalLayout {
-                    spacing: 6px;
-                    SettingsNavItem {
-                        icon: "volume_up";
-                        title: "Audio & DAC";
-                        subtitle: exclusive-bit-perfect
-                            ? (selected-dac == "auto" || selected-dac == "" ? "Direct ALSA · Auto DAC" : "Direct · " + selected-dac)
-                            : "Shared · " + selected-device;
-                        active: active-section == "audio";
-                        clicked => { active-section = "audio"; }
-                    }
-                    SettingsNavItem {
-                        icon: "light_mode";
-                        title: "Tampilan & Tema";
-                        subtitle: theme-mode == "light" ? "Retro Sage · " + ui-scale-pct + "%" : (theme-mode == "system" ? "Ikuti Sistem · " + ui-scale-pct + "%" : "Hi-Fi Dark · " + ui-scale-pct + "%");
-                        active: active-section == "appearance";
-                        clicked => { active-section = "appearance"; }
-                    }
-                    SettingsNavItem {
-                        icon: "play";
-                        title: "Pemutaran & Latar";
-                        subtitle: background-playback ? "Gapless & Putar di latar aktif" : "Gapless & Pemutar utama";
-                        active: active-section == "playback";
-                        clicked => { active-section = "playback"; }
-                    }
-                    SettingsNavItem {
-                        icon: "person";
-                        title: "Akun & Cache";
-                        subtitle: active-account-label + " · " + cache-usage-text;
-                        active: active-section == "account";
-                        clicked => { active-section = "account"; }
-                    }
-                }
-
-                Rectangle { vertical-stretch: 1; }
             }
-        }
 
-        // Right Detail Pane
-        Flickable {
-            horizontal-stretch: 1;
-            content-height: detail-col.preferred-height;
+            // Double-Pane: 2 Vertical Column Panes stacked side-by-side (zero empty vertical voids)
+            HorizontalLayout {
+                spacing: 20px;
 
-            detail-col := VerticalLayout {
-                x: 0; y: 0;
-                width: min(parent.width, 860px);
-                padding-top: 28px;
-                padding-left: 36px;
-                padding-right: 36px;
-                padding-bottom: 112px;
-                spacing: 18px;
-
-                // ═══ SECTION 1: AUDIO & DAC ═══
-                if active-section == "audio" : VerticalLayout {
+                // ═══ LEFT PANE: Audio, Detektor DAC & Audio Pipeline ═══
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 0;
                     spacing: 18px;
 
-                    VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Audio & DAC"; color: Theme.ink; font-size: 22px; font-weight: 800; }
-                        Text {
-                            text: "Kelola keluaran Bit-Perfect langsung ke DAC USB eksternal dan pemantauan sinyal live.";
-                            color: Theme.soft;
-                            font-size: 12.5px;
-                        }
-                    }
-
-                    // Card A: Deteksi DAC & Direct Output
                     SurfaceCard {
-                        height: dac-col.preferred-height + 16px;
-                        dac-col := VerticalLayout {
+                        height: audio-col.preferred-height + 16px;
+                        audio-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
+
+                            Text { text: "Audio & DAC"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        Text { text: "Exclusive Bit-Perfect (ALSA Direct)"; color: Theme.ink; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "Exclusive Bit-Perfect"; color: Theme.ink; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                                         if bit-perfect-active : Rectangle {
                                             height: 20px;
                                             width: set-bp-txt.preferred-width + 14px;
@@ -270,14 +140,14 @@ export component SettingsView inherits Rectangle {
                                         }
                                     }
                                     Text {
-                                        text: "Melewati mixer OS sehingga sample rate 1:1 ke DAC & tombol volume laptop nonaktif. Matikan untuk kembali pakai tombol volume sistem.";
+                                        text: "ALSA Direct hw:X,Y · bypass mixer & tombol volume laptop";
                                         color: Theme.soft;
                                         font-size: 11.5px;
                                         wrap: word-wrap;
                                     }
                                 }
                                 SwitchPill {
-                                    y: 8px;
+                                    y: 6px;
                                     checked <=> exclusive-bit-perfect;
                                     active-color: Theme.vault;
                                     toggled(v) => { root.audio-toggles-changed(v, gapless); }
@@ -286,12 +156,13 @@ export component SettingsView inherits Rectangle {
 
                             Rectangle { height: 1px; background: Theme.border; }
 
+                            // Deteksi DAC Hardware (Direct Output Manual)
                             HorizontalLayout {
                                 spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Deteksi DAC Hardware (Direct Output)"; color: Theme.ink; font-size: 13.5px; font-weight: 700; }
-                                    Text { text: "Pilih DAC tujuan secara manual atau gunakan deteksi otomatis prioritas USB DAC."; color: Theme.soft; font-size: 11.5px; }
+                                    Text { text: "Deteksi DAC (Direct Output)"; color: Theme.ink; font-size: 13px; font-weight: 700; }
+                                    Text { text: "Pilih perangkat DAC tujuan langsung secara manual"; color: Theme.soft; font-size: 11px; }
                                 }
                                 SecondaryButton {
                                     icon: "refresh";
@@ -300,10 +171,10 @@ export component SettingsView inherits Rectangle {
                                 }
                             }
 
-                            // Option: Auto USB DAC
+                            // Option: Otomatis USB DAC
                             Rectangle {
-                                height: 52px;
-                                border-radius: 12px;
+                                height: 48px;
+                                border-radius: 11px;
                                 background: (selected-dac == "auto" || selected-dac == "") ? Theme.accent-soft : (auto-dac-ta.has-hover ? Theme.high : Theme.surface);
                                 border-width: 1px;
                                 border-color: (selected-dac == "auto" || selected-dac == "") ? Theme.accent-border : Theme.border;
@@ -317,31 +188,30 @@ export component SettingsView inherits Rectangle {
 
                                 HorizontalLayout {
                                     x: 0; y: 0; width: parent.width; height: parent.height;
-                                    padding-left: 14px; padding-right: 14px; spacing: 12px;
+                                    padding-left: 12px; padding-right: 12px; spacing: 10px;
                                     Icon {
                                         y: (parent.height - self.height) / 2;
                                         name: "tune";
-                                        size: 18px;
+                                        size: 16px;
                                         color: (selected-dac == "auto" || selected-dac == "") ? Theme.accent : Theme.soft;
                                     }
                                     VerticalLayout {
-                                        horizontal-stretch: 1; alignment: center; spacing: 2px;
-                                        Text { text: "Otomatis (Prioritas USB DAC)"; color: Theme.ink; font-size: 13px; font-weight: 700; }
-                                        Text { text: "Memilih DAC USB eksternal terhubung terlebih dulu saat Bit-Perfect aktif"; color: Theme.soft; font-size: 11px; overflow: elide; }
+                                        horizontal-stretch: 1; alignment: center; spacing: 1px;
+                                        Text { text: "Otomatis (Prioritas USB DAC)"; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                                        Text { text: "Pilih DAC USB eksternal pertama saat Bit-Perfect aktif"; color: Theme.soft; font-size: 10.5px; overflow: elide; }
                                     }
                                     if (selected-dac == "auto" || selected-dac == "") : Icon {
                                         y: (parent.height - self.height) / 2;
                                         name: "check_circle";
-                                        size: 18px;
+                                        size: 17px;
                                         color: Theme.accent;
                                     }
                                 }
                             }
 
-                            // Detected Physical DAC Cards
                             for dac in dac-devices : Rectangle {
-                                height: 56px;
-                                border-radius: 12px;
+                                height: 52px;
+                                border-radius: 11px;
                                 background: dac.selected ? Theme.vault-soft : (dac-row-ta.has-hover ? Theme.high : Theme.surface);
                                 border-width: 1px;
                                 border-color: dac.selected ? Theme.vault-border : Theme.border;
@@ -355,79 +225,76 @@ export component SettingsView inherits Rectangle {
 
                                 HorizontalLayout {
                                     x: 0; y: 0; width: parent.width; height: parent.height;
-                                    padding-left: 14px; padding-right: 14px; spacing: 12px;
-
+                                    padding-left: 12px; padding-right: 12px; spacing: 10px;
                                     Icon {
                                         y: (parent.height - self.height) / 2;
                                         name: "graphic_eq";
-                                        size: 18px;
+                                        size: 17px;
                                         color: dac.selected ? Theme.vault : Theme.soft;
                                     }
                                     VerticalLayout {
-                                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                        horizontal-stretch: 1; alignment: center; spacing: 1px;
                                         Text {
                                             text: dac.name;
                                             color: dac.selected ? Theme.vault : Theme.ink;
-                                            font-size: 13px;
+                                            font-size: 12.5px;
                                             font-weight: 700;
                                             overflow: elide;
                                         }
                                         Text {
                                             text: dac.subtitle;
                                             color: Theme.soft;
-                                            font-size: 11px;
+                                            font-size: 10.5px;
                                             overflow: elide;
                                         }
                                     }
                                     if dac.is-usb : Rectangle {
                                         y: (parent.height - self.height) / 2;
-                                        height: 22px;
-                                        width: usb-tag.preferred-width + 14px;
+                                        height: 20px;
+                                        width: usb-tag.preferred-width + 12px;
                                         border-radius: 6px;
                                         background: Theme.accent-soft;
                                         border-width: 1px;
                                         border-color: Theme.accent-border;
                                         usb-tag := Text {
-                                            x: 7px;
+                                            x: 6px;
                                             y: (parent.height - self.height) / 2;
                                             text: "USB DAC";
                                             color: Theme.accent;
-                                            font-size: 10px;
+                                            font-size: 9.5px;
                                             font-weight: 800;
                                         }
                                     }
                                     Rectangle {
                                         y: (parent.height - self.height) / 2;
-                                        height: 22px;
-                                        width: rate-tag.preferred-width + 14px;
+                                        height: 20px;
+                                        width: rate-tag.preferred-width + 12px;
                                         border-radius: 6px;
                                         background: Theme.base;
                                         border-width: 1px;
                                         border-color: Theme.border;
                                         rate-tag := Text {
-                                            x: 7px;
+                                            x: 6px;
                                             y: (parent.height - self.height) / 2;
                                             text: dac.rates-label;
                                             color: Theme.soft;
-                                            font-size: 10px;
+                                            font-size: 9.5px;
                                             font-weight: 700;
                                         }
                                     }
                                     if dac.selected : Icon {
                                         y: (parent.height - self.height) / 2;
                                         name: "check_circle";
-                                        size: 18px;
+                                        size: 17px;
                                         color: Theme.vault;
                                     }
                                 }
                             }
 
-                            Rectangle { height: 1px; background: Theme.border; }
-
+                            // Shared OS Mixer fallback device picker
                             VerticalLayout {
                                 spacing: 6px;
-                                Text { text: "Output Shared (Saat Bit-Perfect Mati)"; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                                Text { text: "Menggunakan mixer sistem OS (PipeWire / Pulse) agar tombol volume laptop berfungsi normal."; color: Theme.soft; font-size: 11px; }
+                                Text { text: "Output Shared (Saat Bit-Perfect Mati)"; color: Theme.soft; font-size: 11.5px; font-weight: 600; }
                                 SecondaryButton {
                                     label: selected-device + (device-picker-open ? " (Tutup)" : " (Ganti)");
                                     icon: "volume_up";
@@ -447,26 +314,17 @@ export component SettingsView inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // Card B: Volume & Pemrosesan Sinyal
-                    SurfaceCard {
-                        height: proc-col.preferred-height + 16px;
-                        proc-col := VerticalLayout {
-                            x: 0; y: 0; width: parent.width;
-                            padding: 22px; spacing: 14px;
-
-                            Text { text: "Volume & Pemrosesan"; color: Theme.ink; font-size: 15px; font-weight: 700; }
+                            Rectangle { height: 1px; background: Theme.border; }
 
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Pengatur Volume Dalam Aplikasi (Bit-Perfect)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: "Pengatur Volume Dalam Aplikasi"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
                                     Text {
-                                        text: "Aktifkan bila DAC eksternal tanpa knop volume. Tombol volume bawaan laptop tetap tidak berfungsi.";
+                                        text: "Untuk DAC eksternal tanpa knop volume (tombol volume laptop tetap nonaktif)";
                                         color: Theme.soft;
-                                        font-size: 11.5px;
+                                        font-size: 11px;
                                         wrap: word-wrap;
                                     }
                                 }
@@ -482,30 +340,18 @@ export component SettingsView inherits Rectangle {
                                 spacing: 6px;
                                 Text { text: "Channel Output"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    SecondaryButton {
-                                        label: "Auto";
-                                        active: channel-mode == "auto";
-                                        clicked => { channel-mode = "auto"; root.channel-mode-changed("auto"); }
-                                    }
-                                    SecondaryButton {
-                                        label: "Stereo";
-                                        active: channel-mode == "stereo";
-                                        clicked => { channel-mode = "stereo"; root.channel-mode-changed("stereo"); }
-                                    }
-                                    SecondaryButton {
-                                        label: "Mono";
-                                        active: channel-mode == "mono";
-                                        clicked => { channel-mode = "mono"; root.channel-mode-changed("mono"); }
-                                    }
+                                    spacing: 6px;
+                                    SecondaryButton { label: "Auto"; active: channel-mode == "auto"; clicked => { channel-mode = "auto"; root.channel-mode-changed("auto"); } }
+                                    SecondaryButton { label: "Stereo"; active: channel-mode == "stereo"; clicked => { channel-mode = "stereo"; root.channel-mode-changed("stereo"); } }
+                                    SecondaryButton { label: "Mono"; active: channel-mode == "mono"; clicked => { channel-mode = "mono"; root.channel-mode-changed("mono"); } }
                                 }
                             }
 
                             HorizontalLayout {
-                                spacing: 14px;
+                                spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 6px;
-                                    Text { text: "ReplayGain (Mode Shared)"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                    Text { text: "ReplayGain"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         SecondaryButton { label: "Album"; active: replay-gain-mode == "album"; clicked => { replay-gain-mode = "album"; root.replay-gain-changed("album"); } }
@@ -527,12 +373,12 @@ export component SettingsView inherits Rectangle {
                         }
                     }
 
-                    // Card C: Live Audio Pipeline Telemetry
+                    // Live Audio Pipeline Card
                     SurfaceCard {
                         height: pipe-box-col.preferred-height + 16px;
                         pipe-box-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
-                            padding: 22px; spacing: 10px;
+                            padding: 22px; spacing: 9px;
 
                             HorizontalLayout {
                                 spacing: 8px;
@@ -540,19 +386,19 @@ export component SettingsView inherits Rectangle {
                                     horizontal-stretch: 1;
                                     text: "AUDIO PIPELINE LANGSUNG";
                                     color: Theme.soft;
-                                    font-size: 11.5px;
+                                    font-size: 11px;
                                     font-weight: 800;
                                     vertical-alignment: center;
                                 }
                                 Rectangle {
-                                    height: 24px;
-                                    width: pipe-st-txt.preferred-width + 18px;
+                                    height: 22px;
+                                    width: pipe-st-txt.preferred-width + 16px;
                                     border-radius: 7px;
                                     background: bit-perfect-active ? Theme.vault-soft : Theme.base;
                                     border-width: 1px;
                                     border-color: bit-perfect-active ? Theme.vault-border : Theme.border-solid;
                                     pipe-st-txt := Text {
-                                        x: 9px;
+                                        x: 8px;
                                         y: (parent.height - self.height) / 2;
                                         text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "SHARED MIXER";
                                         color: bit-perfect-active ? Theme.vault : Theme.soft;
@@ -569,86 +415,73 @@ export component SettingsView inherits Rectangle {
                             Text {
                                 text: root.audio-pipeline-text;
                                 color: bit-perfect-active ? Theme.vault : Theme.ink;
-                                font-size: 13px;
+                                font-size: 12.5px;
                                 font-weight: 700;
                                 wrap: word-wrap;
                             }
                             Rectangle { height: 1px; background: Theme.border; }
                             HorizontalLayout {
-                                Text { text: "Transport / API"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
-                                Text { text: root.pipe-api; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                                Text { text: "Transport / API"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: root.pipe-api; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Frekuensi / Format Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
-                                Text { text: root.pipe-out-rate + " · " + root.pipe-out-format; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                                Text { text: "Frekuensi / Format Output"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: root.pipe-out-rate + " · " + root.pipe-out-format; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
-                                Text { text: root.pipe-os-mixer; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 12px; font-weight: 700; }
+                                Text { text: "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: root.pipe-os-mixer; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Pengatur Volume"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
-                                Text { text: root.pipe-volume-mode; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                                Text { text: "Pengatur Volume"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: root.pipe-volume-mode; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             Text {
                                 text: root.bp-reason-text;
                                 color: Theme.soft;
-                                font-size: 11.5px;
+                                font-size: 11px;
                                 wrap: word-wrap;
                             }
                         }
                     }
                 }
 
-                // ═══ SECTION 2: TAMPILAN & TEMA ═══
-                if active-section == "appearance" : VerticalLayout {
+                // ═══ RIGHT PANE: Tema, Animasi & Pemutaran, Akun & Cache ═══
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 0;
                     spacing: 18px;
-
-                    VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Tampilan & Tema"; color: Theme.ink; font-size: 22px; font-weight: 800; }
-                        Text { text: "Atur palet tema, skala teks, serta animasi turntable pada pemutar utama."; color: Theme.soft; font-size: 12.5px; }
-                    }
 
                     SurfaceCard {
                         height: theme-col.preferred-height + 16px;
                         theme-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
-                            Text { text: "Tema & ukuran teks"; color: Theme.ink; font-size: 15px; font-weight: 700; }
+                            Text { text: "Tema & tampilan"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
                             HorizontalLayout {
-                                spacing: 10px;
-                                SecondaryButton {
-                                    horizontal-stretch: 1;
-                                    label: "Sistem";
-                                    active: theme-mode == "system";
-                                    clicked => { theme-mode = "system"; root.theme-selected("system"); }
-                                }
-                                SecondaryButton {
-                                    horizontal-stretch: 1;
-                                    icon: "dark_mode";
-                                    label: "Hi-Fi Dark";
-                                    active: theme-mode == "dark";
-                                    clicked => { theme-mode = "dark"; root.theme-selected("dark"); }
-                                }
-                                SecondaryButton {
-                                    horizontal-stretch: 1;
-                                    icon: "light_mode";
-                                    label: "Retro Sage";
-                                    active: theme-mode == "light";
-                                    clicked => { theme-mode = "light"; root.theme-selected("light"); }
-                                }
+                                spacing: 8px;
+                                SecondaryButton { horizontal-stretch: 1; label: "Sistem"; active: theme-mode == "system"; clicked => { theme-mode = "system"; root.theme-selected("system"); } }
+                                SecondaryButton { horizontal-stretch: 1; icon: "dark_mode"; label: "Hi-Fi Dark"; active: theme-mode == "dark"; clicked => { theme-mode = "dark"; root.theme-selected("dark"); } }
+                                SecondaryButton { horizontal-stretch: 1; icon: "light_mode"; label: "Retro Sage"; active: theme-mode == "light"; clicked => { theme-mode = "light"; root.theme-selected("light"); } }
                             }
 
-                            VerticalLayout {
-                                spacing: 6px;
-                                Text { text: "Skala teks"; color: Theme.soft; font-size: 12px; font-weight: 600; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    SecondaryButton { label: "90%"; active: ui-scale-pct == 90; clicked => { ui-scale-pct = 90; root.ui-scale-changed(90); } }
-                                    SecondaryButton { label: "100%"; active: ui-scale-pct == 100; clicked => { ui-scale-pct = 100; root.ui-scale-changed(100); } }
-                                    SecondaryButton { label: "110%"; active: ui-scale-pct == 110; clicked => { ui-scale-pct = 110; root.ui-scale-changed(110); } }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 6px;
+                                    Text { text: "Skala teks"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        SecondaryButton { label: "90%"; active: ui-scale-pct == 90; clicked => { ui-scale-pct = 90; root.ui-scale-changed(90); } }
+                                        SecondaryButton { label: "100%"; active: ui-scale-pct == 100; clicked => { ui-scale-pct = 100; root.ui-scale-changed(100); } }
+                                        SecondaryButton { label: "110%"; active: ui-scale-pct == 110; clicked => { ui-scale-pct = 110; root.ui-scale-changed(110); } }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 6px;
+                                    Text { text: "Main Player"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                    SecondaryButton { icon: "album"; label: "Turntable"; active: true; }
                                 }
                             }
                         }
@@ -659,13 +492,13 @@ export component SettingsView inherits Rectangle {
                         anim-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
-                            Text { text: "Animasi Turntable"; color: Theme.ink; font-size: 15px; font-weight: 700; }
+                            Text { text: "Animasi & pemutaran"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
                                     Text { text: "Rotasi piringan"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Animasi vinyl berputar saat lagu diputar"; color: Theme.soft; font-size: 11.5px; }
+                                    Text { text: "Animasi vinyl saat lagu diputar"; color: Theme.soft; font-size: 11.5px; }
                                 }
                                 SwitchPill {
                                     y: 6px;
@@ -676,13 +509,8 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                VerticalLayout {
-                                    horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Kurangi gerak (Reduce Motion)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Menonaktifkan animasi rotasi untuk perangkat hemat daya"; color: Theme.soft; font-size: 11.5px; }
-                                }
+                                Text { horizontal-stretch: 1; text: "Kurangi gerak (Reduce Motion)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
-                                    y: 6px;
                                     checked <=> reduce-motion;
                                     active-color: Theme.soft;
                                     toggled(v) => { root.anim-toggles-changed(spin-disc, v, depth-aura, show-inspector); }
@@ -690,42 +518,18 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                VerticalLayout {
-                                    horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Aura warna sampul"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Pendaran gradien lembut di sekitar piringan turntable"; color: Theme.soft; font-size: 11.5px; }
-                                }
+                                Text { horizontal-stretch: 1; text: "Aura warna sampul"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
-                                    y: 6px;
                                     checked <=> depth-aura;
                                     toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, v, show-inspector); }
                                 }
                             }
-                        }
-                    }
-                }
-
-                // ═══ SECTION 3: PEMUTARAN & LATAR ═══
-                if active-section == "playback" : VerticalLayout {
-                    spacing: 18px;
-
-                    VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Pemutaran & Latar"; color: Theme.ink; font-size: 22px; font-weight: 800; }
-                        Text { text: "Atur kelanjutan trek tanpa jeda, panel antrean, dan pemutaran di tray sistem."; color: Theme.soft; font-size: 12.5px; }
-                    }
-
-                    SurfaceCard {
-                        height: play-col.preferred-height + 16px;
-                        play-col := VerticalLayout {
-                            x: 0; y: 0; width: parent.width;
-                            padding: 22px; spacing: 16px;
 
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
                                     Text { text: "Gapless playback"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Menghilangkan jeda antar-lagu pada album bersambung"; color: Theme.soft; font-size: 11.5px; }
+                                    Text { text: "Transisi antar-lagu tanpa jeda"; color: Theme.soft; font-size: 11.5px; }
                                 }
                                 SwitchPill {
                                     y: 6px;
@@ -736,13 +540,8 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                VerticalLayout {
-                                    horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Panel antrean di samping Jelajah"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Menampilkan daftar antrean langsung di sisi kanan halaman pustaka"; color: Theme.soft; font-size: 11.5px; }
-                                }
+                                Text { horizontal-stretch: 1; text: "Panel antrean di samping Jelajah"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
-                                    y: 6px;
                                     checked <=> show-inspector;
                                     active-color: Theme.accent;
                                     toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, depth-aura, v); }
@@ -764,64 +563,33 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                     }
-                }
-
-                // ═══ SECTION 4: AKUN & CACHE ═══
-                if active-section == "account" : VerticalLayout {
-                    spacing: 18px;
-
-                    VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Akun & Cache"; color: Theme.ink; font-size: 22px; font-weight: 800; }
-                        Text { text: "Kelola sesi akun aktif serta penyimpanan berkas FLAC offline di perangkat ini."; color: Theme.soft; font-size: 12.5px; }
-                    }
 
                     SurfaceCard {
                         height: cache-col.preferred-height + 16px;
                         cache-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
-
                             HorizontalLayout {
-                                Text { text: "Akun aktif"; color: Theme.ink; font-size: 15px; font-weight: 700; horizontal-stretch: 1; }
-                                Text { text: active-account-label; color: Theme.vault; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                                Text { text: "Akun & cache offline"; color: Theme.ink; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                                Text { text: active-account-label; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                             }
-
-                            Text { text: "Lokasi cache: " + cache-path; color: Theme.soft; font-size: 11.5px; overflow: elide; }
-
+                            Text { text: cache-path; color: Theme.soft; font-size: 11.5px; overflow: elide; }
                             HorizontalLayout {
-                                Text { text: "Pemakaian cache offline"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                                Text { text: "Cache lokal"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                                 Text { text: cache-usage-text; color: Theme.ink; font-size: 12px; font-weight: 700; }
                             }
-
                             Rectangle {
-                                height: 6px;
-                                border-radius: 3px;
-                                background: Theme.base;
+                                height: 6px; border-radius: 3px; background: Theme.base;
                                 Rectangle {
-                                    x: 0; y: 0;
-                                    height: parent.height;
+                                    x: 0; y: 0; height: parent.height;
                                     width: parent.width * max(0.02, min(1.0, cache-ratio));
-                                    border-radius: 3px;
-                                    background: Theme.vault;
+                                    border-radius: 3px; background: Theme.vault;
                                 }
                             }
-
                             HorizontalLayout {
-                                spacing: 12px;
-                                SecondaryButton {
-                                    horizontal-stretch: 1;
-                                    icon: "delete";
-                                    label: "Hapus semua cache";
-                                    clicked => { root.clear-cache(); }
-                                }
-                                SecondaryButton {
-                                    horizontal-stretch: 1;
-                                    destructive: true;
-                                    icon: "logout";
-                                    label: "Keluar dari akun";
-                                    clicked => { root.logout(); }
-                                }
+                                spacing: 10px;
+                                SecondaryButton { horizontal-stretch: 1; icon: "delete"; label: "Hapus cache"; clicked => { root.clear-cache(); } }
+                                SecondaryButton { horizontal-stretch: 1; destructive: true; icon: "logout"; label: "Keluar"; clicked => { root.logout(); } }
                             }
                         }
                     }
