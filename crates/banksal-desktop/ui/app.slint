@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData } from "types.slint";
+import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData } from "types.slint";
 import { SpatialRail, CapsuleBar } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
@@ -7,7 +7,7 @@ import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 
-export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData }
+export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
@@ -41,6 +41,11 @@ export component MainWindow inherits Window {
     in-out property <[TrackRowData]> detail-tracks: [];
     in-out property <[TrackRowData]> queue-tracks: [];
     in-out property <[TrackRowData]> collection-tracks: [];
+    in-out property <[PlaylistRowData]> playlists: [];
+    in-out property <string> selected-playlist-id: "";
+    in-out property <string> selected-playlist-name: "";
+    in-out property <string> collections-tab: "favorites";
+    in-out property <string> new-playlist-name: "";
     in-out property <[TrackRowData]> offline-tracks: [];
     in-out property <string> offline-summary: "0 berkas · 0 MB";
 
@@ -69,10 +74,14 @@ export component MainWindow inherits Window {
     in-out property <string> selected-device: "Default Output";
     in-out property <bool> exclusive-bit-perfect: false;
     in-out property <bool> gapless: true;
+    in-out property <string> replay-gain-mode: "album";
+    in-out property <int> buffer-ms: 64;
     in-out property <bool> spin-disc: true;
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
     in-out property <bool> show-inspector: true;
+    in-out property <string> theme-mode: "dark";
+    in-out property <int> ui-scale-pct: 100;
     in-out property <string> cache-path: "";
     in-out property <string> cache-usage-text: "0 MB";
     in-out property <float> cache-ratio: 0.0;
@@ -96,8 +105,12 @@ export component MainWindow inherits Window {
     callback open-album(int);
     callback close-album();
     callback play-album();
+    callback play-all-library();
     callback play-track-in-list(string, int);
     callback play-queue-index(int);
+    callback select-playlist(string);
+    callback create-playlist(string);
+    callback delete-playlist(string);
     callback toggle-favorite(string);
     callback toggle-cur-favorite();
     callback toggle-cache(string);
@@ -113,13 +126,19 @@ export component MainWindow inherits Window {
     callback toggle-mute();
     callback device-selected(string);
     callback audio-toggles-changed(bool, bool);
+    callback replay-gain-changed(string);
+    callback buffer-ms-changed(int);
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback theme-selected(string);
+    callback ui-scale-changed(int);
     callback logout();
     callback switch-account(string);
+    callback remove-account(string);
     callback add-account();
     callback refresh-history();
     callback play-history-index(int);
+    callback play-all-history();
+    callback clear-history-view();
 
     if !logged-in || show-add-account : LoginView {
         width: parent.width;
@@ -160,6 +179,11 @@ export component MainWindow inherits Window {
                 detail-tracks: root.detail-tracks;
                 queue-tracks: root.queue-tracks;
                 collection-tracks: root.collection-tracks;
+                playlists: root.playlists;
+                selected-playlist-id: root.selected-playlist-id;
+                selected-playlist-name: root.selected-playlist-name;
+                collections-tab <=> root.collections-tab;
+                new-playlist-name <=> root.new-playlist-name;
                 offline-tracks: root.offline-tracks;
                 offline-summary: root.offline-summary;
                 show-inspector: root.show-inspector;
@@ -169,10 +193,14 @@ export component MainWindow inherits Window {
                 open-album(i) => { root.open-album(i); }
                 close-album => { root.close-album(); }
                 play-album => { root.play-album(); }
+                play-all-library => { root.play-all-library(); }
                 play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
                 toggle-cache(id) => { root.toggle-cache(id); }
                 clear-offline-cache => { root.clear-offline-cache(); }
+                select-playlist(id) => { root.select-playlist(id); }
+                create-playlist(name) => { root.create-playlist(name); }
+                delete-playlist(id) => { root.delete-playlist(id); }
             }
 
             if active-route == "settings" : SettingsView {
@@ -181,18 +209,25 @@ export component MainWindow inherits Window {
                 selected-device: root.selected-device;
                 exclusive-bit-perfect <=> root.exclusive-bit-perfect;
                 gapless <=> root.gapless;
+                replay-gain-mode <=> root.replay-gain-mode;
+                buffer-ms <=> root.buffer-ms;
                 spin-disc <=> root.spin-disc;
                 reduce-motion <=> root.reduce-motion;
                 depth-aura <=> root.depth-aura;
                 show-inspector <=> root.show-inspector;
+                theme-mode <=> root.theme-mode;
+                ui-scale-pct <=> root.ui-scale-pct;
                 active-account-label: root.profile-username;
                 cache-path: root.cache-path;
                 cache-usage-text: root.cache-usage-text;
                 cache-ratio: root.cache-ratio;
                 device-selected(d) => { root.device-selected(d); }
                 audio-toggles-changed(ex, gp) => { root.audio-toggles-changed(ex, gp); }
+                replay-gain-changed(m) => { root.replay-gain-changed(m); }
+                buffer-ms-changed(ms) => { root.buffer-ms-changed(ms); }
                 anim-toggles-changed(sp, rm, da, ins) => { root.anim-toggles-changed(sp, rm, da, ins); }
                 theme-selected(t) => { root.theme-selected(t); }
+                ui-scale-changed(pct) => { root.ui-scale-changed(pct); }
                 clear-cache => { root.clear-offline-cache(); }
                 logout => { root.logout(); }
             }
@@ -207,9 +242,12 @@ export component MainWindow inherits Window {
                 history-tracks: root.history-tracks;
                 logout => { root.logout(); }
                 switch-account(id) => { root.switch-account(id); }
+                remove-account(id) => { root.remove-account(id); }
                 add-account => { root.add-account(); }
                 refresh-history => { root.refresh-history(); }
                 play-history-index(i) => { root.play-history-index(i); }
+                play-all-history => { root.play-all-history(); }
+                clear-history-view => { root.clear-history-view(); }
             }
         }
 

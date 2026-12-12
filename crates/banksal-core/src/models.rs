@@ -292,6 +292,18 @@ pub struct PlaylistsResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+pub struct PlaylistCreatedResponse {
+    pub playlist: PlaylistSummary,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PlaylistDetailResponse {
+    pub playlist: PlaylistSummary,
+    #[serde(default)]
+    pub tracks: Vec<PlayerTrack>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct FavoritesResponse {
     #[serde(default)]
     pub tracks: Vec<PlayerTrack>,
@@ -350,6 +362,7 @@ pub enum ThemeMode {
 
 /// Setelan lokal player sesuai spesifikasi `N03` (Audio, Animasi, Tema & Cache).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub output_device: String,
     pub exclusive_bit_perfect: bool,
@@ -362,6 +375,7 @@ pub struct AppSettings {
     pub browse_queue_inspector: bool,
     pub theme: ThemeMode,
     pub ui_scale_pct: u32,
+    pub main_player_mode: String,
     pub volume: f32,
     pub muted: bool,
 }
@@ -380,6 +394,7 @@ impl Default for AppSettings {
             browse_queue_inspector: true,
             theme: ThemeMode::Dark,
             ui_scale_pct: 100,
+            main_player_mode: "turntable".to_string(),
             volume: 0.85,
             muted: false,
         }

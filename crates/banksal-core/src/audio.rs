@@ -72,6 +72,8 @@ struct SharedState {
     sample_rate: AtomicU32,
     channels: AtomicU32,
     volume_bits: AtomicU32,
+    replay_gain_bits: AtomicU32,
+    buffer_ms: AtomicU32,
     muted: AtomicBool,
 }
 
@@ -86,6 +88,8 @@ impl SharedState {
             sample_rate: AtomicU32::new(44_100),
             channels: AtomicU32::new(2),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
+            replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            buffer_ms: AtomicU32::new(64),
             muted: AtomicBool::new(muted),
         }
     }
@@ -103,6 +107,66 @@ impl SharedState {
     }
 }
 
+/// Meredam pesan error probe ALSA ke stderr di Linux (mis. `jack`, `oss`, `dsnoop`)
+/// agar tidak mengotori terminal saat `cpal` memindai plugin PCM virtual.
+#[cfg(target_os = "linux")]
+fn silence_alsa_stderr_once() {
+    use std::ffi::{c_char, c_int};
+    use std::sync::Once;
+
+    #[link(name = "asound")]
+    extern "C" {
+        fn snd_lib_error_set_handler(
+            handler: Option<unsafe extern "C" fn(*const c_char, c_int, *const c_char, c_int, *const c_char)>,
+        ) -> c_int;
+    }
+
+    unsafe extern "C" fn noop_handler(
+        _file: *const c_char,
+        _line: c_int,
+        _func: *const c_char,
+        _err: c_int,
+        _fmt: *const c_char,
+    ) {
+    }
+
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        let _ = snd_lib_error_set_handler(Some(noop_handler));
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn silence_alsa_stderr_once() {}
+
+/// Menyaring plugin virtual ALSA yang gagal atau tidak relevan sebagai perangkat output pemutaran.
+pub fn is_clean_output_device_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const NOISE_PREFIXES: &[&str] = &[
+        "null",
+        "oss",
+        "jack",
+        "dsnoop",
+        "upmix",
+        "vdownmix",
+        "speex",
+        "samplerate",
+        "lavrate",
+        "usbstream",
+        "iec958",
+        "spdif",
+    ];
+    if lower.starts_with("surround") {
+        return false;
+    }
+    !NOISE_PREFIXES
+        .iter()
+        .any(|p| lower == *p || lower.starts_with(&format!("{p}:")))
+}
+
 /// Mesin audio `symphonia` + `cpal` yang berjalan di thread khusus agar UI tetap responsif 60+ fps.
 pub struct AudioEngine {
     tx: mpsc::Sender<EngineCmd>,
@@ -111,6 +175,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn start(initial_volume: f32, initial_muted: bool) -> Self {
+        silence_alsa_stderr_once();
         let (tx, rx) = mpsc::channel::<EngineCmd>();
         let shared = Arc::new(SharedState::new(initial_volume, initial_muted));
         let worker_shared = shared.clone();
@@ -123,25 +188,51 @@ impl AudioEngine {
         Self { tx, shared }
     }
 
-    /// Mendapatkan daftar perangkat keluaran audio OS (`ALSA`/`PipeWire`/`WASAPI`/`CoreAudio`/`AAudio`).
+    /// Mendapatkan daftar perangkat keluaran audio OS yang bersih (`PipeWire`/`Pulse`/`ALSA`/`WASAPI`/`CoreAudio`/`AAudio`).
     pub fn list_output_devices() -> Vec<OutputDeviceInfo> {
+        silence_alsa_stderr_once();
         let host = cpal::default_host();
         let default_name = host
             .default_output_device()
             .and_then(|d| d.name().ok())
             .unwrap_or_default();
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         if let Ok(devs) = host.output_devices() {
             for dev in devs {
                 if let Ok(name) = dev.name() {
-                    out.push(OutputDeviceInfo {
-                        is_default: !default_name.is_empty() && name == default_name,
-                        name,
-                    });
+                    let is_def = !default_name.is_empty() && name == default_name;
+                    if !is_def && !is_clean_output_device_name(&name) {
+                        continue;
+                    }
+                    if seen.insert(name.clone()) {
+                        out.push(OutputDeviceInfo {
+                            is_default: is_def,
+                            name,
+                        });
+                    }
                 }
             }
         }
+        out.sort_by_key(|d| (!d.is_default, d.name.clone()));
+        out.truncate(12);
         out
+    }
+
+    pub fn set_buffer_ms(&self, ms: u32) {
+        self.shared
+            .buffer_ms
+            .store(ms.clamp(16, 500), Ordering::Relaxed);
+    }
+
+    pub fn set_replay_gain_mode(&self, mode: &str) {
+        let gain: f32 = match mode.to_ascii_lowercase().as_str() {
+            "off" | "mati" => 1.0,
+            _ => 0.7079, // -3 dB headroom untuk mencegah clipping antar-track
+        };
+        self.shared
+            .replay_gain_bits
+            .store(gain.to_bits(), Ordering::Relaxed);
     }
 
     pub fn play(
@@ -295,8 +386,9 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                 continue;
             }
 
-            // Jaga buffer sekitar 350 ms agar CPAL tidak underrun sekaligus hemat RAM.
-            let target_samples = (dec.dst_rate as usize * dec.dst_channels * 35) / 100;
+            // Jaga buffer PCM sesuai setelan buffer_ms (minimum 120 ms agar tidak underrun).
+            let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(120) as usize;
+            let target_samples = (dec.dst_rate as usize * dec.dst_channels * buf_ms) / 1000;
             let need_more = {
                 let (lock, _) = &*dec.pcm;
                 let q = lock.lock().unwrap();
@@ -662,6 +754,7 @@ fn fill_audio_buffer<T: Copy>(
         0.0
     } else {
         f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
+            * f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
     };
 
     let (lock, _) = &**pcm;
@@ -875,5 +968,16 @@ mod tests {
         // 4 mono frames @ 44.1 kHz -> 8 stereo frames @ 88.2 kHz = 16 samples
         assert_eq!(out.len(), 16);
         assert_eq!(out[0], out[1]);
+    }
+
+    #[test]
+    fn filter_output_device_names_skips_virtual_noise() {
+        assert!(is_clean_output_device_name("default"));
+        assert!(is_clean_output_device_name("pipewire"));
+        assert!(is_clean_output_device_name("hw:CARD=DAC,DEV=0"));
+        assert!(!is_clean_output_device_name("jack"));
+        assert!(!is_clean_output_device_name("oss"));
+        assert!(!is_clean_output_device_name("dsnoop:CARD=PCH,DEV=0"));
+        assert!(!is_clean_output_device_name("surround71:CARD=PCH,DEV=0"));
     }
 }

@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
-import { AlbumCardData, TrackRowData } from "../types.slint";
+import { AlbumCardData, TrackRowData, PlaylistRowData } from "../types.slint";
 import { SurfaceCard, SecondaryButton, PrimaryButton, TactileRound, TrackRow } from "../components.slint";
 
 component AlbumCard inherits Rectangle {
@@ -88,6 +88,11 @@ export component BrowseView inherits HorizontalLayout {
     in property <[TrackRowData]> detail-tracks;
     in property <[TrackRowData]> queue-tracks;
     in property <[TrackRowData]> collection-tracks;
+    in property <[PlaylistRowData]> playlists;
+    in property <string> selected-playlist-id: "";
+    in property <string> selected-playlist-name: "";
+    in-out property <string> collections-tab: "favorites";
+    in-out property <string> new-playlist-name: "";
     in property <[TrackRowData]> offline-tracks;
     in property <string> offline-summary: "0 berkas · 0 MB";
     in property <bool> show-inspector: true;
@@ -98,11 +103,15 @@ export component BrowseView inherits HorizontalLayout {
     callback open-album(int);
     callback close-album();
     callback play-album();
+    callback play-all-library();
     callback play-track-in-list(string, int);
     callback toggle-favorite(string);
     callback toggle-cache(string);
     callback clear-offline-cache();
     callback refresh-clicked();
+    callback select-playlist(string);
+    callback create-playlist(string);
+    callback delete-playlist(string);
 
     // Main content column
     Rectangle {
@@ -169,6 +178,25 @@ export component BrowseView inherits HorizontalLayout {
                         label: "Vault";
                         active: scope == "personal";
                         clicked => { root.scope-changed("personal"); }
+                    }
+                    PrimaryButton {
+                        icon: "play";
+                        label: "Putar";
+                        clicked => { root.play-all-library(); }
+                    }
+                }
+
+                if active-route == "collections" : HorizontalLayout {
+                    spacing: 8px;
+                    SecondaryButton {
+                        label: "Favorit";
+                        active: collections-tab == "favorites";
+                        clicked => { collections-tab = "favorites"; }
+                    }
+                    SecondaryButton {
+                        label: "Playlist (" + playlists.length + ")";
+                        active: collections-tab == "playlists";
+                        clicked => { collections-tab = "playlists"; }
                     }
                 }
 
@@ -245,18 +273,72 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
-            // Route 2: Collections (Favorit)
-            if active-route == "collections" : Flickable {
+            // Route 2: Collections (Favorit & Playlist)
+            if active-route == "collections" : VerticalLayout {
                 vertical-stretch: 1;
-                content-height: coll-col.preferred-height;
-                coll-col := VerticalLayout {
-                    width: parent.width;
-                    spacing: 4px;
-                    for trk[idx] in collection-tracks : TrackRow {
-                        item: trk;
-                        play-clicked => { root.play-track-in-list("collections", idx); }
-                        fav-clicked => { root.toggle-favorite(trk.id); }
-                        cache-clicked => { root.toggle-cache(trk.id); }
+                spacing: 12px;
+
+                if collections-tab == "playlists" : VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 240px;
+                            height: 36px;
+                            border-radius: 12px;
+                            background: Theme.lowest;
+                            border-width: 1px;
+                            border-color: Theme.border-solid;
+                            TextInput {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                text <=> new-playlist-name;
+                                color: Theme.ink;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accepted => { root.create-playlist(new-playlist-name); }
+                            }
+                        }
+                        PrimaryButton {
+                            icon: "add";
+                            label: "Buat playlist";
+                            clicked => { root.create-playlist(new-playlist-name); }
+                        }
+                        if selected-playlist-id != "" : SecondaryButton {
+                            icon: "delete";
+                            label: "Hapus " + selected-playlist-name;
+                            destructive: true;
+                            clicked => { root.delete-playlist(selected-playlist-id); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for pl in playlists : SecondaryButton {
+                            label: pl.name + " (" + pl.count-text + ")";
+                            active: pl.id == selected-playlist-id;
+                            clicked => { root.select-playlist(pl.id); }
+                        }
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: coll-col.preferred-height;
+                    coll-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 4px;
+                        if collections-tab == "favorites" && collection-tracks.length == 0 : Text {
+                            text: "Belum ada lagu favorit.";
+                            color: Theme.soft;
+                            font-size: 13px;
+                        }
+                        for trk[idx] in collection-tracks : TrackRow {
+                            item: trk;
+                            play-clicked => { root.play-track-in-list("collections", idx); }
+                            fav-clicked => { root.toggle-favorite(trk.id); }
+                            cache-clicked => { root.toggle-cache(trk.id); }
+                        }
                     }
                 }
             }

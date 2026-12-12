@@ -10,8 +10,9 @@ use url::Url;
 
 use crate::models::{
     AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, FavoritesResponse,
-    HistoryResponse, LyricsResponse, PlaylistsResponse, SessionResponse, StreamResponse,
-    TokenCreatedResponse, TracksPage, VaultQuota,
+    HistoryResponse, LyricsResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
+    PlaylistSummary, PlaylistsResponse, SessionResponse, StreamResponse, TokenCreatedResponse,
+    TracksPage, VaultQuota,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -345,6 +346,84 @@ impl BanksalClient {
         let url = self.endpoint("/api/v1/playlists")?;
         self.send_json::<PlaylistsResponse, ()>(Method::GET, url, None)
             .await
+    }
+
+    pub async fn get_playlist(&self, id: &str) -> Result<PlaylistDetailResponse, ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "playlists", id]);
+        }
+        self.send_json::<PlaylistDetailResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        description: &str,
+    ) -> Result<PlaylistSummary, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            name: &'a str,
+            description: &'a str,
+        }
+        let url = self.endpoint("/api/v1/playlists")?;
+        let created: PlaylistCreatedResponse = self
+            .send_json(
+                Method::POST,
+                url,
+                Some(&Body {
+                    name: name.trim(),
+                    description: description.trim(),
+                }),
+            )
+            .await?;
+        Ok(created.playlist)
+    }
+
+    pub async fn delete_playlist(&self, id: &str) -> Result<(), ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "playlists", id]);
+        }
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub async fn add_track_to_playlist(
+        &self,
+        playlist_id: &str,
+        track_id: &str,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            track_id: &'a str,
+        }
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "playlists", playlist_id, "tracks"]);
+        }
+        let resp = self
+            .send_raw(Method::POST, url, Some(&Body { track_id }))
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
     }
 
     pub async fn list_favorites(&self) -> Result<FavoritesResponse, ApiError> {

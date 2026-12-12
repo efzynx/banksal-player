@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
 import { AccountRowData, TrackRowData } from "../types.slint";
-import { SurfaceCard, SecondaryButton, MeterBar, TrackRow } from "../components.slint";
+import { SurfaceCard, SecondaryButton, TactileRound, MeterBar, TrackRow } from "../components.slint";
 
 export component ProfileView inherits Rectangle {
     in property <string> username: "owner";
@@ -13,8 +13,11 @@ export component ProfileView inherits Rectangle {
 
     callback logout();
     callback switch-account(string);
+    callback remove-account(string);
     callback add-account();
     callback play-history-index(int);
+    callback play-all-history();
+    callback clear-history-view();
     callback refresh-history();
 
     background: Theme.canvas;
@@ -119,9 +122,10 @@ export component ProfileView inherits Rectangle {
                                         alignment: center;
                                         Icon { name: "check_circle"; size: 18px; color: Theme.accent; }
                                     }
-                                    if !acct.active : VerticalLayout {
-                                        alignment: center;
-                                        SecondaryButton { label: "Pakai"; clicked => { root.switch-account(acct.id); } }
+                                    if !acct.active : HorizontalLayout {
+                                        spacing: 6px;
+                                        SecondaryButton { y: (parent.height - self.height) / 2; label: "Pakai"; clicked => { root.switch-account(acct.id); } }
+                                        TactileRound { y: (parent.height - self.height) / 2; btn-size: 32px; subtle: true; icon: "delete"; clicked => { root.remove-account(acct.id); } }
                                     }
                                 }
                             }
@@ -142,8 +146,11 @@ export component ProfileView inherits Rectangle {
                     hist-col := VerticalLayout {
                         padding: 22px; spacing: 10px;
                         HorizontalLayout {
+                            spacing: 8px;
                             Text { horizontal-stretch: 1; text: "Riwayat pemutaran"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                            SecondaryButton { icon: "play"; label: "Putar semua"; clicked => { root.play-all-history(); } }
                             SecondaryButton { label: "Muat ulang"; clicked => { root.refresh-history(); } }
+                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; icon: "delete"; clicked => { root.clear-history-view(); } }
                         }
                         Rectangle { height: 1px; background: Theme.border; }
                         for trk[idx] in history-tracks : TrackRow {

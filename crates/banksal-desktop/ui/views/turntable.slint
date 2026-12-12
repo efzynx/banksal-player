@@ -43,6 +43,31 @@ export component TurntableView inherits Rectangle {
 
     background: Theme.canvas;
 
+    // Keyboard shortcuts khusus saat layar Turntable aktif (tidak mengganggu TextInput di Login/Browse).
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.close-player();
+                return accept;
+            }
+            if (ev.text == " ") {
+                root.toggle-play();
+                return accept;
+            }
+            if (ev.text == Key.LeftArrow) {
+                root.prev();
+                return accept;
+            }
+            if (ev.text == Key.RightArrow) {
+                root.next();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     // Subtle matte depth background around turntable stage
     if depth-aura : Rectangle {
         x: 0; y: 0;
@@ -159,6 +184,31 @@ export component TurntableView inherits Rectangle {
                                 width: 8px; height: 8px;
                                 border-radius: 4px;
                                 background: Theme.canvas;
+
+    // Keyboard shortcuts khusus saat layar Turntable aktif (tidak mengganggu TextInput di Login/Browse).
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.close-player();
+                return accept;
+            }
+            if (ev.text == " ") {
+                root.toggle-play();
+                return accept;
+            }
+            if (ev.text == Key.LeftArrow) {
+                root.prev();
+                return accept;
+            }
+            if (ev.text == Key.RightArrow) {
+                root.next();
+                return accept;
+            }
+            return reject;
+        }
+    }
                             }
                         }
                     }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use banksal_core::{
     AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, LocalStore, LyricLine,
-    PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode, VaultQuota,
+    PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -20,11 +20,20 @@ enum UiMsg {
     LoginFinished(Result<(BanksalClient, SavedAccount), String>),
     ProfileDataLoaded {
         favorites: Option<Vec<PlayerTrack>>,
+        playlists: Option<Vec<PlaylistSummary>>,
         history: Option<Vec<PlayerTrack>>,
         quota: Option<VaultQuota>,
     },
     AlbumsLoaded(Result<Vec<AlbumSummary>, String>),
     AlbumDetailLoaded(Result<Vec<PlayerTrack>, String>),
+    PlaylistTracksLoaded {
+        id: String,
+        name: String,
+        tracks: Vec<PlayerTrack>,
+    },
+    PlaylistCreated(Result<PlaylistSummary, String>),
+    PlaylistDeleted(Result<String, String>),
+    PlayQueueLoaded(Result<Vec<PlayerTrack>, String>),
     CoversDecoded(Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>),
     LyricsLoaded {
         track_id: String,
@@ -85,6 +94,9 @@ struct AppState {
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
     collection_tracks: Vec<PlayerTrack>,
+    favorite_tracks: Vec<PlayerTrack>,
+    playlists: Vec<PlaylistSummary>,
+    selected_playlist_id: String,
     offline_tracks: Vec<PlayerTrack>,
     history_tracks: Vec<PlayerTrack>,
     queue: Vec<PlayerTrack>,
@@ -105,6 +117,8 @@ struct AppState {
 impl AppState {
     fn new(rt: Arc<Runtime>, store: Arc<LocalStore>, settings: AppSettings) -> Self {
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
+        audio.set_buffer_ms(settings.buffer_ms);
+        audio.set_replay_gain_mode(&settings.replay_gain_mode);
         let cached_ids = store
             .list_cached_tracks()
             .unwrap_or_default()
@@ -121,6 +135,9 @@ impl AppState {
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
+            favorite_tracks: Vec::new(),
+            playlists: Vec::new(),
+            selected_playlist_id: String::new(),
             offline_tracks: Vec::new(),
             history_tracks: Vec::new(),
             queue: Vec::new(),
@@ -199,13 +216,21 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
         }
         UiMsg::ProfileDataLoaded {
             favorites,
+            playlists,
             history,
             quota,
         } => {
             let mut s = state.borrow_mut();
             if let Some(fav) = favorites {
-                s.collection_tracks = fav;
-                ui.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+                s.favorite_tracks = fav.clone();
+                if s.selected_playlist_id.is_empty() {
+                    s.collection_tracks = fav;
+                    ui.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+                }
+            }
+            if let Some(pls) = playlists {
+                s.playlists = pls;
+                ui.set_playlists(build_playlist_model(&s.playlists));
             }
             if let Some(hist) = history {
                 s.history_tracks = hist;
@@ -229,6 +254,54 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 );
             }
         }
+        UiMsg::PlaylistTracksLoaded { id, name, tracks } => {
+            let mut s = state.borrow_mut();
+            s.selected_playlist_id = id.clone();
+            s.collection_tracks = tracks;
+            ui.set_selected_playlist_id(id.into());
+            ui.set_selected_playlist_name(name.into());
+            ui.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+            ui.set_status_text("".into());
+        }
+        UiMsg::PlaylistCreated(res) => match res {
+            Ok(pl) => {
+                let mut s = state.borrow_mut();
+                s.playlists.insert(0, pl.clone());
+                s.selected_playlist_id = pl.id.clone();
+                s.collection_tracks.clear();
+                ui.set_playlists(build_playlist_model(&s.playlists));
+                ui.set_selected_playlist_id(pl.id.into());
+                ui.set_selected_playlist_name(pl.name.into());
+                ui.set_new_playlist_name("".into());
+                ui.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+                ui.set_status_text("Playlist dibuat.".into());
+            }
+            Err(err) => ui.set_status_text(format!("Gagal buat playlist: {err}").into()),
+        },
+        UiMsg::PlaylistDeleted(res) => match res {
+            Ok(id) => {
+                let mut s = state.borrow_mut();
+                s.playlists.retain(|p| p.id != id);
+                s.selected_playlist_id.clear();
+                s.collection_tracks = s.favorite_tracks.clone();
+                ui.set_playlists(build_playlist_model(&s.playlists));
+                ui.set_selected_playlist_id("".into());
+                ui.set_selected_playlist_name("".into());
+                ui.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+                ui.set_status_text("Playlist dihapus.".into());
+            }
+            Err(err) => ui.set_status_text(format!("Gagal hapus playlist: {err}").into()),
+        },
+        UiMsg::PlayQueueLoaded(res) => match res {
+            Ok(tracks) => {
+                if !tracks.is_empty() {
+                    start_queue_at(ui, state, tracks, 0);
+                } else {
+                    ui.set_status_text("Tidak ada lagu pada filter saat ini.".into());
+                }
+            }
+            Err(err) => ui.set_status_text(format!("Gagal memuat daftar lagu: {err}").into()),
+        },
         UiMsg::AlbumsLoaded(res) => match res {
             Ok(albums) => {
                 let cover_hashes: Vec<String> = albums
@@ -455,6 +528,8 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let Some(u) = ui_w.upgrade() else { return };
             let next_dark = !Theme::get(&u).get_is_dark();
             Theme::get(&u).set_is_dark(next_dark);
+            let mode_str = if next_dark { "dark" } else { "light" };
+            u.set_theme_mode(mode_str.into());
             let mut s = st.borrow_mut();
             s.settings.theme = if next_dark { ThemeMode::Dark } else { ThemeMode::Light };
             let _ = s.store.save_settings(&s.settings);
@@ -466,10 +541,25 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_theme_selected(move |mode| {
             let Some(u) = ui_w.upgrade() else { return };
-            let is_dark = mode != "light";
+            let mode_s = mode.to_string();
+            let (theme_enum, is_dark) = match mode_s.as_str() {
+                "light" => (ThemeMode::Light, false),
+                "system" => (ThemeMode::System, true),
+                _ => (ThemeMode::Dark, true),
+            };
             Theme::get(&u).set_is_dark(is_dark);
+            u.set_theme_mode(mode);
             let mut s = st.borrow_mut();
-            s.settings.theme = if is_dark { ThemeMode::Dark } else { ThemeMode::Light };
+            s.settings.theme = theme_enum;
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_ui_scale_changed(move |pct| {
+            let mut s = st.borrow_mut();
+            s.settings.ui_scale_pct = pct.clamp(85, 130) as u32;
             let _ = s.store.save_settings(&s.settings);
         });
     }
@@ -542,6 +632,98 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if !tracks.is_empty() {
                 start_queue_at(&u, &st, tracks, 0);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_play_all_library(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let (cli, rt, scope, q) = {
+                let s = st.borrow();
+                let Some(c) = s.client.clone() else { return };
+                (c, s.rt.clone(), s.active_scope.clone(), s.search_query.clone())
+            };
+            u.set_status_text("Memuat antrean pustaka...".into());
+            rt.spawn(async move {
+                let res = cli
+                    .list_tracks(&scope, &q, "", "", 60, 0)
+                    .await
+                    .map(|p| p.tracks)
+                    .map_err(|e| e.to_string());
+                post_ui(UiMsg::PlayQueueLoaded(res));
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_select_playlist(move |pl_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let id_s = pl_id.to_string();
+            let (cli, rt) = {
+                let s = st.borrow();
+                let Some(c) = s.client.clone() else { return };
+                (c, s.rt.clone())
+            };
+            u.set_status_text("Memuat playlist...".into());
+            rt.spawn(async move {
+                match cli.get_playlist(&id_s).await {
+                    Ok(detail) => post_ui(UiMsg::PlaylistTracksLoaded {
+                        id: detail.playlist.id,
+                        name: detail.playlist.name,
+                        tracks: detail.tracks,
+                    }),
+                    Err(_) => {}
+                }
+            });
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_create_playlist(move |name| {
+            let trimmed = name.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let (cli, rt) = {
+                let s = st.borrow();
+                let Some(c) = s.client.clone() else { return };
+                (c, s.rt.clone())
+            };
+            rt.spawn(async move {
+                let res = cli
+                    .create_playlist(&trimmed, "")
+                    .await
+                    .map_err(|e| e.to_string());
+                post_ui(UiMsg::PlaylistCreated(res));
+            });
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_delete_playlist(move |id| {
+            let id_s = id.to_string();
+            if id_s.is_empty() {
+                return;
+            }
+            let (cli, rt) = {
+                let s = st.borrow();
+                let Some(c) = s.client.clone() else { return };
+                (c, s.rt.clone())
+            };
+            rt.spawn(async move {
+                let res = cli
+                    .delete_playlist(&id_s)
+                    .await
+                    .map(|_| id_s)
+                    .map_err(|e| e.to_string());
+                post_ui(UiMsg::PlaylistDeleted(res));
+            });
         });
     }
 
@@ -774,6 +956,28 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     {
         let st = state.clone();
+        ui.on_replay_gain_changed(move |mode| {
+            let mode_s = mode.to_string();
+            let mut s = st.borrow_mut();
+            s.settings.replay_gain_mode = mode_s.clone();
+            s.audio.set_replay_gain_mode(&mode_s);
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_buffer_ms_changed(move |ms| {
+            let val = ms.clamp(16, 500) as u32;
+            let mut s = st.borrow_mut();
+            s.settings.buffer_ms = val;
+            s.audio.set_buffer_ms(val);
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
         ui.on_anim_toggles_changed(move |spin, red, aura, insp| {
             let mut s = st.borrow_mut();
             s.settings.spin_disc = spin;
@@ -818,6 +1022,40 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Ok(Some(acct)) = store.switch_active_account(&id) {
                 connect_with_account(&u, &st, acct);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_remove_account(move |id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let store = st.borrow().store.clone();
+            let _ = store.remove_account(&id);
+            refresh_accounts_and_cache_ui(&u, &st.borrow());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_play_all_history(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let hist = st.borrow().history_tracks.clone();
+            if !hist.is_empty() {
+                start_queue_at(&u, &st, hist, 0);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_clear_history_view(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.history_tracks.clear();
+            u.set_history_tracks(build_track_model(&s, &s.history_tracks));
         });
     }
 
@@ -874,13 +1112,15 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     };
 
     rt.spawn(async move {
-        let (fav_res, hist_res, quota_res) = tokio::join!(
+        let (fav_res, pl_res, hist_res, quota_res) = tokio::join!(
             cli.list_favorites(),
+            cli.list_playlists(),
             cli.list_history(40),
             cli.vault_quota()
         );
         post_ui(UiMsg::ProfileDataLoaded {
             favorites: fav_res.ok().map(|f| f.tracks),
+            playlists: pl_res.ok().map(|p| p.playlists),
             history: hist_res
                 .ok()
                 .map(|h| h.history.into_iter().map(|i| i.track).collect()),
@@ -1206,12 +1446,21 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     ui.set_selected_device(selected.into());
     ui.set_exclusive_bit_perfect(state.settings.exclusive_bit_perfect);
     ui.set_gapless(state.settings.gapless_playback);
+    ui.set_replay_gain_mode(state.settings.replay_gain_mode.clone().into());
+    ui.set_buffer_ms(state.settings.buffer_ms as i32);
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);
     ui.set_depth_aura(state.settings.depth_aura);
     ui.set_show_inspector(state.settings.browse_queue_inspector);
+    ui.set_ui_scale_pct(state.settings.ui_scale_pct as i32);
     ui.set_volume(state.settings.volume);
     ui.set_muted(state.settings.muted);
+    let theme_str = match state.settings.theme {
+        ThemeMode::Light => "light",
+        ThemeMode::System => "system",
+        ThemeMode::Dark => "dark",
+    };
+    ui.set_theme_mode(theme_str.into());
     Theme::get(ui).set_is_dark(state.settings.theme != ThemeMode::Light);
 }
 
@@ -1325,6 +1574,18 @@ fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> 
             time_ms: l.time_ms as i32,
             text: l.text.clone().into(),
             active: active_idx == Some(i),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn build_playlist_model(list: &[PlaylistSummary]) -> ModelRc<PlaylistRowData> {
+    let rows: Vec<PlaylistRowData> = list
+        .iter()
+        .map(|p| PlaylistRowData {
+            id: p.id.clone().into(),
+            name: p.name.clone().into(),
+            count_text: format!("{}", p.track_count).into(),
         })
         .collect();
     ModelRc::new(VecModel::from(rows))

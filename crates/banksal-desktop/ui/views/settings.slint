@@ -4,12 +4,17 @@ import { SurfaceCard, SecondaryButton, SwitchPill, MeterBar } from "../component
 export component SettingsView inherits Rectangle {
     in property <[string]> devices: [];
     in property <string> selected-device: "Default Output";
+    in-out property <bool> device-picker-open: false;
     in-out property <bool> exclusive-bit-perfect: false;
     in-out property <bool> gapless: true;
+    in-out property <string> replay-gain-mode: "album";
+    in-out property <int> buffer-ms: 64;
     in-out property <bool> spin-disc: true;
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
     in-out property <bool> show-inspector: true;
+    in-out property <string> theme-mode: "dark";
+    in-out property <int> ui-scale-pct: 100;
     in property <string> active-account-label: "owner";
     in property <string> cache-path: "";
     in property <string> cache-usage-text: "0 MB";
@@ -17,8 +22,11 @@ export component SettingsView inherits Rectangle {
 
     callback device-selected(string);
     callback audio-toggles-changed(bool, bool);
+    callback replay-gain-changed(string);
+    callback buffer-ms-changed(int);
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback theme-selected(string);
+    callback ui-scale-changed(int);
     callback clear-cache();
     callback logout();
 
@@ -48,14 +56,23 @@ export component SettingsView inherits Rectangle {
                         padding: 22px; spacing: 14px;
                         Text { text: "Audio & DAC"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
-                        Text { text: "Perangkat output (CPAL)"; color: Theme.soft; font-size: 12px; font-weight: 600; }
-                        VerticalLayout {
+                        Text { text: "Perangkat output"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                        SecondaryButton {
+                            label: selected-device + (device-picker-open ? " (Tutup)" : " (Ganti)");
+                            icon: "volume_up";
+                            active: device-picker-open;
+                            clicked => { device-picker-open = !device-picker-open; }
+                        }
+                        if device-picker-open : VerticalLayout {
                             spacing: 6px;
                             for dev in devices : SecondaryButton {
                                 label: dev;
                                 icon: "volume_up";
                                 active: dev == selected-device;
-                                clicked => { root.device-selected(dev); }
+                                clicked => {
+                                    device-picker-open = false;
+                                    root.device-selected(dev);
+                                }
                             }
                         }
 
@@ -78,6 +95,42 @@ export component SettingsView inherits Rectangle {
                                 checked <=> gapless;
                                 active-color: Theme.accent;
                                 toggled(v) => { root.audio-toggles-changed(exclusive-bit-perfect, v); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 6px;
+                                Text { text: "ReplayGain"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SecondaryButton {
+                                        label: "Album";
+                                        active: replay-gain-mode == "album";
+                                        clicked => { replay-gain-mode = "album"; root.replay-gain-changed("album"); }
+                                    }
+                                    SecondaryButton {
+                                        label: "Track";
+                                        active: replay-gain-mode == "track";
+                                        clicked => { replay-gain-mode = "track"; root.replay-gain-changed("track"); }
+                                    }
+                                    SecondaryButton {
+                                        label: "Mati";
+                                        active: replay-gain-mode == "off";
+                                        clicked => { replay-gain-mode = "off"; root.replay-gain-changed("off"); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Buffer"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SecondaryButton { label: "32 ms"; active: buffer-ms == 32; clicked => { buffer-ms = 32; root.buffer-ms-changed(32); } }
+                                    SecondaryButton { label: "64 ms"; active: buffer-ms == 64; clicked => { buffer-ms = 64; root.buffer-ms-changed(64); } }
+                                    SecondaryButton { label: "128 ms"; active: buffer-ms == 128; clicked => { buffer-ms = 128; root.buffer-ms-changed(128); } }
+                                }
                             }
                         }
                     }
@@ -146,16 +199,39 @@ export component SettingsView inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             SecondaryButton {
+                                label: "Sistem";
+                                active: theme-mode == "system";
+                                clicked => { theme-mode = "system"; root.theme-selected("system"); }
+                            }
+                            SecondaryButton {
                                 label: "Hi-Fi Dark";
                                 icon: "dark_mode";
-                                active: Theme.is-dark;
-                                clicked => { root.theme-selected("dark"); }
+                                active: theme-mode == "dark";
+                                clicked => { theme-mode = "dark"; root.theme-selected("dark"); }
                             }
                             SecondaryButton {
                                 label: "Retro Sage";
                                 icon: "light_mode";
-                                active: !Theme.is-dark;
-                                clicked => { root.theme-selected("light"); }
+                                active: theme-mode == "light";
+                                clicked => { theme-mode = "light"; root.theme-selected("light"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Skala teks"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SecondaryButton { label: "90%"; active: ui-scale-pct == 90; clicked => { ui-scale-pct = 90; root.ui-scale-changed(90); } }
+                                    SecondaryButton { label: "100%"; active: ui-scale-pct == 100; clicked => { ui-scale-pct = 100; root.ui-scale-changed(100); } }
+                                    SecondaryButton { label: "110%"; active: ui-scale-pct == 110; clicked => { ui-scale-pct = 110; root.ui-scale-changed(110); } }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Main Player"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                SecondaryButton { label: "Turntable"; icon: "album"; active: true; }
                             }
                         }
                     }
