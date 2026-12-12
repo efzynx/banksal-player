@@ -1,0 +1,439 @@
+name: Beta Build Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versi aplikasi beta (contoh: 0.1.0-beta.1 atau v0.1.0-beta.1)"
+        required: true
+        default: "0.1.0-beta.1"
+        type: string
+      target_scope:
+        description: "Target platform yang ingin di-build"
+        required: true
+        default: "desktop_only"
+        type: choice
+        options:
+          - desktop_only
+          - all
+          - mobile_only
+          - desktop_custom
+      desktop_formats:
+        description: "Ekstensi desktop jika target_scope = desktop_custom (pisah koma: appimage,deb,rpm,tar.gz,exe,dmg)"
+        required: false
+        default: "appimage,deb,rpm,tar.gz,exe,dmg"
+        type: string
+      publish_prerelease:
+        description: "Buat / perbarui GitHub Pre-Release otomatis dengan artifact beta"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Resolve Version & Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      cargo_version: ${{ steps.resolve.outputs.cargo_version }}
+      deb_version: ${{ steps.resolve.outputs.deb_version }}
+      rpm_version: ${{ steps.resolve.outputs.rpm_version }}
+      rpm_release: ${{ steps.resolve.outputs.rpm_release }}
+      version_code: ${{ steps.resolve.outputs.version_code }}
+      fmt_appimage: ${{ steps.resolve.outputs.fmt_appimage }}
+      fmt_deb: ${{ steps.resolve.outputs.fmt_deb }}
+      fmt_rpm: ${{ steps.resolve.outputs.fmt_rpm }}
+      fmt_tar_gz: ${{ steps.resolve.outputs.fmt_tar_gz }}
+      fmt_exe: ${{ steps.resolve.outputs.fmt_exe }}
+      fmt_dmg: ${{ steps.resolve.outputs.fmt_dmg }}
+      run_linux: ${{ steps.resolve.outputs.run_linux }}
+      run_windows: ${{ steps.resolve.outputs.run_windows }}
+      run_macos: ${{ steps.resolve.outputs.run_macos }}
+      run_mobile: ${{ steps.resolve.outputs.run_mobile }}
+      summary: ${{ steps.resolve.outputs.summary }}
+    steps:
+      - name: Validasi versi dan format build
+        id: resolve
+        shell: python3 {0}
+        run: |
+          import os, re, sys
+
+          raw_ver = """${{ inputs.version }}""".strip()
+          if raw_ver.startswith(("v", "V")):
+              raw_ver = raw_ver[1:]
+
+          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", raw_ver)
+          if not m:
+              print(f"::error::Format versi tidak valid: '{raw_ver}'. Gunakan semver seperti 0.1.0-beta.1", file=sys.stderr)
+              sys.exit(1)
+
+          major, minor, patch, pre = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+          base_ver = f"{major}.{minor}.{patch}"
+          full_ver = f"{base_ver}-{pre}" if pre else base_ver
+          deb_ver = f"{base_ver}~{pre}-1" if pre else f"{base_ver}-1"
+          rpm_rel = "0." + re.sub(r"[^0-9A-Za-z._]", ".", pre) if pre else "1"
+          run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+          ver_code = major * 1000000 + minor * 10000 + patch * 100 + (run_num % 100)
+
+          scope = """${{ inputs.target_scope }}""".strip()
+          raw_formats = """${{ inputs.desktop_formats }}"""
+
+          all_desktop = {"appimage", "deb", "rpm", "tar.gz", "exe", "dmg"}
+          enabled = set()
+
+          if scope in ("desktop_only", "all"):
+              enabled = set(all_desktop)
+          elif scope == "desktop_custom":
+              aliases = {
+                  "appimage": "appimage",
+                  "deb": "deb",
+                  "rpm": "rpm",
+                  "tar.gz": "tar.gz",
+                  "tgz": "tar.gz",
+                  "tar": "tar.gz",
+                  "exe": "exe",
+                  "windows": "exe",
+                  "dmg": "dmg",
+                  "macos": "dmg",
+              }
+              unknown = []
+              for part in raw_formats.split(","):
+                  tok = part.strip().lower().lstrip(".")
+                  if not tok:
+                      continue
+                  if tok in aliases:
+                      enabled.add(aliases[tok])
+                  else:
+                      unknown.append(part.strip())
+              if unknown:
+                  print(f"::error::Ekstensi desktop tidak dikenal: {', '.join(unknown)}. Pilihan: appimage, deb, rpm, tar.gz, exe, dmg", file=sys.stderr)
+                  sys.exit(1)
+              if not enabled:
+                  print("::error::desktop_formats tidak boleh kosong saat memilih desktop_custom", file=sys.stderr)
+                  sys.exit(1)
+
+          run_mobile = scope in ("all", "mobile_only")
+          run_linux = any(f in enabled for f in ("appimage", "deb", "rpm", "tar.gz"))
+          run_windows = "exe" in enabled
+          run_macos = "dmg" in enabled
+
+          selected_list = sorted(enabled) + (["apk"] if run_mobile else [])
+          out = {
+              "version": full_ver,
+              "tag": f"v{full_ver}",
+              "cargo_version": full_ver,
+              "deb_version": deb_ver,
+              "rpm_version": base_ver,
+              "rpm_release": rpm_rel,
+              "version_code": str(ver_code),
+              "fmt_appimage": str("appimage" in enabled).lower(),
+              "fmt_deb": str("deb" in enabled).lower(),
+              "fmt_rpm": str("rpm" in enabled).lower(),
+              "fmt_tar_gz": str("tar.gz" in enabled).lower(),
+              "fmt_exe": str("exe" in enabled).lower(),
+              "fmt_dmg": str("dmg" in enabled).lower(),
+              "run_linux": str(run_linux).lower(),
+              "run_windows": str(run_windows).lower(),
+              "run_macos": str(run_macos).lower(),
+              "run_mobile": str(run_mobile).lower(),
+              "summary": f"{scope} -> {', '.join(selected_list)}",
+          }
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for k, v in out.items():
+                  fh.write(f"{k}={v}\n")
+
+          print(f"Resolved Beta Preview: tag=v{full_ver} ({out['summary']})")
+
+  desktop-linux:
+    name: Desktop Linux Packages
+    needs: plan
+    if: ${{ needs.plan.outputs.run_linux == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux audio, GUI & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            rpm \
+            desktop-file-utils \
+            file
+      - name: Stamp application version into Cargo.toml
+        shell: python3 {0}
+        run: |
+          import pathlib, re
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          new_txt, count = re.subn(
+              r'(?m)^version = "[^"]+"',
+              'version = "${{ needs.plan.outputs.cargo_version }}"',
+              txt,
+              count=1,
+          )
+          assert count == 1, "Failed to update workspace version in Cargo.toml"
+          p.write_text(new_txt, encoding="utf-8")
+      - name: Build release binary
+        run: |
+          desktop-file-validate packaging/linux/banksal-player.desktop
+          cargo build --release -p banksal-desktop
+          strip -s target/release/banksal-player
+          mkdir -p dist
+      - name: Package .tar.gz
+        if: ${{ needs.plan.outputs.fmt_tar_gz == 'true' }}
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          STAGE="banksal-player-${VER}-linux-x86_64"
+          mkdir -p "${STAGE}"
+          cp target/release/banksal-player "${STAGE}/"
+          cp packaging/linux/banksal-player.desktop "${STAGE}/"
+          cp packaging/linux/banksal-player.png "${STAGE}/"
+          cp README.md "${STAGE}/"
+          tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+      - name: Install cargo-deb / cargo-generate-rpm
+        if: ${{ needs.plan.outputs.fmt_deb == 'true' || needs.plan.outputs.fmt_rpm == 'true' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - name: Package .deb
+        if: ${{ needs.plan.outputs.fmt_deb == 'true' }}
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          cargo deb -p banksal-desktop --no-build --deb-version "${{ needs.plan.outputs.deb_version }}" -o "dist/banksal-player-${VER}-linux-amd64.deb"
+      - name: Package .rpm
+        if: ${{ needs.plan.outputs.fmt_rpm == 'true' }}
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          python3 -c '
+          import pathlib, re
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          p.write_text(re.sub(r"(?m)^version = \"[^\"]+\"", "version = \"${{ needs.plan.outputs.rpm_version }}\"", txt, count=1), encoding="utf-8")
+          '
+          cargo generate-rpm -p crates/banksal-desktop -s 'release = "${{ needs.plan.outputs.rpm_release }}"' -o "dist/banksal-player-${VER}-linux-x86_64.rpm"
+      - name: Package .AppImage
+        if: ${{ needs.plan.outputs.fmt_appimage == 'true' }}
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          curl -fsSL -o appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool.AppImage
+
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp target/release/banksal-player AppDir/usr/bin/banksal-player
+          cp packaging/linux/banksal-player.desktop AppDir/banksal-player.desktop
+          cp packaging/linux/banksal-player.desktop AppDir/usr/share/applications/banksal-player.desktop
+          cp packaging/linux/banksal-player.png AppDir/banksal-player.png
+          cp packaging/linux/banksal-player.png AppDir/.DirIcon
+          cp packaging/linux/banksal-player.png AppDir/usr/share/icons/hicolor/256x256/apps/banksal-player.png
+
+          cat << 'EOF' > AppDir/AppRun
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/banksal-player" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "dist/banksal-player-${VER}-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-beta-linux
+          path: dist/
+
+  desktop-windows:
+    name: Desktop Windows (.exe)
+    needs: plan
+    if: ${{ needs.plan.outputs.run_windows == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Stamp application version into Cargo.toml
+        shell: pwsh
+        run: |
+          $content = Get-Content -Raw -Path Cargo.toml
+          $regex = [regex]'(?m)^version = "[^"]+"'
+          $updated = $regex.Replace($content, 'version = "${{ needs.plan.outputs.cargo_version }}"', 1)
+          Set-Content -Path Cargo.toml -Value $updated -NoNewline
+      - name: Build release executable
+        run: cargo build --release -p banksal-desktop
+      - name: Stage Windows artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/banksal-player.exe "dist/banksal-player-${{ needs.plan.outputs.version }}-windows-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-beta-windows
+          path: dist/
+
+  desktop-macos:
+    name: Desktop macOS (.dmg)
+    needs: plan
+    if: ${{ needs.plan.outputs.run_macos == 'true' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Stamp application version into Cargo.toml
+        shell: python3 {0}
+        run: |
+          import pathlib, re
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          new_txt, count = re.subn(
+              r'(?m)^version = "[^"]+"',
+              'version = "${{ needs.plan.outputs.cargo_version }}"',
+              txt,
+              count=1,
+          )
+          assert count == 1, "Failed to update workspace version in Cargo.toml"
+          p.write_text(new_txt, encoding="utf-8")
+      - name: Build release binary & package .dmg
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          cargo build --release -p banksal-desktop
+          mkdir -p dist dmg-staging/"BANKSAL Player.app"/Contents/MacOS dmg-staging/"BANKSAL Player.app"/Contents/Resources
+          cp target/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+          cat << EOF > dmg-staging/"BANKSAL Player.app"/Contents/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>banksal-player</string>
+            <key>CFBundleIdentifier</key>
+            <string>id.banksal.player</string>
+            <key>CFBundleName</key>
+            <string>BANKSAL Player</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER}</string>
+            <key>CFBundleVersion</key>
+            <string>${VER}</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "BANKSAL Player" -srcfolder dmg-staging -ov -format UDZO "dist/banksal-player-${VER}-macos.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-beta-macos
+          path: dist/
+
+  mobile-android:
+    name: Mobile Android (.apk)
+    needs: plan
+    if: ${{ needs.plan.outputs.run_mobile == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Install Android NDK & cargo-ndk
+        run: |
+          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Android native libraries
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
+      - name: Assemble & sign Beta APK
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          VCODE="${{ needs.plan.outputs.version_code }}"
+          gradle -p crates/banksal-android assembleRelease -PbanksalVersionName="${VER}" -PbanksalVersionCode="${VCODE}"
+
+          mkdir -p dist
+          UNSIGNED_APK="crates/banksal-android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="dist/banksal-player-${VER}-android-aligned.apk"
+          FINAL_APK="dist/banksal-player-${VER}-android-beta.apk"
+
+          "${ANDROID_SDK_ROOT}/build-tools/35.0.0/zipalign" -f -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+          keytool -genkeypair -v \
+            -keystore /tmp/beta-debug.keystore \
+            -storepass banksalbeta \
+            -keypass banksalbeta \
+            -alias banksalbeta \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 365 \
+            -dname "CN=BANKSAL Beta, O=BANKSAL, C=ID"
+          "${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" sign \
+            --ks /tmp/beta-debug.keystore \
+            --ks-pass pass:banksalbeta \
+            --key-pass pass:banksalbeta \
+            --ks-key-alias banksalbeta \
+            --out "${FINAL_APK}" \
+            "${ALIGNED_APK}"
+          rm -f "${ALIGNED_APK}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: banksal-beta-android
+          path: dist/
+
+  release-preview:
+    name: Publish Beta Preview Release
+    needs: [plan, desktop-linux, desktop-windows, desktop-macos, mobile-android]
+    if: |
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.desktop-linux.result == 'success' || needs.desktop-linux.result == 'skipped') &&
+      (needs.desktop-windows.result == 'success' || needs.desktop-windows.result == 'skipped') &&
+      (needs.desktop-macos.result == 'success' || needs.desktop-macos.result == 'skipped') &&
+      (needs.mobile-android.result == 'success' || needs.mobile-android.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+      - name: Publish GitHub Pre-release
+        if: ${{ inputs.publish_prerelease == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: "BANKSAL Player ${{ needs.plan.outputs.tag }} (Beta Preview)"
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Beta Preview build untuk **BANKSAL Player ${{ needs.plan.outputs.version }}**.
+            - Scope: `${{ needs.plan.outputs.summary }}`
+            - Commit: `${{ github.sha }}`
+          files: artifacts/*

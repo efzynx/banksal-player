@@ -6,6 +6,13 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      include_mobile:
+        description: "Ikutkan build Android NDK (mobile masih dalam penundaan)"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   core-test:
@@ -16,7 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install system audio & font libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
       - run: cargo test -p banksal-core
 
   desktop-build:
@@ -38,7 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux audio & GUI dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev
       - name: Build release binary
         run: cargo build --release -p banksal-desktop
       - name: Stage artifact
@@ -56,7 +63,8 @@ jobs:
           path: dist/
 
   android-ndk:
-    name: Android ARM64 NDK Build
+    name: Android ARM64 NDK Build (Manual Only)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_mobile == true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

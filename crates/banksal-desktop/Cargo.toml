@@ -3,7 +3,27 @@ name = "banksal-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Native Bit-Perfect Lossless & Hi-Res Music Player for BANKSAL"
 build = "build.rs"
+
+[package.metadata.deb]
+maintainer = "efzynx <noreply@banksal.my.id>"
+copyright = "2026 BANKSAL Contributors"
+section = "sound"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/banksal-player", "usr/bin/", "755"],
+    ["../../packaging/linux/banksal-player.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/banksal-player.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/banksal-player", dest = "/usr/bin/banksal-player", mode = "0755" },
+    { source = "../../packaging/linux/banksal-player.desktop", dest = "/usr/share/applications/banksal-player.desktop", mode = "0644" },
+    { source = "../../packaging/linux/banksal-player.png", dest = "/usr/share/icons/hicolor/256x256/apps/banksal-player.png", mode = "0644" },
+]
 
 [[bin]]
 name = "banksal-player"

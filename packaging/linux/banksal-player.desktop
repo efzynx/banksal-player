@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BANKSAL Player
+Comment=Bit-Perfect Lossless & Hi-Res Music Player for BANKSAL
+Exec=banksal-player
+Icon=banksal-player
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=banksal-player
+Keywords=music;flac;audio;hires;bit-perfect;banksal;

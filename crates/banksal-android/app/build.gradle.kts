@@ -10,8 +10,8 @@ android {
         applicationId = "id.banksal.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (project.findProperty("banksalVersionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("banksalVersionName") as String?) ?: "0.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
