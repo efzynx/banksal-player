@@ -133,7 +133,7 @@ export component BrowseView inherits HorizontalLayout {
             padding-top: 24px;
             padding-left: 30px;
             padding-right: 30px;
-            padding-bottom: 98px;
+            padding-bottom: 0px;
             spacing: 18px;
 
             // Header bar (disembunyikan saat album-open agar mengikuti hero W03)
@@ -254,7 +254,7 @@ export component BrowseView inherits HorizontalLayout {
                 property <int> cols: max(2, floor((self.width + 18px) / 228px));
                 property <length> cell-w: (self.width - (cols - 1) * 18px) / cols;
                 property <length> card-h: cell-w + 52px;
-                content-height: max(self.height, ceil(albums.length / cols) * (card-h + 18px) + 24px);
+                content-height: max(self.height, ceil(albums.length / cols) * (card-h + 18px) + 112px);
 
                 if albums.length == 0 : Text {
                     x: 0; y: 12px;
@@ -276,10 +276,11 @@ export component BrowseView inherits HorizontalLayout {
             // Route 1B: Album Detail Track List sesuai FigCraft W03
             if is-library && album-open : Flickable {
                 vertical-stretch: 1;
-                content-height: detail-col.preferred-height + 24px;
+                content-height: detail-col.preferred-height + 112px;
 
                 detail-col := VerticalLayout {
                     width: parent.width;
+                    padding-bottom: 112px;
                     spacing: 20px;
 
                     // Back Pill Bar
@@ -451,9 +452,10 @@ export component BrowseView inherits HorizontalLayout {
 
                 Flickable {
                     vertical-stretch: 1;
-                    content-height: coll-col.preferred-height;
+                    content-height: coll-col.preferred-height + 112px;
                     coll-col := VerticalLayout {
                         width: parent.width;
+                        padding-bottom: 112px;
                         spacing: 4px;
                         if collections-tab == "favorites" && collection-tracks.length == 0 : Text {
                             text: "Belum ada lagu favorit.";
@@ -473,9 +475,10 @@ export component BrowseView inherits HorizontalLayout {
             // Route 3: Offline FLAC Cache
             if active-route == "offline" : Flickable {
                 vertical-stretch: 1;
-                content-height: off-col.preferred-height;
+                content-height: off-col.preferred-height + 112px;
                 off-col := VerticalLayout {
                     width: parent.width;
+                    padding-bottom: 112px;
                     spacing: 4px;
                     if offline-tracks.length == 0 : Text {
                         text: "Belum ada lagu tersimpan untuk pemutaran offline.";

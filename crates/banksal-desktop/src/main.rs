@@ -184,12 +184,12 @@ fn main() -> anyhow::Result<()> {
     sync_settings_to_ui(&ui, &state.borrow());
     refresh_accounts_and_cache_ui(&ui, &state.borrow());
 
+    bind_callbacks(&ui, &state);
+    start_ui_tick_timer(&ui, &state);
+
     if let Ok(Some(acct)) = store.active_account() {
         connect_with_account(&ui, &state, acct);
     }
-
-    bind_callbacks(&ui, &state);
-    start_ui_tick_timer(&ui, &state);
 
     ui.run()?;
     Ok(())
@@ -325,7 +325,14 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 }
                 prefetch_covers(ui, state, cover_hashes);
             }
-            Err(err) => ui.set_status_text(format!("Gagal memuat pustaka: {err}").into()),
+            Err(err) => {
+                if err.contains("401") || err.to_ascii_lowercase().contains("unauthorized") {
+                    ui.set_logged_in(false);
+                    ui.set_login_error("Sesi berakhir atau tidak sah, silakan masuk kembali.".into());
+                } else {
+                    ui.set_status_text(format!("Gagal memuat pustaka: {err}").into());
+                }
+            }
         },
         UiMsg::AlbumDetailLoaded(res) => match res {
             Ok(tracks) => {
@@ -1174,12 +1181,16 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: SavedAccount) {
-    let tok = if acct.token.is_empty() {
-        None
-    } else {
-        Some(acct.token.clone())
-    };
-    if let Ok(cli) = BanksalClient::new(&acct.server_url, tok) {
+    if acct.token.trim().is_empty() {
+        ui.set_logged_in(false);
+        ui.set_login_server_url(acct.server_url.into());
+        ui.set_login_username(acct.username.into());
+        ui.set_login_error(
+            "Token sesi belum tersimpan untuk akun ini. Silakan masuk sekali lagi.".into(),
+        );
+        return;
+    }
+    if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
         state.borrow_mut().client = Some(cli);
         ui.set_logged_in(true);
         ui.set_show_add_account(false);

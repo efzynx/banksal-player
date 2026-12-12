@@ -207,7 +207,7 @@ impl BanksalClient {
             .await
             .ok();
 
-        let token_str = minted.map(|t| t.token);
+        let token_str = minted.map(|t| t.plain).filter(|s| !s.is_empty());
         if let Some(ref tok) = token_str {
             self.set_bearer_token(Some(tok.clone()));
         }
@@ -611,5 +611,51 @@ mod tests {
             .unwrap();
         assert_eq!(detail.total, 1);
         assert_eq!(detail.tracks[0].title, "Getting Older");
+    }
+
+    #[tokio::test]
+    async fn client_login_mints_plain_bearer_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            // 1. POST /api/v1/session
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let mut buf1 = [0u8; 2048];
+            let n1 = sock1.read(&mut buf1).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf1[..n1]).contains("POST /api/v1/session"));
+            let b1 = r#"{"authenticated":true,"csrf":"csrf-1","user":{"id":1,"username":"owner","tier":"vvip"}}"#;
+            let r1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nSet-Cookie: banksal=abc; Path=/\r\nContent-Length: {}\r\n\r\n{}",
+                b1.len(),
+                b1
+            );
+            sock1.write_all(r1.as_bytes()).await.unwrap();
+            drop(sock1);
+
+            // 2. POST /api/v1/me/tokens
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let mut buf2 = [0u8; 2048];
+            let n2 = sock2.read(&mut buf2).await.unwrap();
+            let req2 = String::from_utf8_lossy(&buf2[..n2]).to_string();
+            assert!(req2.contains("POST /api/v1/me/tokens"));
+            assert!(req2.to_ascii_lowercase().contains("x-csrf-token: csrf-1"));
+            let b2 = r#"{"token":{"id":"tok-1","name":"BANKSAL Desktop","scopes":"player"},"plain":"bks_pat_minted_ok"}"#;
+            let r2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b2.len(),
+                b2
+            );
+            sock2.write_all(r2.as_bytes()).await.unwrap();
+        });
+
+        let client = BanksalClient::new(&format!("http://{addr}"), None).unwrap();
+        let (sess, tok) = client
+            .login_and_mint_token("owner", "secret", "BANKSAL Desktop")
+            .await
+            .unwrap();
+        assert!(sess.authenticated);
+        assert_eq!(tok.as_deref(), Some("bks_pat_minted_ok"));
+        assert_eq!(client.bearer_token().as_deref(), Some("bks_pat_minted_ok"));
     }
 }

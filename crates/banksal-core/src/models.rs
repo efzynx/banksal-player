@@ -345,10 +345,21 @@ pub struct VaultQuota {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-pub struct TokenCreatedResponse {
+pub struct TokenMeta {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
-    pub token: String,
+    #[serde(default)]
+    pub scopes: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TokenCreatedResponse {
+    #[serde(default)]
+    pub token: TokenMeta,
+    #[serde(default)]
+    pub plain: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

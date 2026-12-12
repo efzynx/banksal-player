@@ -200,13 +200,17 @@ export component TrackRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 14px;
+        padding-right: 14px;
         spacing: 12px;
-        alignment: start;
 
         Text {
             width: 28px;
+            horizontal-stretch: 0;
             text: (item.index < 9 ? "0" : "") + (item.index + 1) + ".";
             color: item.active ? Theme.accent : Theme.soft;
             font-size: 12px;
@@ -234,6 +238,7 @@ export component TrackRow inherits Rectangle {
         }
 
         Text {
+            horizontal-stretch: 0;
             text: item.spec;
             color: item.scope == "personal" ? Theme.vault : Theme.soft;
             font-size: 11px;
@@ -244,6 +249,7 @@ export component TrackRow inherits Rectangle {
         TactileRound {
             y: (parent.height - self.height) / 2;
             btn-size: 30px;
+            horizontal-stretch: 0;
             subtle: true;
             active: item.favorite;
             icon: item.favorite ? "favorite" : "favorite_border";
@@ -253,6 +259,7 @@ export component TrackRow inherits Rectangle {
         TactileRound {
             y: (parent.height - self.height) / 2;
             btn-size: 30px;
+            horizontal-stretch: 0;
             subtle: true;
             active: item.cached;
             icon: item.cached ? "offline_pin" : "download";
@@ -261,6 +268,7 @@ export component TrackRow inherits Rectangle {
 
         Text {
             width: 44px;
+            horizontal-stretch: 0;
             text: item.duration-str;
             color: item.active ? Theme.accent : Theme.soft;
             font-size: 12px;
@@ -456,11 +464,11 @@ export component CapsuleBar inherits Rectangle {
 
     height: 72px;
     border-radius: 22px;
-    background: Theme.surface;
+    background: Theme.glass-strong;
     border-width: 1px;
     border-color: Theme.border-solid;
-    drop-shadow-blur: 22px;
-    drop-shadow-offset-y: 8px;
+    drop-shadow-blur: 28px;
+    drop-shadow-offset-y: 10px;
     drop-shadow-color: Theme.shadow-card;
 
     HorizontalLayout {
