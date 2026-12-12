@@ -125,6 +125,12 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let data_dir = app
         .internal_data_path()
         .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp"));
+    let tmp_dir = data_dir.join("tmp");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    // Pastikan crate apa pun yang memanggil `std::env::temp_dir()` tidak jatuh ke `/data/local/tmp`.
+    unsafe {
+        std::env::set_var("TMPDIR", &tmp_dir);
+    }
     slint::android::init(app).expect("gagal menginisialisasi Slint Android backend");
 
     let rt = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
@@ -134,7 +140,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let settings = store.load_settings().unwrap_or_default();
     let ui = MobileWindow::new().expect("gagal membuat MobileWindow");
 
-    start_app(ui, rt, store, settings);
+    start_app(ui, rt, store, settings, Some(tmp_dir));
 }
 
 // ─── Bootstrap bersama (dipakai Android maupun `cargo check` host) ─────────
@@ -144,8 +150,12 @@ fn start_app(
     rt: Arc<tokio::runtime::Runtime>,
     store: Arc<LocalStore>,
     settings: AppSettings,
+    temp_dir: Option<std::path::PathBuf>,
 ) {
     let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
+    if let Some(dir) = temp_dir {
+        audio.set_temp_dir(dir);
+    }
     audio.set_channel_mode(&settings.channel_mode);
     audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
     audio.set_buffer_ms(settings.buffer_ms);
@@ -780,6 +790,7 @@ fn play_track_at(
         ui.set_queue_tracks(build_track_model(&s, &s.queue));
         ui.set_plain_lyrics("".into());
         ui.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
+        ui.set_status_text("".into());
         sync_audio_telemetry(ui, &s.audio.snapshot());
         sync_current_cover(ui, &s);
     }

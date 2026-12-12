@@ -209,6 +209,7 @@ pub(crate) struct SharedState {
     replay_gain_bits: AtomicU32,
     pub(crate) buffer_ms: AtomicU32,
     pub(crate) muted: AtomicBool,
+    temp_dir: Mutex<PathBuf>,
 }
 
 impl SharedState {
@@ -219,7 +220,11 @@ impl SharedState {
             output_device: Mutex::new("Default Output".to_string()),
             direct_dac_device: Mutex::new("auto".to_string()),
             output_format: Mutex::new("F32".to_string()),
-            output_api: Mutex::new("CPAL Shared".to_string()),
+            output_api: Mutex::new(if cfg!(target_os = "android") {
+                "AAudio (CPAL)".to_string()
+            } else {
+                "CPAL Shared".to_string()
+            }),
             codec_name: Mutex::new("FLAC".to_string()),
             bit_perfect_reason: Mutex::new("Nonaktif — menggunakan mixer OS".to_string()),
             position_ms: AtomicU64::new(0),
@@ -239,6 +244,7 @@ impl SharedState {
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             buffer_ms: AtomicU32::new(64),
             muted: AtomicBool::new(muted),
+            temp_dir: Mutex::new(std::env::temp_dir()),
         }
     }
 
@@ -515,6 +521,12 @@ impl AudioEngine {
 
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn set_temp_dir(&self, dir: impl Into<PathBuf>) {
+        if let Ok(mut guard) = self.shared.temp_dir.lock() {
+            *guard = dir.into();
+        }
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {
@@ -908,7 +920,12 @@ fn start_playback(
             (Box::new(file), codec_hint)
         }
         AudioInput::HttpUrl { url, codec_hint } => {
-            let src = ProgressiveHttpSource::open(url)?;
+            let tmp_dir = shared
+                .temp_dir
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| std::env::temp_dir());
+            let src = ProgressiveHttpSource::open(url, tmp_dir)?;
             (Box::new(src), codec_hint)
         }
     };
@@ -1209,7 +1226,11 @@ fn open_output_sink(
             out_ch,
             out_bits,
             fmt_name,
-            "CPAL Shared (PipeWire/OS)".to_string(),
+            if cfg!(target_os = "android") {
+                "AAudio (CPAL)".to_string()
+            } else {
+                "CPAL Shared (PipeWire/OS)".to_string()
+            },
             dev_name,
             0,
             false,
@@ -1585,9 +1606,10 @@ struct ProgressiveHttpSource {
 }
 
 impl ProgressiveHttpSource {
-    fn open(url: String) -> anyhow::Result<Self> {
+    fn open(url: String, base_temp_dir: PathBuf) -> anyhow::Result<Self> {
+        let _ = std::fs::create_dir_all(&base_temp_dir);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let temp_path = std::env::temp_dir().join(format!("banksal-stream-{nanos}.tmp"));
+        let temp_path = base_temp_dir.join(format!("banksal-stream-{nanos}.tmp"));
         let mut writer = OpenOptions::new()
             .create(true)
             .write(true)
