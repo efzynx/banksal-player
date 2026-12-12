@@ -654,7 +654,10 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         active = None;
                         if was_direct && !exclusive_bit_perfect {
                             #[cfg(target_os = "linux")]
-                            crate::linux_alsa::wait_for_pipewire_restore(true);
+                            {
+                                crate::linux_alsa::release_card_reservation();
+                                crate::linux_alsa::wait_for_pipewire_restore(true);
+                            }
                             #[cfg(not(target_os = "linux"))]
                             thread::sleep(Duration::from_millis(120));
                         }
@@ -688,7 +691,10 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         dec._sink = None;
                         if was_direct && !exclusive_bit_perfect {
                             #[cfg(target_os = "linux")]
-                            crate::linux_alsa::wait_for_pipewire_restore(true);
+                            {
+                                crate::linux_alsa::release_card_reservation();
+                                crate::linux_alsa::wait_for_pipewire_restore(true);
+                            }
                             #[cfg(not(target_os = "linux"))]
                             thread::sleep(Duration::from_millis(120));
                         }
@@ -731,6 +737,8 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     }
                     EngineCmd::Stop => {
                         active = None;
+                        #[cfg(target_os = "linux")]
+                        crate::linux_alsa::release_card_reservation();
                         shared.position_ms.store(0, Ordering::Relaxed);
                         shared.set_status(PlaybackStatus::Stopped);
                         break;
@@ -807,8 +815,16 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                 }
             }
         } else {
-            let Ok(cmd) = rx.recv() else {
-                break;
+            let cmd = match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(c) => c,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Jika tidak ada track berikutnya dalam 500 ms setelah selesai/error,
+                    // lepaskan reservasi ALSA agar PipeWire kembali memiliki DAC saat idle.
+                    #[cfg(target_os = "linux")]
+                    crate::linux_alsa::release_card_reservation();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             match cmd {
                 EngineCmd::Play {
@@ -818,6 +834,12 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     start_pos_ms,
                 } => {
                     preferred_dev = preferred_device.clone().or(preferred_dev);
+                    if !exclusive_bit_perfect {
+                        #[cfg(target_os = "linux")]
+                        if crate::linux_alsa::release_card_reservation() {
+                            crate::linux_alsa::wait_for_pipewire_restore(true);
+                        }
+                    }
                     match start_playback(
                         input,
                         preferred_dev.clone(),
@@ -833,6 +855,8 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     }
                 }
                 EngineCmd::Stop => {
+                    #[cfg(target_os = "linux")]
+                    crate::linux_alsa::release_card_reservation();
                     shared.position_ms.store(0, Ordering::Relaxed);
                     shared.set_status(PlaybackStatus::Stopped);
                 }

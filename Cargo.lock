@@ -548,6 +548,7 @@ dependencies = [
  "anyhow",
  "cpal",
  "dbus",
+ "dbus-crossroads",
  "directories",
  "futures-util",
  "reqwest",

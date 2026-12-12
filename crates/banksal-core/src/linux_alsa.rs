@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -7,6 +7,8 @@ use alsa::ctl::{Ctl, DeviceIter};
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 use dbus::blocking::Connection;
+use dbus::channel::MatchingReceiver;
+use dbus_crossroads::Crossroads;
 
 use crate::audio::{PcmQueue, SharedState};
 
@@ -195,9 +197,17 @@ pub(crate) fn wait_for_pipewire_restore(prefer_usb: bool) {
                     }
                 }
                 if let Some(ref usb) = usb_sink {
-                    let _ = std::process::Command::new("pactl")
-                        .args(["set-default-sink", usb])
-                        .output();
+                    let cur_def = std::process::Command::new("pactl")
+                        .args(["get-default-sink"])
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    if cur_def != *usb {
+                        let _ = std::process::Command::new("pactl")
+                            .args(["set-default-sink", usb])
+                            .output();
+                    }
                     return;
                 }
                 if has_real_sink && !prefer_usb {
@@ -261,55 +271,113 @@ fn read_proc_rates_label(card: i32, is_usb: bool) -> String {
     }
 }
 
-/// Reservasi kepemilikan kartu suara Linux via D-Bus `org.freedesktop.ReserveDevice1`
-/// sehingga PipeWire/PulseAudio melepaskan DAC dan tombol volume OS tidak lagi mengubahnya.
-struct AlsaDbusReservation {
-    conn: Option<Connection>,
-    bus_name: String,
+/// Reservasi persisten kepemilikan kartu suara Linux via D-Bus `org.freedesktop.ReserveDevice1`
+/// sehingga PipeWire/WirePlumber tidak membongkar-pasang DAC antar-lagu maupun memicu OSD volume.
+struct CardReservation {
+    card: i32,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
 }
 
-impl AlsaDbusReservation {
-    fn acquire(card: i32) -> Result<Self, String> {
-        let bus_name = format!("org.freedesktop.ReserveDevice1.Audio{card}");
-        let obj_path = format!("/org/freedesktop/ReserveDevice1/Audio{card}");
-        let conn = Connection::new_session().map_err(|e| format!("D-Bus session gagal: {e}"))?;
+impl Drop for CardReservation {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
 
+static ACTIVE_CARD_RES: Mutex<Option<CardReservation>> = Mutex::new(None);
+
+pub(crate) fn release_card_reservation() -> bool {
+    if let Ok(mut guard) = ACTIVE_CARD_RES.lock() {
+        return guard.take().is_some();
+    }
+    false
+}
+
+fn ensure_card_reserved(card: i32, app_dev: &str) -> Result<(), String> {
+    let Ok(mut guard) = ACTIVE_CARD_RES.lock() else {
+        return Err("Gagal mengunci state reservasi D-Bus".into());
+    };
+    if let Some(ref held) = *guard {
+        if held.card == card {
+            return Ok(());
+        }
+        *guard = None;
+    }
+
+    let bus_name = format!("org.freedesktop.ReserveDevice1.Audio{card}");
+    let obj_path = format!("/org/freedesktop/ReserveDevice1/Audio{card}");
+    let conn = Connection::new_session().map_err(|e| format!("D-Bus session gagal: {e}"))?;
+
+    {
         let proxy = conn.with_proxy(&bus_name, &obj_path, Duration::from_millis(800));
         let release_res: Result<(bool,), _> = proxy.method_call(
             "org.freedesktop.ReserveDevice1",
             "RequestRelease",
             (10_000_i32,),
         );
-        match release_res {
-            Ok((false,)) => {
-                return Err(format!(
-                    "PipeWire/PulseAudio menolak melepas kartu Audio{card}"
-                ));
+        if let Ok((false,)) = release_res {
+            return Err(format!(
+                "PipeWire/PulseAudio menolak melepas kartu Audio{card}"
+            ));
+        }
+    }
+
+    let mut cr = Crossroads::new();
+    let app_dev_owned = app_dev.to_string();
+    let iface = cr.register("org.freedesktop.ReserveDevice1", |b| {
+        b.property("Priority").get(|_, _| Ok(10_000_i32));
+        b.property("ApplicationName")
+            .get(|_, _| Ok("BANKSAL Player".to_string()));
+        b.property("ApplicationDeviceName")
+            .get(move |_, _: &mut ()| Ok(app_dev_owned.clone()));
+        b.method(
+            "RequestRelease",
+            ("priority",),
+            ("granted",),
+            |_, _, (priority,): (i32,)| Ok((priority > 10_000,)),
+        );
+    });
+    cr.insert(obj_path.clone(), &[iface], ());
+    let shared_cr = Arc::new(Mutex::new(cr));
+    let cr_rx = shared_cr.clone();
+    conn.start_receive(
+        dbus::message::MatchRule::new_method_call(),
+        Box::new(move |msg, c| {
+            if let Ok(mut guard) = cr_rx.lock() {
+                let _ = guard.handle_message(msg, c);
             }
-            Ok((true,)) | Err(_) => {}
-        }
+            true
+        }),
+    );
 
-        // Minta kepemilikan nama bus agar WirePlumber/PipeWire mempertahankan pelepasan perangkat.
-        let _ = conn.request_name(&bus_name, true, true, false);
-        // Beri waktu singkat PipeWire/WirePlumber menutup handle PCM ALSA sebelum hw:X,Y dibuka.
-        thread::sleep(Duration::from_millis(160));
+    // allow_replacement = false agar WirePlumber menghormati reservasi selama Bit-Perfect aktif.
+    let _ = conn.request_name(&bus_name, false, true, false);
+    thread::sleep(Duration::from_millis(160));
+    ensure_hardware_mixer_unity(card);
 
-        Ok(Self {
-            conn: Some(conn),
-            bus_name,
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let bus_name_owned = bus_name.clone();
+    let join = thread::Builder::new()
+        .name(format!("banksal-dbus-audio{card}"))
+        .spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                let _ = conn.process(Duration::from_millis(80));
+            }
+            let _ = conn.release_name(&bus_name_owned);
         })
-    }
+        .ok();
+
+    *guard = Some(CardReservation { card, stop, join });
+    Ok(())
 }
 
-impl Drop for AlsaDbusReservation {
-    fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
-            let _ = conn.release_name(&self.bus_name);
-        }
-    }
-}
-
-/// Pastikan mixer hardware kartu ALSA unmuted dan diset ke 0 dB saat Fixed Bypass (jika ada).
+/// Pastikan mixer hardware kartu ALSA unmuted dan diset ke 0 dB sekali saja bila nilainya berubah,
+/// sehingga tidak memicu event OSD kernel berulang kali.
 fn ensure_hardware_mixer_unity(card: i32) {
     let ctl_name = format!("hw:{card}");
     let Ok(mixer) = alsa::mixer::Mixer::new(&ctl_name, false) else {
@@ -331,12 +399,22 @@ fn ensure_hardware_mixer_unity(card: i32) {
             continue;
         }
         if selem.has_playback_switch() {
-            let _ = selem.set_playback_switch_all(1);
+            let sw_on = selem
+                .get_playback_switch(alsa::mixer::SelemChannelId::FrontLeft)
+                .unwrap_or(1);
+            if sw_on == 0 {
+                let _ = selem.set_playback_switch_all(1);
+            }
         }
         let (min_db, max_db) = selem.get_playback_db_range();
         if max_db > min_db {
             let target_db = alsa::mixer::MilliBel(0).clamp(min_db, max_db);
-            let _ = selem.set_playback_db_all(target_db, alsa::Round::Floor);
+            let cur_db = selem
+                .get_playback_vol_db(alsa::mixer::SelemChannelId::FrontLeft)
+                .unwrap_or(target_db);
+            if (cur_db.0 - target_db.0).abs() > 50 {
+                let _ = selem.set_playback_db_all(target_db, alsa::Round::Floor);
+            }
         }
     }
 }
@@ -372,12 +450,8 @@ pub(crate) fn open_direct_stream(
     paused: Arc<AtomicBool>,
     shared: Arc<SharedState>,
 ) -> anyhow::Result<(AlsaDirectStream, AlsaDirectInfo)> {
-    let reservation = AlsaDbusReservation::acquire(hw.card)
+    ensure_card_reserved(hw.card, &hw.hw_id)
         .map_err(|e| anyhow::anyhow!("Gagal reservasi kartu ALSA: {e}"))?;
-
-    // Selalu pastikan mixer hardware DAC tidak bisu & berada di 0 dB saat mode Direct dibuka,
-    // agar kontrol volume aplikasi maupun bypass 100% mengeluarkan suara penuh ke DAC.
-    ensure_hardware_mixer_unity(hw.card);
 
     let mut pcm_opt = None;
     let mut last_open_err = None;
@@ -445,7 +519,6 @@ pub(crate) fn open_direct_stream(
     let join_handle = thread::Builder::new()
         .name("banksal-alsa-direct".into())
         .spawn(move || {
-            let _reservation = reservation;
             run_alsa_write_loop(
                 pcm,
                 chosen_fmt,

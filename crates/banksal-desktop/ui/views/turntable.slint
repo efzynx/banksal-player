@@ -415,24 +415,6 @@ export component TurntableView inherits Rectangle {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        if bit-perfect-active : Rectangle {
-                            y: (parent.height - self.height) / 2;
-                            height: 30px;
-                            width: top-bp-txt.preferred-width + 24px;
-                            border-radius: 10px;
-                            background: Theme.vault-soft;
-                            border-width: 1px;
-                            border-color: Theme.vault-border;
-                            TouchArea { clicked => { root.spec-modal-open = !root.spec-modal-open; } }
-                            top-bp-txt := Text {
-                                x: 12px;
-                                y: (parent.height - self.height) / 2;
-                                text: "● BIT-PERFECT AKTIF";
-                                color: Theme.vault;
-                                font-size: 11px;
-                                font-weight: 800;
-                            }
-                        }
                         SecondaryButton {
                             icon: "volume_up";
                             label: dac-pill;
@@ -449,11 +431,11 @@ export component TurntableView inherits Rectangle {
                     // Monumental Artist & Clickable Quality Pill (Lossless / Hi-Res Lossless)
                     VerticalLayout {
                         vertical-stretch: 0;
-                        spacing: 8px;
+                        spacing: 6px;
                         Text {
                             text: artist-headline;
                             color: Theme.ink;
-                            font-size: 72px;
+                            font-size: 68px;
                             font-weight: 800;
                             wrap: word-wrap;
                         }
@@ -469,13 +451,20 @@ export component TurntableView inherits Rectangle {
                                 overflow: elide;
                             }
                             Rectangle {
+                                property <color> bp-hires-bg: Theme.is-dark ? #b8dc5e28 : #6b8a1824;
+                                property <color> bp-hires-border: Theme.is-dark ? #b8dc5e7a : #6b8a186e;
+                                property <color> bp-hires-fg: Theme.is-dark ? #b8dc5e : #6b8a18;
                                 height: 26px;
                                 width: qbadge-txt.preferred-width + 22px;
                                 horizontal-stretch: 0;
                                 border-radius: 8px;
-                                background: is-hi-res ? Theme.accent-soft : (spec-ta.has-hover ? Theme.high : Theme.base);
+                                background: bit-perfect-active
+                                    ? (is-hi-res ? bp-hires-bg : Theme.vault-soft)
+                                    : (is-hi-res ? Theme.accent-soft : (spec-ta.has-hover ? Theme.high : Theme.base));
                                 border-width: 1px;
-                                border-color: is-hi-res ? Theme.accent-border : (spec-ta.has-hover ? Theme.accent-border : Theme.border-solid);
+                                border-color: bit-perfect-active
+                                    ? (is-hi-res ? bp-hires-border : Theme.vault-border)
+                                    : (is-hi-res ? Theme.accent-border : (spec-ta.has-hover ? Theme.accent-border : Theme.border-solid));
                                 spec-ta := TouchArea {
                                     clicked => { root.spec-modal-open = !root.spec-modal-open; }
                                 }
@@ -483,27 +472,9 @@ export component TurntableView inherits Rectangle {
                                     x: 11px;
                                     y: (parent.height - self.height) / 2;
                                     text: quality-badge;
-                                    color: is-hi-res ? Theme.accent : Theme.ink;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                }
-                            }
-                            Rectangle {
-                                height: 26px;
-                                width: pipe-pill-txt.preferred-width + 22px;
-                                horizontal-stretch: 0;
-                                border-radius: 8px;
-                                background: bit-perfect-active ? Theme.vault-soft : Theme.base;
-                                border-width: 1px;
-                                border-color: bit-perfect-active ? Theme.vault-border : Theme.border-solid;
-                                TouchArea {
-                                    clicked => { root.spec-modal-open = !root.spec-modal-open; }
-                                }
-                                pipe-pill-txt := Text {
-                                    x: 11px;
-                                    y: (parent.height - self.height) / 2;
-                                    text: bit-perfect-active ? "Bit-Perfect · Pipeline" : "Audio Pipeline";
-                                    color: bit-perfect-active ? Theme.vault : Theme.soft;
+                                    color: bit-perfect-active
+                                        ? (is-hi-res ? bp-hires-fg : Theme.vault)
+                                        : (is-hi-res ? Theme.accent : Theme.ink);
                                     font-size: 11px;
                                     font-weight: 700;
                                 }
@@ -514,7 +485,7 @@ export component TurntableView inherits Rectangle {
                     // Underline Tab Switcher ANTREAN | LIRIK
                     HorizontalLayout {
                         vertical-stretch: 0;
-                        height: 30px;
+                        height: 28px;
                         alignment: start;
                         spacing: 24px;
                         VerticalLayout {
@@ -555,54 +526,66 @@ export component TurntableView inherits Rectangle {
                         }
                     }
 
-                    // Queue list or Lyrics sheet
-                    if right-tab == "queue" : Flickable {
+                    // Queue list or Lyrics sheet pinned inside fixed-flex viewport so header never shifts
+                    Rectangle {
                         vertical-stretch: 1;
-                        content-height: max(self.height, dq-col.preferred-height);
-                        dq-col := VerticalLayout {
-                            x: 0;
-                            y: 0;
-                            width: parent.width;
-                            spacing: 4px;
-                            for trk[idx] in queue-tracks : TrackRow {
-                                item: trk;
-                                play-clicked => { root.play-queue-index(idx); }
-                                fav-clicked => { root.toggle-favorite(); }
-                            }
-                        }
-                    }
+                        min-height: 0px;
+                        clip: true;
 
-                    if right-tab == "lyrics" : Flickable {
-                        vertical-stretch: 1;
-                        content-height: max(self.height, lyr-col.preferred-height);
-                        lyr-col := VerticalLayout {
+                        if right-tab == "queue" : Flickable {
                             x: 0;
                             y: 0;
                             width: parent.width;
-                            spacing: 12px;
-                            if lyric-lines.length > 0 : VerticalLayout {
-                                spacing: 10px;
-                                for line in lyric-lines : Rectangle {
-                                    height: ltxt.preferred-height + 8px;
-                                    border-radius: 10px;
-                                    background: line.active ? Theme.accent-soft : transparent;
-                                    TouchArea { clicked => { root.seek-ms(line.time-ms); } }
-                                    ltxt := Text {
-                                        x: 10px; y: 4px;
-                                        width: parent.width - 20px;
-                                        text: line.text;
-                                        color: line.active ? Theme.accent : Theme.soft;
-                                        font-size: line.active ? 20px : 16px;
-                                        font-weight: line.active ? 700 : 500;
-                                        wrap: word-wrap;
-                                    }
+                            height: parent.height;
+                            content-height: max(self.height, dq-col.preferred-height);
+                            dq-col := VerticalLayout {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                spacing: 4px;
+                                for trk[idx] in queue-tracks : TrackRow {
+                                    item: trk;
+                                    play-clicked => { root.play-queue-index(idx); }
+                                    fav-clicked => { root.toggle-favorite(); }
                                 }
                             }
-                            if lyric-lines.length == 0 : Text {
-                                text: plain-lyrics != "" ? plain-lyrics : "Tidak ada lirik tersimpan untuk lagu ini.";
-                                color: Theme.soft;
-                                font-size: 14px;
-                                wrap: word-wrap;
+                        }
+
+                        if right-tab == "lyrics" : Flickable {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            content-height: max(self.height, lyr-col.preferred-height);
+                            lyr-col := VerticalLayout {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                spacing: 12px;
+                                if lyric-lines.length > 0 : VerticalLayout {
+                                    spacing: 10px;
+                                    for line in lyric-lines : Rectangle {
+                                        height: ltxt.preferred-height + 8px;
+                                        border-radius: 10px;
+                                        background: line.active ? Theme.accent-soft : transparent;
+                                        TouchArea { clicked => { root.seek-ms(line.time-ms); } }
+                                        ltxt := Text {
+                                            x: 10px; y: 4px;
+                                            width: parent.width - 20px;
+                                            text: line.text;
+                                            color: line.active ? Theme.accent : Theme.soft;
+                                            font-size: line.active ? 20px : 16px;
+                                            font-weight: line.active ? 700 : 500;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                if lyric-lines.length == 0 : Text {
+                                    text: plain-lyrics != "" ? plain-lyrics : "Tidak ada lirik tersimpan untuk lagu ini.";
+                                    color: Theme.soft;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
