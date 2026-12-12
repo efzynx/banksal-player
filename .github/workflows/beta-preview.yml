@@ -4,59 +4,125 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi aplikasi beta (contoh: 0.1.0-beta.1 atau v0.1.0-beta.1)"
+        description: "Versi aplikasi semver (contoh: 0.1.0-beta.1 atau v2.0.0-beta.1)"
         required: true
         default: "0.1.0-beta.1"
         type: string
-      target_scope:
-        description: "Target platform yang ingin di-build"
+      release_channel:
+        description: "Channel / label rilis preview"
         required: true
-        default: "desktop_only"
+        default: "beta"
         type: choice
         options:
-          - desktop_only
-          - all
-          - mobile_only
-          - desktop_custom
-      desktop_formats:
-        description: "Ekstensi desktop jika target_scope = desktop_custom (pisah koma: appimage,deb,rpm,tar.gz,exe,dmg)"
-        required: false
-        default: "appimage,deb,rpm,tar.gz,exe,dmg"
-        type: string
-      publish_prerelease:
-        description: "Buat / perbarui GitHub Pre-Release otomatis dengan artifact beta"
+          - beta
+          - alpha
+          - rc
+          - preview
+      linux_appimage:
+        description: "[Linux x86_64] Build .AppImage"
         required: false
         default: true
         type: boolean
+      linux_deb:
+        description: "[Linux x86_64] Build .deb (Debian / Ubuntu)"
+        required: false
+        default: false
+        type: boolean
+      linux_rpm:
+        description: "[Linux x86_64] Build .rpm (Fedora / RHEL / openSUSE)"
+        required: false
+        default: false
+        type: boolean
+      linux_tar_gz:
+        description: "[Linux x86_64] Build .tar.gz (Arsip binary + desktop entry)"
+        required: false
+        default: false
+        type: boolean
+      windows_target:
+        description: "[Windows] Pilih target & ekstensi output"
+        required: true
+        default: "skip"
+        type: choice
+        options:
+          - skip
+          - x86_64 (.exe)
+          - x86_64 (.exe + .zip)
+      macos_target:
+        description: "[macOS] Pilih arsitektur & .dmg"
+        required: true
+        default: "skip"
+        type: choice
+        options:
+          - skip
+          - arm64 Apple Silicon (.dmg)
+          - x86_64 Intel (.dmg)
+          - universal arm64+x86_64 (.dmg)
+      android_target:
+        description: "[Android] Pilih ABI & .apk (mobile opsional)"
+        required: true
+        default: "skip"
+        type: choice
+        options:
+          - skip
+          - arm64-v8a + armeabi-v7a (.apk)
+          - arm64-v8a only (.apk)
+      cargo_profile:
+        description: "Profil kompilasi Cargo"
+        required: true
+        default: "release (stripped)"
+        type: choice
+        options:
+          - release (stripped)
+          - release-with-debug
+      run_core_tests:
+        description: "Jalankan unit test banksal-core"
+        required: false
+        default: true
+        type: boolean
+      publish_prerelease:
+        description: "Terbitkan GitHub Pre-Release otomatis beserta artifact & SHA256SUMS"
+        required: false
+        default: true
+        type: boolean
+      release_notes:
+        description: "Catatan rilis tambahan (opsional)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   plan:
-    name: Resolve Version & Build Matrix
+    name: Resolve Version & Selected Targets
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
+      channel: ${{ steps.resolve.outputs.channel }}
       cargo_version: ${{ steps.resolve.outputs.cargo_version }}
       deb_version: ${{ steps.resolve.outputs.deb_version }}
       rpm_version: ${{ steps.resolve.outputs.rpm_version }}
       rpm_release: ${{ steps.resolve.outputs.rpm_release }}
       version_code: ${{ steps.resolve.outputs.version_code }}
+      strip_binary: ${{ steps.resolve.outputs.strip_binary }}
       fmt_appimage: ${{ steps.resolve.outputs.fmt_appimage }}
       fmt_deb: ${{ steps.resolve.outputs.fmt_deb }}
       fmt_rpm: ${{ steps.resolve.outputs.fmt_rpm }}
       fmt_tar_gz: ${{ steps.resolve.outputs.fmt_tar_gz }}
-      fmt_exe: ${{ steps.resolve.outputs.fmt_exe }}
-      fmt_dmg: ${{ steps.resolve.outputs.fmt_dmg }}
       run_linux: ${{ steps.resolve.outputs.run_linux }}
       run_windows: ${{ steps.resolve.outputs.run_windows }}
+      win_zip: ${{ steps.resolve.outputs.win_zip }}
       run_macos: ${{ steps.resolve.outputs.run_macos }}
+      macos_mode: ${{ steps.resolve.outputs.macos_mode }}
       run_mobile: ${{ steps.resolve.outputs.run_mobile }}
+      android_arm64: ${{ steps.resolve.outputs.android_arm64 }}
+      android_armv7: ${{ steps.resolve.outputs.android_armv7 }}
+      run_tests: ${{ steps.resolve.outputs.run_tests }}
       summary: ${{ steps.resolve.outputs.summary }}
     steps:
-      - name: Validasi versi dan format build
+      - name: Validasi versi dan target pilihan
         id: resolve
         shell: python3 {0}
         run: |
@@ -79,75 +145,91 @@ jobs:
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
           ver_code = major * 1000000 + minor * 10000 + patch * 100 + (run_num % 100)
 
-          scope = """${{ inputs.target_scope }}""".strip()
-          raw_formats = """${{ inputs.desktop_formats }}"""
+          fmt_appimage = "${{ inputs.linux_appimage }}" == "true"
+          fmt_deb = "${{ inputs.linux_deb }}" == "true"
+          fmt_rpm = "${{ inputs.linux_rpm }}" == "true"
+          fmt_tar_gz = "${{ inputs.linux_tar_gz }}" == "true"
+          run_linux = fmt_appimage or fmt_deb or fmt_rpm or fmt_tar_gz
 
-          all_desktop = {"appimage", "deb", "rpm", "tar.gz", "exe", "dmg"}
-          enabled = set()
+          win_choice = """${{ inputs.windows_target }}""".strip()
+          run_windows = win_choice != "skip"
+          win_zip = "zip" in win_choice
 
-          if scope in ("desktop_only", "all"):
-              enabled = set(all_desktop)
-          elif scope == "desktop_custom":
-              aliases = {
-                  "appimage": "appimage",
-                  "deb": "deb",
-                  "rpm": "rpm",
-                  "tar.gz": "tar.gz",
-                  "tgz": "tar.gz",
-                  "tar": "tar.gz",
-                  "exe": "exe",
-                  "windows": "exe",
-                  "dmg": "dmg",
-                  "macos": "dmg",
-              }
-              unknown = []
-              for part in raw_formats.split(","):
-                  tok = part.strip().lower().lstrip(".")
-                  if not tok:
-                      continue
-                  if tok in aliases:
-                      enabled.add(aliases[tok])
-                  else:
-                      unknown.append(part.strip())
-              if unknown:
-                  print(f"::error::Ekstensi desktop tidak dikenal: {', '.join(unknown)}. Pilihan: appimage, deb, rpm, tar.gz, exe, dmg", file=sys.stderr)
-                  sys.exit(1)
-              if not enabled:
-                  print("::error::desktop_formats tidak boleh kosong saat memilih desktop_custom", file=sys.stderr)
-                  sys.exit(1)
+          mac_choice = """${{ inputs.macos_target }}""".strip()
+          run_macos = mac_choice != "skip"
+          if mac_choice.startswith("universal"):
+              macos_mode = "universal"
+          elif mac_choice.startswith("x86_64"):
+              macos_mode = "x86_64"
+          else:
+              macos_mode = "arm64"
 
-          run_mobile = scope in ("all", "mobile_only")
-          run_linux = any(f in enabled for f in ("appimage", "deb", "rpm", "tar.gz"))
-          run_windows = "exe" in enabled
-          run_macos = "dmg" in enabled
+          and_choice = """${{ inputs.android_target }}""".strip()
+          run_mobile = and_choice != "skip"
+          android_arm64 = run_mobile
+          android_armv7 = "armeabi-v7a" in and_choice
 
-          selected_list = sorted(enabled) + (["apk"] if run_mobile else [])
+          if not (run_linux or run_windows or run_macos or run_mobile):
+              print("::error::Tidak ada target OS/ekstensi yang dipilih. Centang minimal satu ekstensi Linux atau pilih target Windows/macOS/Android.", file=sys.stderr)
+              sys.exit(1)
+
+          selected = []
+          if fmt_appimage: selected.append("linux:appimage")
+          if fmt_deb: selected.append("linux:deb")
+          if fmt_rpm: selected.append("linux:rpm")
+          if fmt_tar_gz: selected.append("linux:tar.gz")
+          if run_windows: selected.append(f"windows:{'exe+zip' if win_zip else 'exe'}")
+          if run_macos: selected.append(f"macos:{macos_mode}.dmg")
+          if run_mobile: selected.append(f"android:{'arm64+armv7' if android_armv7 else 'arm64'}.apk")
+
+          strip_binary = "${{ inputs.cargo_profile }}" == "release (stripped)"
+          channel = """${{ inputs.release_channel }}""".strip()
+          run_tests = "${{ inputs.run_core_tests }}" == "true"
+
           out = {
               "version": full_ver,
               "tag": f"v{full_ver}",
+              "channel": channel,
               "cargo_version": full_ver,
               "deb_version": deb_ver,
               "rpm_version": base_ver,
               "rpm_release": rpm_rel,
               "version_code": str(ver_code),
-              "fmt_appimage": str("appimage" in enabled).lower(),
-              "fmt_deb": str("deb" in enabled).lower(),
-              "fmt_rpm": str("rpm" in enabled).lower(),
-              "fmt_tar_gz": str("tar.gz" in enabled).lower(),
-              "fmt_exe": str("exe" in enabled).lower(),
-              "fmt_dmg": str("dmg" in enabled).lower(),
+              "strip_binary": str(strip_binary).lower(),
+              "fmt_appimage": str(fmt_appimage).lower(),
+              "fmt_deb": str(fmt_deb).lower(),
+              "fmt_rpm": str(fmt_rpm).lower(),
+              "fmt_tar_gz": str(fmt_tar_gz).lower(),
               "run_linux": str(run_linux).lower(),
               "run_windows": str(run_windows).lower(),
+              "win_zip": str(win_zip).lower(),
               "run_macos": str(run_macos).lower(),
+              "macos_mode": macos_mode,
               "run_mobile": str(run_mobile).lower(),
-              "summary": f"{scope} -> {', '.join(selected_list)}",
+              "android_arm64": str(android_arm64).lower(),
+              "android_armv7": str(android_armv7).lower(),
+              "run_tests": str(run_tests).lower(),
+              "summary": ", ".join(selected),
           }
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               for k, v in out.items():
                   fh.write(f"{k}={v}\n")
 
-          print(f"Resolved Beta Preview: tag=v{full_ver} ({out['summary']})")
+          print(f"Resolved Beta Preview: tag=v{full_ver} channel={channel} targets=[{out['summary']}]")
+
+  core-test:
+    name: Core Unit Tests
+    needs: plan
+    if: ${{ needs.plan.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
+      - run: cargo test -p banksal-core
 
   desktop-linux:
     name: Desktop Linux Packages
@@ -191,7 +273,9 @@ jobs:
         run: |
           desktop-file-validate packaging/linux/banksal-player.desktop
           cargo build --release -p banksal-desktop
-          strip -s target/release/banksal-player
+          if [ "${{ needs.plan.outputs.strip_binary }}" = "true" ]; then
+            strip -s target/release/banksal-player
+          fi
           mkdir -p dist
       - name: Package .tar.gz
         if: ${{ needs.plan.outputs.fmt_tar_gz == 'true' }}
@@ -272,11 +356,20 @@ jobs:
           Set-Content -Path Cargo.toml -Value $updated -NoNewline
       - name: Build release executable
         run: cargo build --release -p banksal-desktop
-      - name: Stage Windows artifact
-        shell: bash
+      - name: Stage Windows artifacts
+        shell: pwsh
         run: |
-          mkdir -p dist
-          cp target/release/banksal-player.exe "dist/banksal-player-${{ needs.plan.outputs.version }}-windows-x86_64.exe"
+          $ver = "${{ needs.plan.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exeOut = "dist/banksal-player-$ver-windows-x86_64.exe"
+          Copy-Item "target/release/banksal-player.exe" $exeOut
+          if ("${{ needs.plan.outputs.win_zip }}" -eq "true") {
+            $stage = "win-stage"
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item "target/release/banksal-player.exe" "$stage/banksal-player.exe"
+            Copy-Item "README.md" "$stage/README.md"
+            Compress-Archive -Path "$stage/*" -DestinationPath "dist/banksal-player-$ver-windows-x86_64.zip" -Force
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-beta-windows
@@ -290,6 +383,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Stamp application version into Cargo.toml
         shell: python3 {0}
@@ -308,9 +403,31 @@ jobs:
       - name: Build release binary & package .dmg
         run: |
           VER="${{ needs.plan.outputs.version }}"
-          cargo build --release -p banksal-desktop
+          MODE="${{ needs.plan.outputs.macos_mode }}"
           mkdir -p dist dmg-staging/"BANKSAL Player.app"/Contents/MacOS dmg-staging/"BANKSAL Player.app"/Contents/Resources
-          cp target/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+
+          if [ "${MODE}" = "universal" ]; then
+            cargo build --release -p banksal-desktop --target aarch64-apple-darwin
+            cargo build --release -p banksal-desktop --target x86_64-apple-darwin
+            lipo -create \
+              target/aarch64-apple-darwin/release/banksal-player \
+              target/x86_64-apple-darwin/release/banksal-player \
+              -output dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+            DMG_SUFFIX="macos-universal"
+          elif [ "${MODE}" = "x86_64" ]; then
+            cargo build --release -p banksal-desktop --target x86_64-apple-darwin
+            cp target/x86_64-apple-darwin/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+            DMG_SUFFIX="macos-x86_64"
+          else
+            cargo build --release -p banksal-desktop --target aarch64-apple-darwin
+            cp target/aarch64-apple-darwin/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+            DMG_SUFFIX="macos-arm64"
+          fi
+
+          if [ "${{ needs.plan.outputs.strip_binary }}" = "true" ]; then
+            strip dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
+          fi
+
           cat << EOF > dmg-staging/"BANKSAL Player.app"/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -334,7 +451,7 @@ jobs:
           </plist>
           EOF
           ln -s /Applications dmg-staging/Applications
-          hdiutil create -volname "BANKSAL Player" -srcfolder dmg-staging -ov -format UDZO "dist/banksal-player-${VER}-macos.dmg"
+          hdiutil create -volname "BANKSAL Player" -srcfolder dmg-staging -ov -format UDZO "dist/banksal-player-${VER}-${DMG_SUFFIX}.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-beta-macos
@@ -367,7 +484,11 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
-          cargo ndk -t arm64-v8a -t armeabi-v7a -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
+          TARGETS="-t arm64-v8a"
+          if [ "${{ needs.plan.outputs.android_armv7 }}" = "true" ]; then
+            TARGETS="${TARGETS} -t armeabi-v7a"
+          fi
+          cargo ndk ${TARGETS} -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
       - name: Assemble & sign Beta APK
         run: |
           VER="${{ needs.plan.outputs.version }}"
@@ -404,10 +525,11 @@ jobs:
 
   release-preview:
     name: Publish Beta Preview Release
-    needs: [plan, desktop-linux, desktop-windows, desktop-macos, mobile-android]
+    needs: [plan, core-test, desktop-linux, desktop-windows, desktop-macos, mobile-android]
     if: |
       always() &&
       needs.plan.result == 'success' &&
+      (needs.core-test.result == 'success' || needs.core-test.result == 'skipped') &&
       (needs.desktop-linux.result == 'success' || needs.desktop-linux.result == 'skipped') &&
       (needs.desktop-windows.result == 'success' || needs.desktop-windows.result == 'skipped') &&
       (needs.desktop-macos.result == 'success' || needs.desktop-macos.result == 'skipped') &&
@@ -429,11 +551,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
-          name: "BANKSAL Player ${{ needs.plan.outputs.tag }} (Beta Preview)"
+          name: "BANKSAL Player ${{ needs.plan.outputs.tag }} (${{ needs.plan.outputs.channel }})"
           prerelease: true
           generate_release_notes: true
           body: |
-            Beta Preview build untuk **BANKSAL Player ${{ needs.plan.outputs.version }}**.
-            - Scope: `${{ needs.plan.outputs.summary }}`
+            Build preview untuk **BANKSAL Player ${{ needs.plan.outputs.version }}** (`${{ needs.plan.outputs.channel }}`).
+            - Target terpilih: `${{ needs.plan.outputs.summary }}`
+            - Profil Cargo: `${{ inputs.cargo_profile }}`
             - Commit: `${{ github.sha }}`
+            ${{ inputs.release_notes }}
           files: artifacts/*

@@ -628,6 +628,19 @@ enum ActiveOutputSink {
     AlsaDirect(crate::linux_alsa::AlsaDirectStream),
 }
 
+impl ActiveOutputSink {
+    fn is_alsa_direct(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self, Self::AlsaDirect(_))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+}
+
 struct ActiveDecoder {
     format: Box<dyn symphonia::core::formats::FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
@@ -662,7 +675,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         let was_direct = active
                             .as_ref()
                             .and_then(|d| d._sink.as_ref())
-                            .map(|s| matches!(s, ActiveOutputSink::AlsaDirect(_)))
+                            .map(ActiveOutputSink::is_alsa_direct)
                             .unwrap_or(false);
                         active = None;
                         if was_direct && !exclusive_bit_perfect {
@@ -699,7 +712,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         let was_direct = dec
                             ._sink
                             .as_ref()
-                            .map(|s| matches!(s, ActiveOutputSink::AlsaDirect(_)))
+                            .map(ActiveOutputSink::is_alsa_direct)
                             .unwrap_or(false);
                         dec._sink = None;
                         if was_direct && !exclusive_bit_perfect {
@@ -1027,7 +1040,9 @@ fn open_output_sink(
         ChannelMode::Auto => src_channels as u16,
     };
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut fallback_reason: Option<String> = None;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut direct_opened: Option<(
         ActiveOutputSink,
         u32,
