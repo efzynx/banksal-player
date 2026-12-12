@@ -1,10 +1,10 @@
 import { Theme } from "../../banksal-desktop/ui/theme.slint";
 import { Slider } from "std-widgets.slint";
 import { Icon } from "../../banksal-desktop/ui/icons.slint";
-import { AlbumCardData, TrackRowData } from "../../banksal-desktop/ui/types.slint";
+import { AlbumCardData, TrackRowData, LyricRowData } from "../../banksal-desktop/ui/types.slint";
 import { SurfaceCard, PrimaryButton, SecondaryButton, TactileRound, SwitchPill, MeterBar } from "../../banksal-desktop/ui/components.slint";
 
-export { Theme, AlbumCardData, TrackRowData }
+export { Theme, AlbumCardData, TrackRowData, LyricRowData }
 
 // Mobile shell N05–N08: Login, Jelajah, Main Player Click-Wheel, Setelan + Vault & Offline.
 export component MobileWindow inherits Window {
@@ -29,7 +29,9 @@ export component MobileWindow inherits Window {
     // ── Navigasi ───────────────────────────────────────────────────────────
     in-out property <string> active-dock: "browse";
     in-out property <bool> now-open: false;
+    in-out property <string> now-panel: "wheel";
     in-out property <bool> wheel-utility-mode: false;
+    in-out property <bool> spec-popup-open: false;
     in-out property <bool> album-open: false;
 
     // ── Pustaka ────────────────────────────────────────────────────────────
@@ -46,6 +48,11 @@ export component MobileWindow inherits Window {
     in-out property <string> cur-title: "Belum ada lagu";
     in-out property <string> cur-artist: "BANKSAL";
     in-out property <string> cur-dac: "AAudio · Shared";
+    in-out property <string> cur-quality-badge: "Lossless";
+    in-out property <bool> cur-is-hires: false;
+    in-out property <bool> cur-bit-perfect-active: false;
+    in-out property <string> cur-spec-detail: "";
+    in-out property <string> cur-pipeline-detail: "";
     in-out property <bool> playing: false;
     in-out property <bool> favorite: false;
     in-out property <bool> repeat-on: false;
@@ -56,6 +63,9 @@ export component MobileWindow inherits Window {
     in-out property <string> time-elapsed: "00:00";
     in-out property <string> time-total: "00:00";
     in-out property <float> progress: 0.0;
+    in-out property <[TrackRowData]> queue-tracks: [];
+    in-out property <[LyricRowData]> lyric-lines: [];
+    in-out property <string> plain-lyrics: "";
 
     // ── Offline & Vault ────────────────────────────────────────────────────
     in-out property <[TrackRowData]> offline-tracks: [];
@@ -83,6 +93,7 @@ export component MobileWindow inherits Window {
     callback open-album(int);
     callback close-album();
     callback play-album-track(int);
+    callback play-queue-index(int);
     callback toggle-favorite-track(int);
     callback cache-track(int);
     callback play-offline(int);
@@ -645,7 +656,7 @@ export component MobileWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "Pemutaran berjalan di foreground service + MediaSession, jadi tetap hidup saat layar mati atau aplikasi di latar belakang.";
+                                text: "Engine pemutaran audio berjalan langsung lewat Rust (Symphonia + AAudio).";
                                 color: Theme.placeholder;
                                 font-size: 10px;
                                 wrap: word-wrap;
@@ -729,116 +740,350 @@ export component MobileWindow inherits Window {
         }
     }
 
-    // ═══ N07 · Main Player Click-Wheel ═════════════════════════════════════
+    // ═══ N07 · Main Player Click-Wheel + Lirik / Antrean Overlay ═══════════
     if logged-in && now-open : Rectangle {
         width: parent.width;
         height: parent.height;
+        background: Theme.canvas;
+
+        // Blokir scroll / sentuhan tembus ke shell di belakang Main Player
+        TouchArea { width: parent.width; height: parent.height; }
 
         SurfaceCard {
-            x: 12px;
-            y: 12px;
-            width: parent.width - 24px;
-            height: parent.height - 24px;
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            height: parent.height - 20px;
             radius: 30px;
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
-                alignment: space-between;
+                spacing: 10px;
 
+                // Header: Back · Quality & Output Pill · Theme / Close Overlay
                 HorizontalLayout {
                     spacing: 8px;
-                    TactileRound { btn-size: 36px; icon: "chevron_left"; clicked => { root.now-open = false; } }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: cur-dac;
-                        color: Theme.vault;
-                        font-size: 11px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    TactileRound { btn-size: 36px; subtle: true; icon: "queue_music"; clicked => { root.now-open = false; root.active-dock = "offline"; } }
-                }
-
-                Rectangle {
-                    width: 210px;
-                    height: 210px;
-                    x: (parent.width - 210px) / 2;
-                    border-radius: 26px;
-                    background: Theme.lowest;
-                    clip: true;
-                    if has-cover : Image { width: parent.width; height: parent.height; source: root.cur-cover; image-fit: ImageFit.cover; }
-                    if !has-cover : Icon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        name: "album";
-                        size: 60px;
-                        color: Theme.accent;
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 3px;
-                    Text { text: cur-title; color: Theme.ink; font-size: 18px; font-weight: 800; horizontal-alignment: center; overflow: elide; }
-                    Text { text: cur-artist; color: Theme.soft; font-size: 12px; horizontal-alignment: center; overflow: elide; }
-                    Text { text: time-elapsed + " / " + time-total; color: Theme.placeholder; font-size: 10.5px; horizontal-alignment: center; }
-                }
-
-                Slider {
-                    width: parent.width;
-                    minimum: 0;
-                    maximum: 1000;
-                    value: root.progress;
-                    changed(v) => { root.seek(v / 1000.0); }
-                }
-
-                HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 6px;
-                    TactileRound { btn-size: 34px; subtle: true; active: shuffle-on; icon: "shuffle"; clicked => { root.toggle-shuffle(); } }
-                    TactileRound { btn-size: 34px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
-                    TactileRound { btn-size: 34px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
-                    TactileRound { btn-size: 34px; subtle: true; active: cur-cached; icon: cur-cached ? "check_circle" : "download"; clicked => { root.cache-current(); } }
-                    TactileRound { btn-size: 34px; subtle: true; icon: "dark_mode"; clicked => { root.toggle-theme(); } }
-                }
-
-                // Click-Wheel dial
-                Rectangle {
-                    x: (parent.width - 200px) / 2;
-                    width: 200px;
-                    height: 200px;
-                    border-radius: 100px;
-                    background: Theme.base;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    if !wheel-utility-mode : Rectangle {
-                        width: parent.width;
-                        height: parent.height;
-                        TactileRound { x: (parent.width - 40px) / 2; y: 12px; btn-size: 40px; subtle: true; icon: "shuffle"; active: shuffle-on; clicked => { root.toggle-shuffle(); } }
-                        TactileRound { x: 12px; y: (parent.height - 40px) / 2; btn-size: 40px; subtle: true; icon: "skip_previous"; clicked => { root.prev-track(); } }
-                        TactileRound { x: parent.width - 52px; y: (parent.height - 40px) / 2; btn-size: 40px; subtle: true; icon: "skip_next"; clicked => { root.next-track(); } }
-                        TactileRound { x: (parent.width - 44px) / 2; y: parent.height - 56px; btn-size: 44px; subtle: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
-                    }
-
-                    if wheel-utility-mode : Rectangle {
-                        width: parent.width;
-                        height: parent.height;
-                        TactileRound { x: (parent.width - 40px) / 2; y: 12px; btn-size: 40px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
-                        TactileRound { x: 12px; y: (parent.height - 40px) / 2; btn-size: 40px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
-                        TactileRound { x: parent.width - 52px; y: (parent.height - 40px) / 2; btn-size: 40px; subtle: true; active: cur-cached; icon: cur-cached ? "check_circle" : "download"; clicked => { root.cache-current(); } }
-                        TactileRound { x: (parent.width - 40px) / 2; y: parent.height - 54px; btn-size: 40px; subtle: true; icon: "dark_mode"; clicked => { root.toggle-theme(); } }
-                    }
-
                     TactileRound {
-                        x: (parent.width - 62px) / 2;
-                        y: (parent.height - 62px) / 2;
-                        btn-size: 62px;
-                        active: wheel-utility-mode;
-                        icon: wheel-utility-mode ? "close" : "tune";
-                        clicked => { wheel-utility-mode = !wheel-utility-mode; }
+                        btn-size: 36px;
+                        icon: "chevron_left";
+                        clicked => {
+                            if (root.now-panel != "wheel") {
+                                root.now-panel = "wheel";
+                            } else {
+                                root.spec-popup-open = false;
+                                root.now-open = false;
+                            }
+                        }
+                    }
+
+                    // Pill Lossless / Hi-Res Lossless + live output device
+                    TouchArea {
+                        horizontal-stretch: 1;
+                        clicked => { root.spec-popup-open = !root.spec-popup-open; }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Rectangle {
+                                y: (parent.height - 28px) / 2;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: root.cur-bit-perfect-active
+                                    ? (root.cur-is-hires ? #262e1e : #162923)
+                                    : Theme.base;
+                                border-width: 1px;
+                                border-color: root.cur-bit-perfect-active
+                                    ? (root.cur-is-hires ? #9ad66b : Theme.vault)
+                                    : Theme.border;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
+                                    Rectangle {
+                                        y: (parent.height - 6px) / 2;
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: root.cur-bit-perfect-active
+                                            ? (root.cur-is-hires ? #a3e66e : Theme.vault)
+                                            : (root.cur-is-hires ? Theme.accent : Theme.soft);
+                                    }
+                                    Text {
+                                        text: root.cur-quality-badge + " · " + root.cur-dac;
+                                        color: root.cur-bit-perfect-active
+                                            ? (root.cur-is-hires ? #b7ee80 : Theme.vault)
+                                            : (root.cur-is-hires ? Theme.accent : Theme.ink);
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TactileRound { btn-size: 36px; subtle: true; icon: "dark_mode"; clicked => { root.toggle-theme(); } }
+                }
+
+                // Popup detail spek audio nyata saat pill kualitas diklik
+                if spec-popup-open : SurfaceCard {
+                    radius: 16px;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.cur-quality-badge;
+                                color: root.cur-bit-perfect-active
+                                    ? (root.cur-is-hires ? #b7ee80 : Theme.vault)
+                                    : (root.cur-is-hires ? Theme.accent : Theme.ink);
+                                font-size: 12px;
+                                font-weight: 800;
+                            }
+                            TouchArea {
+                                width: 22px;
+                                height: 22px;
+                                clicked => { root.spec-popup-open = false; }
+                                Icon { name: "close"; size: 14px; color: Theme.soft; }
+                            }
+                        }
+                        if cur-spec-detail != "" : Text { text: cur-spec-detail; color: Theme.ink; font-size: 11px; wrap: word-wrap; }
+                        if cur-pipeline-detail != "" : Text { text: cur-pipeline-detail; color: Theme.soft; font-size: 10.5px; wrap: word-wrap; }
+                    }
+                }
+
+                // ── Mode Default: Click-Wheel Sasis Bersih ─────────────────
+                if now-panel == "wheel" : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    Rectangle {
+                        width: 220px;
+                        height: 220px;
+                        x: (parent.width - 220px) / 2;
+                        border-radius: 28px;
+                        background: Theme.lowest;
+                        clip: true;
+                        if has-cover : Image { width: parent.width; height: parent.height; source: root.cur-cover; image-fit: ImageFit.cover; }
+                        if !has-cover : Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "album";
+                            size: 64px;
+                            color: Theme.accent;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: cur-title; color: Theme.ink; font-size: 18.5px; font-weight: 800; horizontal-alignment: center; overflow: elide; }
+                        Text { text: cur-artist; color: Theme.soft; font-size: 12px; horizontal-alignment: center; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Slider {
+                            width: parent.width;
+                            minimum: 0;
+                            maximum: 1000;
+                            value: root.progress * 1000.0;
+                            changed(v) => { root.seek(v / 1000.0); }
+                        }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: time-elapsed; color: Theme.placeholder; font-size: 10.5px; }
+                            Text { text: time-total; color: Theme.placeholder; font-size: 10.5px; }
+                        }
+                    }
+
+                    // Click-Wheel Dial (4 Transport default; 5 Utilitas saat tombol tengah diklik)
+                    Rectangle {
+                        x: (parent.width - 216px) / 2;
+                        width: 216px;
+                        height: 216px;
+                        border-radius: 108px;
+                        background: Theme.base;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        if !wheel-utility-mode : Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            TactileRound { x: 88px; y: 14px; btn-size: 40px; subtle: true; icon: "shuffle"; active: shuffle-on; clicked => { root.toggle-shuffle(); } }
+                            TactileRound { x: 14px; y: 88px; btn-size: 40px; subtle: true; icon: "skip_previous"; clicked => { root.prev-track(); } }
+                            TactileRound { x: 162px; y: 88px; btn-size: 40px; subtle: true; icon: "skip_next"; clicked => { root.next-track(); } }
+                            TactileRound { x: 86px; y: 158px; btn-size: 44px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+                        }
+
+                        if wheel-utility-mode : Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            // Top: Repeat
+                            TactileRound { x: 89px; y: 15px; btn-size: 38px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
+                            // Upper-Right: Lirik
+                            TactileRound { x: 159px; y: 66px; btn-size: 38px; subtle: true; icon: "lyrics"; clicked => { root.now-panel = "lyrics"; } }
+                            // Lower-Right: Antrean
+                            TactileRound { x: 133px; y: 149px; btn-size: 38px; subtle: true; icon: "queue_music"; clicked => { root.now-panel = "queue"; } }
+                            // Lower-Left: Download Offline
+                            TactileRound { x: 45px; y: 149px; btn-size: 38px; subtle: true; active: cur-cached; icon: cur-cached ? "check_circle" : "download"; clicked => { root.cache-current(); } }
+                            // Upper-Left: Favorit
+                            TactileRound { x: 19px; y: 66px; btn-size: 38px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
+                        }
+
+                        TactileRound {
+                            x: 76px;
+                            y: 76px;
+                            btn-size: 64px;
+                            active: wheel-utility-mode;
+                            icon: wheel-utility-mode ? "close" : "tune";
+                            clicked => { wheel-utility-mode = !wheel-utility-mode; }
+                        }
+                    }
+                }
+
+                // ── Overlay Lirik & Antrean di dalam Main Player ───────────
+                if now-panel != "wheel" : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+
+                    // Header lagu aktif + tab Lirik / Antrean
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 12px;
+                            background: Theme.lowest;
+                            clip: true;
+                            if has-cover : Image { width: parent.width; height: parent.height; source: root.cur-cover; image-fit: ImageFit.cover; }
+                            if !has-cover : Icon { x: 12px; y: 12px; name: "album"; size: 24px; color: Theme.accent; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: cur-title; color: Theme.ink; font-size: 14.5px; font-weight: 800; overflow: elide; }
+                            Text { text: cur-artist; color: Theme.soft; font-size: 11px; overflow: elide; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SecondaryButton {
+                            horizontal-stretch: 1;
+                            label: "Antrean (" + queue-tracks.length + ")";
+                            active: now-panel == "queue";
+                            clicked => { root.now-panel = "queue"; }
+                        }
+                        SecondaryButton {
+                            horizontal-stretch: 1;
+                            label: "Lirik";
+                            active: now-panel == "lyrics";
+                            clicked => { root.now-panel = "lyrics"; }
+                        }
+                    }
+
+                    if now-panel == "queue" : Flickable {
+                        vertical-stretch: 1;
+                        content-height: queue-tracks.length * 56px;
+                        for row[i] in queue-tracks : Rectangle {
+                            y: i * 56px;
+                            width: parent.width;
+                            height: 52px;
+                            border-radius: 14px;
+                            background: row.active ? Theme.accent-soft : Theme.base;
+                            border-width: row.active ? 1px : 0px;
+                            border-color: Theme.accent;
+
+                            TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                clicked => { root.play-queue-index(i); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Text {
+                                    width: 22px;
+                                    text: (i + 1) + ".";
+                                    color: row.active ? Theme.accent : Theme.placeholder;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: row.title; color: row.active ? Theme.accent : Theme.ink; font-size: 12.5px; font-weight: 700; overflow: elide; }
+                                    Text { text: row.artist + " · " + row.spec; color: Theme.soft; font-size: 10px; overflow: elide; }
+                                }
+                                Text {
+                                    text: row.duration-str;
+                                    color: row.active ? Theme.accent : Theme.placeholder;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if now-panel == "lyrics" : Flickable {
+                        vertical-stretch: 1;
+                        content-height: lyric-lines.length > 0 ? lyric-lines.length * 40px : 180px;
+
+                        if lyric-lines.length == 0 && plain-lyrics == "" : Text {
+                            width: parent.width;
+                            y: 28px;
+                            text: "Tidak ada lirik tersimpan untuk lagu ini.";
+                            color: Theme.placeholder;
+                            font-size: 12.5px;
+                            horizontal-alignment: center;
+                        }
+
+                        if lyric-lines.length == 0 && plain-lyrics != "" : Text {
+                            width: parent.width;
+                            text: plain-lyrics;
+                            color: Theme.ink;
+                            font-size: 13.5px;
+                            wrap: word-wrap;
+                        }
+
+                        for line[i] in lyric-lines : Rectangle {
+                            y: i * 40px;
+                            width: parent.width;
+                            height: 36px;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: line.text;
+                                color: line.active ? Theme.accent : Theme.soft;
+                                font-size: line.active ? 15px : 13px;
+                                font-weight: line.active ? 800 : 500;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Mini transport bar bawah saat membuka Lirik / Antrean
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TactileRound { btn-size: 36px; subtle: true; icon: "album"; clicked => { root.now-panel = "wheel"; } }
+                        TactileRound { btn-size: 36px; subtle: true; icon: "skip_previous"; clicked => { root.prev-track(); } }
+                        TactileRound { btn-size: 40px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+                        TactileRound { btn-size: 36px; subtle: true; icon: "skip_next"; clicked => { root.next-track(); } }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: time-elapsed + " / " + time-total;
+                            color: Theme.soft;
+                            font-size: 10.5px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }

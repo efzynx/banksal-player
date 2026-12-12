@@ -1,15 +1,10 @@
-//! Aplikasi Android BANKSAL Player (`N05`–`N08`).
+//! Aplikasi Android Pure Rust BANKSAL Player (`N05`–`N08`).
 //!
 //! Lapisan UI memakai `ui/mobile.slint` (dikompilasi lewat `build.rs`), seluruh
-//! logika pustaka/pemutar memakai `banksal-core`, dan pemutaran latar belakang
-//! dijembatani ke `PlayerService` (Java) agar Android bisa menampilkan
-//! MediaSession + notifikasi media tanpa mematikan audio saat aplikasi
-//! ditinggalkan.
+//! logika pustaka, audio engine (`symphonia` + `cpal`/AAudio), dan cache SQLite
+//! berjalan 100% di Rust via `banksal-core`, dikemas ke APK dengan `cargo-apk2`.
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
-
-#[cfg(target_os = "android")]
-mod service;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use banksal_core::{
-    AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, CachedTrackEntry,
-    LocalStore, PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode, VaultQuota,
+    AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient,
+    CachedTrackEntry, LocalStore, LyricLine, PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode,
+    VaultQuota,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak,
@@ -35,8 +31,12 @@ enum UiMsg {
     Albums(Result<Vec<AlbumSummary>, String>),
     AlbumDetail(Result<(String, String, Vec<PlayerTrack>), String>),
     Covers(Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>),
+    Lyrics {
+        track_id: String,
+        lines: Vec<LyricLine>,
+        text: String,
+    },
     Cached(Result<PlayerTrack, String>),
-    CacheChanged,
     Favorite(Result<(String, bool), String>),
     Quota(Option<VaultQuota>),
     Error(String),
@@ -61,28 +61,6 @@ fn post_ui(msg: UiMsg) {
     let _ = slint::invoke_from_event_loop(drain_ui_mailbox);
 }
 
-/// Perintah dari Java (`PlayerService` + MediaSession) yang harus dijalankan
-/// pada thread UI Slint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaCommand {
-    Toggle,
-    Prev,
-    Next,
-    Stop,
-    Play,
-    Pause,
-}
-
-static MEDIA_COMMANDS: Mutex<VecDeque<MediaCommand>> = Mutex::new(VecDeque::new());
-
-/// Dipanggil oleh native method Java saat tombol MediaSession/notifikasi ditekan.
-pub fn push_media_command(cmd: MediaCommand) {
-    if let Ok(mut q) = MEDIA_COMMANDS.lock() {
-        q.push_back(cmd);
-    }
-    let _ = slint::invoke_from_event_loop(drain_ui_mailbox);
-}
-
 // ─── State aplikasi ────────────────────────────────────────────────────────
 
 struct AppState {
@@ -103,38 +81,20 @@ struct AppState {
     cached_ids: HashSet<String>,
     queue: Vec<PlayerTrack>,
     queue_index: Option<usize>,
+    lyrics: Vec<LyricLine>,
+    plain_lyrics: String,
     shuffle_on: bool,
     repeat_on: bool,
     auto_advancing: bool,
     scope: String,
     query: String,
     vault: VaultQuota,
-    media_tick: u64,
     search_epoch: u64,
-    last_media_status: PlaybackStatus,
-    last_media_title: String,
 }
 
 impl AppState {
     fn current_track(&self) -> Option<&PlayerTrack> {
         self.queue_index.and_then(|i| self.queue.get(i))
-    }
-
-    fn current_texts(&self) -> (String, String, String, u64) {
-        match self.current_track() {
-            Some(t) => (
-                t.title.clone(),
-                t.artist.clone(),
-                t.album.clone(),
-                t.duration_ms.max(0) as u64,
-            ),
-            None => (
-                "Belum ada lagu".to_string(),
-                "BANKSAL".to_string(),
-                String::new(),
-                0,
-            ),
-        }
     }
 }
 
@@ -143,7 +103,6 @@ impl AppState {
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub fn android_main(app: slint::android::AndroidApp) {
-    service::capture_jvm(&app);
     let data_dir = app
         .internal_data_path()
         .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp"));
@@ -155,8 +114,6 @@ pub fn android_main(app: slint::android::AndroidApp) {
     );
     let settings = store.load_settings().unwrap_or_default();
     let ui = MobileWindow::new().expect("gagal membuat MobileWindow");
-
-    service::request_notification_permission();
 
     start_app(ui, rt, store, settings);
 }
@@ -195,16 +152,15 @@ fn start_app(
         cached_ids,
         queue: Vec::new(),
         queue_index: None,
+        lyrics: Vec::new(),
+        plain_lyrics: String::new(),
         shuffle_on: false,
         repeat_on: false,
         auto_advancing: false,
         scope: "all".to_string(),
         query: String::new(),
         vault: VaultQuota::default(),
-        media_tick: 0,
         search_epoch: 0,
-        last_media_status: PlaybackStatus::Stopped,
-        last_media_title: String::new(),
     }));
 
     UI_CTX.with(|cell| {
@@ -478,6 +434,14 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
 
     let st = state.clone();
     let ui_w = ui.as_weak();
+    ui.on_play_queue_index(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let tracks = st.borrow().queue.clone();
+        play_track_at(&u, &st, tracks, idx.max(0) as usize);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
     ui.on_toggle_play(move || {
         let Some(u) = ui_w.upgrade() else { return };
         toggle_play(&u, &st);
@@ -605,7 +569,6 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             let s = st.borrow();
             s.audio.stop();
         }
-        stop_media();
         u.set_playing(false);
         u.set_progress(0.0);
         u.set_time_elapsed("00:00".into());
@@ -622,13 +585,14 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
                 let _ = s.store.remove_account(&acct.id);
             }
         }
-        stop_media();
         {
             let mut s = st.borrow_mut();
             s.client = None;
             s.account = None;
             s.queue.clear();
             s.queue_index = None;
+            s.lyrics.clear();
+            s.plain_lyrics.clear();
             s.albums.clear();
             s.detail_tracks.clear();
             s.logged_in = false;
@@ -637,6 +601,10 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         u.set_logged_in(false);
         u.set_album_open(false);
         u.set_now_open(false);
+        u.set_now_panel("wheel".into());
+        u.set_queue_tracks(ModelRc::new(VecModel::from(Vec::<TrackRowData>::new())));
+        u.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
+        u.set_plain_lyrics("".into());
         u.set_albums(ModelRc::new(VecModel::from(Vec::<AlbumCardData>::new())));
         u.set_status_text("".into());
     });
@@ -775,6 +743,8 @@ fn play_track_at(
 
     {
         let mut s = state.borrow_mut();
+        s.lyrics.clear();
+        s.plain_lyrics.clear();
         ui.set_cur_title(track.title.clone().into());
         ui.set_cur_artist(track.artist.to_uppercase().into());
         ui.set_favorite(track.favorite);
@@ -783,20 +753,30 @@ fn play_track_at(
         ui.set_time_elapsed("00:00".into());
         ui.set_time_total(format_ms(track.duration_ms.max(0) as u64).into());
         ui.set_cur_cached(s.cached_ids.contains(&track.id));
-        ui.set_cur_dac(
-            format!(
-                "AAudio · {} · {}",
-                track.short_spec(),
-                if exclusive { "Exclusive" } else { "Shared" }
-            )
-            .into(),
+        ui.set_cur_quality_badge(track.quality_label().into());
+        ui.set_cur_is_hires(track.is_hi_res());
+        ui.set_cur_spec_detail(
+            format!("{} · {}", track.sample_format_text(), track.codec.to_uppercase()).into(),
         );
+        ui.set_queue_tracks(build_track_model(&s, &s.queue));
+        ui.set_plain_lyrics("".into());
+        ui.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
+        sync_audio_telemetry(ui, &s.audio.snapshot());
         sync_current_cover(ui, &s);
-        s.last_media_status = PlaybackStatus::Loading;
-        s.last_media_title = track.title.clone();
     }
 
-    start_media(&track.title, &track.artist);
+    if let Some(c) = client.clone() {
+        let tid = track.id.clone();
+        rt.spawn(async move {
+            if let Ok(lyr) = c.track_lyrics(&tid).await {
+                post_ui(UiMsg::Lyrics {
+                    track_id: tid,
+                    lines: lyr.lines,
+                    text: lyr.text,
+                });
+            }
+        });
+    }
 
     if let Ok(Some(local)) = store.get_cached_track_path(&track.id) {
         audio.play_at(
@@ -837,12 +817,10 @@ fn toggle_play(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         PlaybackStatus::Playing => {
             state.borrow().audio.pause();
             ui.set_playing(false);
-            publish_media(false, snap.position_ms, snap.duration_ms);
         }
         PlaybackStatus::Paused | PlaybackStatus::Loading => {
             state.borrow().audio.resume();
             ui.set_playing(true);
-            publish_media(true, snap.position_ms, snap.duration_ms);
         }
         _ => {
             if let Some(i) = idx {
@@ -980,7 +958,6 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             if ended {
                 s.auto_advancing = true;
             }
-            s.media_tick = s.media_tick.wrapping_add(1);
             (snap, ended)
         };
 
@@ -998,20 +975,14 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         } else {
             0.0
         });
+        sync_audio_telemetry(&u, &snap);
         if let Some(err) = snap.last_error.clone() {
             u.set_status_text(err.into());
         }
 
-        // Perbarui MediaSession tiap ~1,2 detik dan langsung saat status berubah.
-        let status_changed = snap.status != st.borrow().last_media_status;
-        let tick = st.borrow().media_tick;
-        if status_changed || (snap.status == PlaybackStatus::Playing && tick % 3 == 0) {
-            st.borrow_mut().last_media_status = snap.status;
-            publish_media(
-                snap.status == PlaybackStatus::Playing,
-                snap.position_ms,
-                dur_ms,
-            );
+        if !st.borrow().lyrics.is_empty() {
+            let s = st.borrow();
+            u.set_lyric_lines(build_lyric_model(&s.lyrics, snap.position_ms as i64));
         }
 
         if ended {
@@ -1068,16 +1039,6 @@ fn apply_quota_ui(ui: &MobileWindow, quota: &VaultQuota) {
     });
 }
 
-fn sync_after_media_toggle(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
-    let (status, pos, dur) = {
-        let s = state.borrow();
-        let snap = s.audio.snapshot();
-        (snap.status, snap.position_ms, snap.duration_ms)
-    };
-    ui.set_playing(status == PlaybackStatus::Playing);
-    publish_media(status == PlaybackStatus::Playing, pos, dur);
-}
-
 // ─── Kotak surat: penerapan pesan ─────────────────────────────────────────
 
 fn drain_ui_mailbox() {
@@ -1085,11 +1046,7 @@ fn drain_ui_mailbox() {
         let Ok(mut q) = UI_MAILBOX.lock() else { return };
         q.drain(..).collect()
     };
-    let cmds: Vec<MediaCommand> = {
-        let Ok(mut q) = MEDIA_COMMANDS.lock() else { return };
-        q.drain(..).collect()
-    };
-    if msgs.is_empty() && cmds.is_empty() {
+    if msgs.is_empty() {
         return;
     }
 
@@ -1101,31 +1058,6 @@ fn drain_ui_mailbox() {
 
         for msg in msgs {
             handle_ui_msg(&ui, &state, msg);
-        }
-        for cmd in cmds {
-            match cmd {
-                MediaCommand::Toggle => toggle_play(&ui, &state),
-                MediaCommand::Play => {
-                    let s = state.borrow();
-                    s.audio.resume();
-                    drop(s);
-                    sync_after_media_toggle(&ui, &state);
-                }
-                MediaCommand::Pause => {
-                    let s = state.borrow();
-                    s.audio.pause();
-                    drop(s);
-                    sync_after_media_toggle(&ui, &state);
-                }
-                MediaCommand::Next => advance_queue(&ui, &state, 1),
-                MediaCommand::Prev => advance_queue(&ui, &state, -1),
-                MediaCommand::Stop => {
-                    state.borrow().audio.stop();
-                    stop_media();
-                    ui.set_playing(false);
-                    ui.set_progress(0.0);
-                }
-            }
         }
     });
 }
@@ -1202,10 +1134,6 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             }
             Err(err) => ui.set_library_hint(format!("Gagal menyimpan offline: {err}").into()),
         },
-        UiMsg::CacheChanged => {
-            reload_offline(state);
-            refresh_offline_ui(ui, &state.borrow());
-        }
         UiMsg::Favorite(res) => match res {
             Ok((id, fav)) => {
                 {
@@ -1233,6 +1161,25 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             if let Some(q) = quota {
                 state.borrow_mut().vault = q.clone();
                 apply_quota_ui(ui, &q);
+            }
+        }
+        UiMsg::Lyrics {
+            track_id,
+            lines,
+            text,
+        } => {
+            let matches_cur = state
+                .borrow()
+                .current_track()
+                .map(|t| t.id == track_id)
+                .unwrap_or(false);
+            if matches_cur {
+                let mut s = state.borrow_mut();
+                s.lyrics = lines;
+                s.plain_lyrics = text;
+                let pos_ms = s.audio.snapshot().position_ms as i64;
+                ui.set_plain_lyrics(s.plain_lyrics.clone().into());
+                ui.set_lyric_lines(build_lyric_model(&s.lyrics, pos_ms));
             }
         }
         UiMsg::Error(err) => ui.set_status_text(err.into()),
@@ -1399,31 +1346,55 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
-// ─── MediaSession / foreground service facade ─────────────────────────────
+fn sync_audio_telemetry(ui: &MobileWindow, snap: &AudioSnapshot) {
+    let dev = if snap.output_device.trim().is_empty() {
+        "Shared".to_string()
+    } else {
+        snap.output_device.clone()
+    };
+    let api = if snap.output_api.trim().is_empty() {
+        "AAudio".to_string()
+    } else {
+        snap.output_api.clone()
+    };
+    ui.set_cur_dac(format!("{api} · {dev}").into());
+    ui.set_cur_bit_perfect_active(snap.bit_perfect_active);
 
-#[cfg(target_os = "android")]
-fn start_media(title: &str, artist: &str) {
-    service::start_foreground(title, artist);
+    let out_khz = if snap.output_sample_rate > 0 {
+        format!("{:.1} kHz", snap.output_sample_rate as f64 / 1000.0)
+    } else {
+        "—".to_string()
+    };
+    let mode = if snap.bit_perfect_active {
+        "Bit-Perfect Aktif"
+    } else if snap.resampling {
+        "Resampled"
+    } else {
+        "Mixer Shared"
+    };
+    ui.set_cur_pipeline_detail(
+        format!("{api} ({dev}) · {out_khz} · {mode}").into(),
+    );
 }
 
-#[cfg(not(target_os = "android"))]
-fn start_media(_title: &str, _artist: &str) {}
-
-#[cfg(target_os = "android")]
-fn publish_media(playing: bool, position_ms: u64, duration_ms: u64) {
-    service::publish_state(playing, position_ms as i64, duration_ms as i64);
+fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> {
+    let mut active_idx: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if line.time_ms <= pos_ms {
+            active_idx = Some(i);
+        }
+    }
+    let rows: Vec<LyricRowData> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| LyricRowData {
+            time_ms: l.time_ms as i32,
+            text: l.text.clone().into(),
+            active: active_idx == Some(i),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
 }
-
-#[cfg(not(target_os = "android"))]
-fn publish_media(_playing: bool, _position_ms: u64, _duration_ms: u64) {}
-
-#[cfg(target_os = "android")]
-fn stop_media() {
-    service::stop_foreground();
-}
-
-#[cfg(not(target_os = "android"))]
-fn stop_media() {}
 
 #[cfg(test)]
 mod tests {

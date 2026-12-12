@@ -85,40 +85,38 @@ jobs:
         run: cargo ndk -t arm64-v8a check -p banksal-android
 
   android-ndk:
-    name: Android ARM64 APK Build (Manual Only)
+    name: Android ARM64 APK Build (Pure Rust cargo-apk2)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_mobile == true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+          targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
-      - name: Install Android NDK & cargo-ndk
+      - name: Install Android NDK & cargo-apk2
         run: |
-          sdkmanager "ndk;27.2.12479018"
-          cargo install cargo-ndk
+          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          cargo install cargo-apk2 --locked
       - uses: Swatinem/rust-cache@v2
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.10.2"
-      - name: Compile libbanksal_android.so (arm64-v8a)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
-        run: cargo ndk -t arm64-v8a -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: banksal-android-jniLibs
-          path: crates/banksal-android/app/src/main/jniLibs/
-      - name: Assemble APK (debug-signed)
+      - name: Build Pure Rust APK (arm64-v8a)
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
-        run: gradle -p crates/banksal-android assembleRelease -PbanksalVersionName=0.1.0-ci -PbanksalVersionCode=1
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          CARGO_APK_RELEASE_KEYSTORE: /tmp/banksal-ci.keystore
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: banksalbeta
+        run: |
+          keytool -genkeypair -noprompt \
+            -keystore "${CARGO_APK_RELEASE_KEYSTORE}" \
+            -storepass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
+            -keypass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
+            -alias banksal \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 365 \
+            -dname "CN=BANKSAL CI, O=BANKSAL, C=ID"
+          cargo apk2 build --release -p banksal-android
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-android-apk
-          path: crates/banksal-android/app/build/outputs/apk/release/*.apk
+          path: target/release/apk/*.apk

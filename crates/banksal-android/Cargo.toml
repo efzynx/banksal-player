@@ -19,5 +19,40 @@ tracing.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+[package.metadata.android]
+apk_name = "banksal-player"
+package = "id.banksal.player"
+build_targets = ["aarch64-linux-android"]
+resources = "android/res"
+strip = "default"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WAKE_LOCK"
+
+[package.metadata.android.application]
+label = "BANKSAL Player"
+icon = "@drawable/ic_banksal"
+theme = "@style/BanksalTheme"
+has_code = false
+uses_cleartext_traffic = false
+
+[[package.metadata.android.application.activity]]
+name = "android.app.NativeActivity"
+label = "BANKSAL Player"
+launch_mode = "singleTask"
+exported = true
+
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.lib_name"
+value = "banksal_android"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
