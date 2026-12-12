@@ -84,12 +84,27 @@ export component MainWindow inherits Window {
     in-out property <[string]> audio-devices: ["Default Output"];
     in-out property <string> selected-device: "Default Output";
     in-out property <bool> exclusive-bit-perfect: false;
-    in-out property <bool> bit-perfect-fixed-volume: false;
+    in-out property <bool> bit-perfect-app-volume: false;
+    in-out property <bool> bit-perfect-active: false;
+    in-out property <bool> app-volume-enabled: false;
     in-out property <bool> gapless: true;
     in-out property <string> replay-gain-mode: "album";
     in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
     in-out property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
+    in-out property <string> bp-reason-text: "Nonaktif — menggunakan mixer audio OS";
+    in-out property <string> pipe-src-rate: "—";
+    in-out property <string> pipe-pcm-rate: "—";
+    in-out property <string> pipe-resampler: "Passthrough";
+    in-out property <string> pipe-out-format: "—";
+    in-out property <string> pipe-out-rate: "—";
+    in-out property <string> pipe-out-channels: "2 ch";
+    in-out property <string> pipe-volume-mode: "Software Mixer";
+    in-out property <string> pipe-replay-gain: "Bypassed";
+    in-out property <string> pipe-buffer: "64 ms";
+    in-out property <string> pipe-api: "CPAL Shared";
+    in-out property <string> pipe-os-mixer: "Aktif (PipeWire / Mixer OS)";
+    in-out property <bool> turntable-spec-open: false;
     in-out property <bool> spin-disc: true;
     in-out property <bool> reduce-motion: false;
     in-out property <bool> depth-aura: true;
@@ -153,7 +168,7 @@ export component MainWindow inherits Window {
     callback toggle-mute();
     callback device-selected(string);
     callback audio-toggles-changed(bool, bool);
-    callback bit-perfect-fixed-changed(bool);
+    callback bit-perfect-app-volume-changed(bool);
     callback replay-gain-changed(string);
     callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
@@ -252,12 +267,19 @@ export component MainWindow inherits Window {
                 devices: root.audio-devices;
                 selected-device: root.selected-device;
                 exclusive-bit-perfect <=> root.exclusive-bit-perfect;
-                bit-perfect-fixed-volume <=> root.bit-perfect-fixed-volume;
+                bit-perfect-app-volume <=> root.bit-perfect-app-volume;
+                bit-perfect-active: root.bit-perfect-active;
                 gapless <=> root.gapless;
                 replay-gain-mode <=> root.replay-gain-mode;
                 channel-mode <=> root.channel-mode;
                 buffer-ms <=> root.buffer-ms;
                 audio-pipeline-text: root.audio-pipeline-text;
+                pipe-api: root.pipe-api;
+                pipe-out-rate: root.pipe-out-rate;
+                pipe-out-format: root.pipe-out-format;
+                pipe-os-mixer: root.pipe-os-mixer;
+                pipe-volume-mode: root.pipe-volume-mode;
+                bp-reason-text: root.bp-reason-text;
                 spin-disc <=> root.spin-disc;
                 reduce-motion <=> root.reduce-motion;
                 depth-aura <=> root.depth-aura;
@@ -271,10 +293,14 @@ export component MainWindow inherits Window {
                 cache-ratio: root.cache-ratio;
                 device-selected(d) => { root.device-selected(d); }
                 audio-toggles-changed(ex, gp) => { root.audio-toggles-changed(ex, gp); }
-                bit-perfect-fixed-changed(v) => { root.bit-perfect-fixed-changed(v); }
+                bit-perfect-app-volume-changed(v) => { root.bit-perfect-app-volume-changed(v); }
                 replay-gain-changed(m) => { root.replay-gain-changed(m); }
                 channel-mode-changed(c) => { root.channel-mode-changed(c); }
                 buffer-ms-changed(ms) => { root.buffer-ms-changed(ms); }
+                open-audio-pipeline => {
+                    root.turntable-spec-open = true;
+                    root.now-open = true;
+                }
                 anim-toggles-changed(sp, rm, da, ins) => { root.anim-toggles-changed(sp, rm, da, ins); }
                 background-playback-changed(bg) => { root.background-playback-changed(bg); }
                 theme-selected(t) => { root.theme-selected(t); }
@@ -320,6 +346,7 @@ export component MainWindow inherits Window {
             title: root.cur-title;
             subtitle: root.cur-artist + (root.cur-album-line != "" ? " · " + root.cur-album-line : "") + " · " + root.cur-quality-badge;
             playing: root.playing;
+            bit-perfect-active: root.bit-perfect-active;
             has-cover: root.has-cover;
             cover: root.cur-cover;
             time-str: root.time-elapsed + " / " + root.time-total;
@@ -346,6 +373,21 @@ export component MainWindow inherits Window {
         detail-channels: root.cur-detail-channels;
         detail-size: root.cur-detail-size;
         detail-pipeline: root.audio-pipeline-text;
+        bit-perfect-active: root.bit-perfect-active;
+        app-volume-enabled: root.app-volume-enabled;
+        bp-reason-text: root.bp-reason-text;
+        pipe-src-rate: root.pipe-src-rate;
+        pipe-pcm-rate: root.pipe-pcm-rate;
+        pipe-resampler: root.pipe-resampler;
+        pipe-out-format: root.pipe-out-format;
+        pipe-out-rate: root.pipe-out-rate;
+        pipe-out-channels: root.pipe-out-channels;
+        pipe-volume-mode: root.pipe-volume-mode;
+        pipe-replay-gain: root.pipe-replay-gain;
+        pipe-buffer: root.pipe-buffer;
+        pipe-api: root.pipe-api;
+        pipe-os-mixer: root.pipe-os-mixer;
+        spec-modal-open <=> root.turntable-spec-open;
         dac-pill: root.selected-device;
         time-elapsed: root.time-elapsed;
         time-total: root.time-total;

@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use banksal_core::{
-    AlbumSummary, AppSettings, AudioEngine, AudioInput, BanksalClient, HistoryItem, LocalStore,
-    LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
+    audio::format_hz_khz, AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot,
+    BanksalClient, HistoryItem, LocalStore, LyricLine, PlaybackStatus, PlayerTrack,
+    PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
 mod media;
 mod tray;
@@ -141,7 +142,7 @@ impl AppState {
         audio.set_buffer_ms(settings.buffer_ms);
         audio.set_replay_gain_mode(&settings.replay_gain_mode);
         audio.set_channel_mode(&settings.channel_mode);
-        audio.set_bit_perfect_fixed_volume(settings.bit_perfect_fixed_volume);
+        audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
         let media = OsMediaController::start(window, |cmd| post_ui(UiMsg::OsMedia(cmd)));
         let tray = TrayController::spawn(
             &rt,
@@ -1126,6 +1127,10 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_volume_changed(move |vol| {
             let clamped = vol.clamp(0.0, 1.0);
             let mut s = st.borrow_mut();
+            let snap = s.audio.snapshot();
+            if snap.bit_perfect_active && !s.settings.bit_perfect_app_volume {
+                return;
+            }
             s.settings.volume = clamped;
             s.settings.muted = false;
             s.audio.set_volume(clamped);
@@ -1199,30 +1204,43 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_device_selected(move |dev| {
             let Some(u) = ui_w.upgrade() else { return };
-            let mut s = st.borrow_mut();
-            s.settings.output_device = dev.to_string();
-            s.audio.set_preferred_device(Some(dev.to_string()));
-            let _ = s.store.save_settings(&s.settings);
-            u.set_selected_device(dev);
+            {
+                let mut s = st.borrow_mut();
+                s.settings.output_device = dev.to_string();
+                s.audio.set_preferred_device(Some(dev.to_string()));
+                let _ = s.store.save_settings(&s.settings);
+                u.set_selected_device(dev);
+            }
+            reopen_current_track_if_active(&u, &st);
         });
     }
 
     {
+        let ui_w = ui.as_weak();
         let st = state.clone();
         ui.on_audio_toggles_changed(move |ex, gp| {
-            let mut s = st.borrow_mut();
-            s.settings.exclusive_bit_perfect = ex;
-            s.settings.gapless_playback = gp;
-            let _ = s.store.save_settings(&s.settings);
+            let prev_ex = {
+                let mut s = st.borrow_mut();
+                let prev = s.settings.exclusive_bit_perfect;
+                s.settings.exclusive_bit_perfect = ex;
+                s.settings.gapless_playback = gp;
+                let _ = s.store.save_settings(&s.settings);
+                prev
+            };
+            if ex != prev_ex {
+                if let Some(u) = ui_w.upgrade() {
+                    reopen_current_track_if_active(&u, &st);
+                }
+            }
         });
     }
 
     {
         let st = state.clone();
-        ui.on_bit_perfect_fixed_changed(move |fixed| {
+        ui.on_bit_perfect_app_volume_changed(move |enabled| {
             let mut s = st.borrow_mut();
-            s.settings.bit_perfect_fixed_volume = fixed;
-            s.audio.set_bit_perfect_fixed_volume(fixed);
+            s.settings.bit_perfect_app_volume = enabled;
+            s.audio.set_bit_perfect_app_volume(enabled);
             let _ = s.store.save_settings(&s.settings);
         });
     }
@@ -1239,13 +1257,19 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     {
+        let ui_w = ui.as_weak();
         let st = state.clone();
         ui.on_channel_mode_changed(move |mode| {
             let mode_s = mode.to_string();
-            let mut s = st.borrow_mut();
-            s.settings.channel_mode = mode_s.clone();
-            s.audio.set_channel_mode(&mode_s);
-            let _ = s.store.save_settings(&s.settings);
+            {
+                let mut s = st.borrow_mut();
+                s.settings.channel_mode = mode_s.clone();
+                s.audio.set_channel_mode(&mode_s);
+                let _ = s.store.save_settings(&s.settings);
+            }
+            if let Some(u) = ui_w.upgrade() {
+                reopen_current_track_if_active(&u, &st);
+            }
         });
     }
 
@@ -1502,6 +1526,32 @@ fn start_queue_at(
     tracks: Vec<PlayerTrack>,
     idx: usize,
 ) {
+    start_queue_at_pos(ui, state, tracks, idx, 0);
+}
+
+fn reopen_current_track_if_active(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    let (tracks, idx, pos_ms) = {
+        let s = state.borrow();
+        let snap = s.audio.snapshot();
+        if !matches!(
+            snap.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+        ) {
+            return;
+        }
+        let Some(idx) = s.queue_index else { return };
+        (s.queue.clone(), idx, snap.position_ms)
+    };
+    start_queue_at_pos(ui, state, tracks, idx, pos_ms);
+}
+
+fn start_queue_at_pos(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    tracks: Vec<PlayerTrack>,
+    idx: usize,
+    start_pos_ms: u64,
+) {
     if tracks.is_empty() || idx >= tracks.len() {
         return;
     }
@@ -1554,13 +1604,14 @@ fn start_queue_at(
     }
 
     if let Ok(Some(local_path)) = store.get_cached_track_path(&track.id) {
-        audio.play(
+        audio.play_at(
             AudioInput::LocalFile {
                 path: local_path,
                 codec_hint: track.codec.clone(),
             },
             pref_dev,
             exclusive,
+            start_pos_ms,
         );
     } else if let Some(ref c) = cli {
         let c_play = c.clone();
@@ -1570,13 +1621,14 @@ fn start_queue_at(
             match c_play.track_stream(&track_id).await {
                 Ok(stream) => {
                     let full_url = c_play.resolve_asset_url(&stream.url);
-                    audio.play(
+                    audio.play_at(
                         AudioInput::HttpUrl {
                             url: full_url,
                             codec_hint,
                         },
                         pref_dev,
                         exclusive,
+                        start_pos_ms,
                     );
                 }
                 Err(err) => post_ui(UiMsg::PlaybackFailed(err.to_string())),
@@ -1720,7 +1772,8 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.set_vault_quota_ratio(0.0);
         ui.set_vault_quota_pct("0%".into());
         ui.set_vault_quota_text("0.00 / 0.00 GB · 0%".into());
-        ui.set_audio_pipeline_text("Siap · Menunggu aliran audio".into());
+        let idle_snap = s.audio.snapshot();
+        sync_audio_pipeline_to_ui(ui, &idle_snap, &s.settings);
         apply_listening_stats(ui, &mut s, &[]);
         sync_tray(&s);
         sync_os_media_metadata(&mut s);
@@ -1888,7 +1941,7 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 .unwrap_or(0),
         );
         u.set_playing(snap.status == PlaybackStatus::Playing);
-        u.set_audio_pipeline_text(snap.pipeline_summary().into());
+        sync_audio_pipeline_to_ui(&u, &snap, &s.settings);
         u.set_time_elapsed(format_ms(snap.position_ms).into());
         u.set_time_total(format_ms(dur_ms).into());
         u.set_progress(if dur_ms > 0 {
@@ -1930,10 +1983,12 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     ui.set_audio_devices(ModelRc::new(VecModel::from(names)));
     ui.set_selected_device(selected.into());
     ui.set_exclusive_bit_perfect(state.settings.exclusive_bit_perfect);
-    ui.set_bit_perfect_fixed_volume(state.settings.bit_perfect_fixed_volume);
+    ui.set_bit_perfect_app_volume(state.settings.bit_perfect_app_volume);
     ui.set_gapless(state.settings.gapless_playback);
     ui.set_replay_gain_mode(state.settings.replay_gain_mode.clone().into());
     ui.set_channel_mode(state.settings.channel_mode.clone().into());
+    let snap = state.audio.snapshot();
+    sync_audio_pipeline_to_ui(ui, &snap, &state.settings);
     ui.set_buffer_ms(state.settings.buffer_ms as i32);
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);
@@ -1950,6 +2005,61 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     };
     ui.set_theme_mode(theme_str.into());
     Theme::get(ui).set_is_dark(state.settings.theme != ThemeMode::Light);
+}
+
+fn sync_audio_pipeline_to_ui(ui: &MainWindow, snap: &AudioSnapshot, settings: &AppSettings) {
+    ui.set_bit_perfect_active(snap.bit_perfect_active);
+    ui.set_app_volume_enabled(snap.app_volume_enabled || settings.bit_perfect_app_volume);
+    ui.set_audio_pipeline_text(snap.pipeline_summary().into());
+    ui.set_bp_reason_text(snap.bit_perfect_reason.clone().into());
+    if snap.status == PlaybackStatus::Stopped {
+        ui.set_pipe_src_rate("—".into());
+        ui.set_pipe_pcm_rate("—".into());
+        ui.set_pipe_resampler("Menunggu aliran".into());
+        ui.set_pipe_out_format("—".into());
+        ui.set_pipe_out_rate("—".into());
+        ui.set_pipe_out_channels(settings.channel_mode.clone().into());
+    } else {
+        ui.set_pipe_src_rate(
+            format!(
+                "{}-bit · {}",
+                snap.source_bit_depth,
+                format_hz_khz(snap.sample_rate)
+            )
+            .into(),
+        );
+        ui.set_pipe_pcm_rate(format!("{} kbps", snap.pcm_data_rate_kbps).into());
+        ui.set_pipe_resampler(
+            if !snap.resampling {
+                "Passthrough 1:1 (None)"
+            } else {
+                "Linear Resampler"
+            }
+            .into(),
+        );
+        ui.set_pipe_out_format(snap.output_format.clone().into());
+        ui.set_pipe_out_rate(format_hz_khz(snap.output_sample_rate).into());
+        ui.set_pipe_out_channels(format!("{} ch ({})", snap.output_channels, snap.channel_mode).into());
+    }
+    ui.set_pipe_volume_mode(snap.volume_status.clone().into());
+    ui.set_pipe_replay_gain(
+        if snap.direct_exclusive_active {
+            "Bypassed".to_string()
+        } else {
+            settings.replay_gain_mode.clone()
+        }
+        .into(),
+    );
+    ui.set_pipe_buffer(
+        if snap.buffer_frames > 0 {
+            format!("{} ms ({} frames)", snap.buffer_ms, snap.buffer_frames)
+        } else {
+            format!("{} ms", snap.buffer_ms)
+        }
+        .into(),
+    );
+    ui.set_pipe_api(snap.output_api.clone().into());
+    ui.set_pipe_os_mixer(snap.os_mixer_status.clone().into());
 }
 
 fn refresh_accounts_and_cache_ui(ui: &MainWindow, state: &AppState) {

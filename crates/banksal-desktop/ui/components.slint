@@ -454,6 +454,7 @@ export component CapsuleBar inherits Rectangle {
     in property <string> title: "Pilih lagu untuk diputar";
     in property <string> subtitle: "BANKSAL Native Lossless";
     in property <bool> playing: false;
+    in property <bool> bit-perfect-active: false;
     in property <bool> has-cover: false;
     in property <image> cover;
     in property <string> time-str: "00:00 / 00:00";
@@ -531,6 +532,23 @@ export component CapsuleBar inherits Rectangle {
         HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 10px;
+            if root.bit-perfect-active : Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 22px;
+                width: bp-mini-txt.preferred-width + 16px;
+                border-radius: 7px;
+                background: Theme.vault-soft;
+                border-width: 1px;
+                border-color: Theme.vault-border;
+                bp-mini-txt := Text {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    text: "BIT-PERFECT";
+                    color: Theme.vault;
+                    font-size: 9.5px;
+                    font-weight: 800;
+                }
+            }
             Text { text: root.time-str; color: Theme.soft; font-size: 11.5px; vertical-alignment: center; }
             TactileRound { y: (parent.height - self.height) / 2; btn-size: 34px; subtle: true; icon: "queue_music"; clicked => { root.toggle-queue(); } }
         }

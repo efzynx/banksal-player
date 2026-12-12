@@ -467,7 +467,7 @@ pub enum ThemeMode {
 pub struct AppSettings {
     pub output_device: String,
     pub exclusive_bit_perfect: bool,
-    pub bit_perfect_fixed_volume: bool,
+    pub bit_perfect_app_volume: bool,
     pub channel_mode: String,
     pub gapless_playback: bool,
     pub replay_gain_mode: String,
@@ -489,7 +489,7 @@ impl Default for AppSettings {
         Self {
             output_device: String::new(),
             exclusive_bit_perfect: false,
-            bit_perfect_fixed_volume: false,
+            bit_perfect_app_volume: false,
             channel_mode: "auto".to_string(),
             gapless_playback: true,
             replay_gain_mode: "album".to_string(),

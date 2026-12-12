@@ -18,3 +18,8 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.9"
+alsa-sys = "0.3"
+dbus = "0.9"

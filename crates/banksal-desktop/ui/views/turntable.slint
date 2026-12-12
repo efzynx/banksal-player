@@ -15,6 +15,20 @@ export component TurntableView inherits Rectangle {
     in property <string> detail-channels: "2 ch (Stereo)";
     in property <string> detail-size: "—";
     in property <string> detail-pipeline: "";
+    in property <bool> bit-perfect-active: false;
+    in property <bool> app-volume-enabled: false;
+    in property <string> bp-reason-text: "Nonaktif — menggunakan mixer audio OS";
+    in property <string> pipe-src-rate: "—";
+    in property <string> pipe-pcm-rate: "—";
+    in property <string> pipe-resampler: "Passthrough";
+    in property <string> pipe-out-format: "—";
+    in property <string> pipe-out-rate: "—";
+    in property <string> pipe-out-channels: "2 ch";
+    in property <string> pipe-volume-mode: "Software Mixer";
+    in property <string> pipe-replay-gain: "Bypassed";
+    in property <string> pipe-buffer: "64 ms";
+    in property <string> pipe-api: "CPAL Shared";
+    in property <string> pipe-os-mixer: "Aktif (PipeWire / Mixer OS)";
     in-out property <bool> spec-modal-open: false;
     in property <string> dac-pill: "Default CPAL";
     in property <string> time-elapsed: "00:00";
@@ -327,27 +341,27 @@ export component TurntableView inherits Rectangle {
                                 background: Theme.border-solid;
                             }
                             Rectangle {
-                                property <float> eff-v: muted ? 0.0 : volume;
+                                property <float> eff-v: (bit-perfect-active && !app-volume-enabled) ? 1.0 : (muted ? 0.0 : volume);
                                 x: (parent.width - 3px) / 2;
                                 y: parent.height * (1.0 - eff-v);
                                 width: 3px;
                                 height: parent.height * eff-v;
                                 border-radius: 2px;
-                                background: Theme.accent;
+                                background: (bit-perfect-active && !app-volume-enabled) ? Theme.vault : Theme.accent;
                             }
                             Rectangle {
-                                property <float> eff-v: muted ? 0.0 : volume;
+                                property <float> eff-v: (bit-perfect-active && !app-volume-enabled) ? 1.0 : (muted ? 0.0 : volume);
                                 x: (parent.width - self.width) / 2;
                                 y: max(0px, min(parent.height - self.height, parent.height * (1.0 - eff-v) - self.height / 2));
                                 width: 8px;
                                 height: 20px;
                                 border-radius: 4px;
-                                background: Theme.accent;
+                                background: (bit-perfect-active && !app-volume-enabled) ? Theme.vault : Theme.accent;
                             }
 
                             vol-ta := TouchArea {
                                 pointer-event(ev) => {
-                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                    if ((!bit-perfect-active || app-volume-enabled) && (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed))) {
                                         root.volume-changed(max(0.0, min(1.0, 1.0 - (self.mouse-y / vol-track.height))));
                                     }
                                 }
@@ -401,9 +415,29 @@ export component TurntableView inherits Rectangle {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        if bit-perfect-active : Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 30px;
+                            width: top-bp-txt.preferred-width + 24px;
+                            border-radius: 10px;
+                            background: Theme.vault-soft;
+                            border-width: 1px;
+                            border-color: Theme.vault-border;
+                            TouchArea { clicked => { root.spec-modal-open = !root.spec-modal-open; } }
+                            top-bp-txt := Text {
+                                x: 12px;
+                                y: (parent.height - self.height) / 2;
+                                text: "● BIT-PERFECT AKTIF";
+                                color: Theme.vault;
+                                font-size: 11px;
+                                font-weight: 800;
+                            }
+                        }
                         SecondaryButton {
                             icon: "volume_up";
                             label: dac-pill;
+                            active: spec-modal-open;
+                            clicked => { root.spec-modal-open = !root.spec-modal-open; }
                         }
                         TactileRound {
                             btn-size: 36px;
@@ -450,6 +484,26 @@ export component TurntableView inherits Rectangle {
                                     y: (parent.height - self.height) / 2;
                                     text: quality-badge;
                                     color: is-hi-res ? Theme.accent : Theme.ink;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                }
+                            }
+                            Rectangle {
+                                height: 26px;
+                                width: pipe-pill-txt.preferred-width + 22px;
+                                horizontal-stretch: 0;
+                                border-radius: 8px;
+                                background: bit-perfect-active ? Theme.vault-soft : Theme.base;
+                                border-width: 1px;
+                                border-color: bit-perfect-active ? Theme.vault-border : Theme.border-solid;
+                                TouchArea {
+                                    clicked => { root.spec-modal-open = !root.spec-modal-open; }
+                                }
+                                pipe-pill-txt := Text {
+                                    x: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    text: bit-perfect-active ? "Bit-Perfect · Pipeline" : "Audio Pipeline";
+                                    color: bit-perfect-active ? Theme.vault : Theme.soft;
                                     font-size: 11px;
                                     font-weight: 700;
                                 }
@@ -627,13 +681,13 @@ export component TurntableView inherits Rectangle {
         }
     }
 
-    // Popover / Modal Spek Audio Asli (muncul saat badge Lossless / Hi-Res Lossless diklik)
+    // Popover / Modal Live Audio Pipeline (Direct dari Sumber -> Decoder -> Resampler -> DSP -> DAC)
     if spec-modal-open : Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
-        background: #00000080;
+        background: #0000008c;
 
         TouchArea {
             clicked => { root.spec-modal-open = false; }
@@ -642,8 +696,8 @@ export component TurntableView inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 400px;
-            height: spec-card-col.preferred-height + 8px;
+            width: 470px;
+            height: min(parent.height - 56px, spec-card-col.preferred-height + 8px);
             border-radius: 22px;
             background: Theme.surface;
             border-width: 1px;
@@ -655,76 +709,151 @@ export component TurntableView inherits Rectangle {
             // Cegah klik di dalam kartu ikut menutup backdrop
             TouchArea {}
 
-            spec-card-col := VerticalLayout {
+            Flickable {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                padding: 22px;
-                spacing: 12px;
+                height: parent.height;
+                content-height: spec-card-col.preferred-height;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    Rectangle {
-                        height: 26px;
-                        width: mbadge-txt.preferred-width + 22px;
-                        horizontal-stretch: 0;
-                        border-radius: 8px;
-                        background: is-hi-res ? Theme.accent-soft : Theme.base;
-                        border-width: 1px;
-                        border-color: is-hi-res ? Theme.accent-border : Theme.border;
-                        mbadge-txt := Text {
-                            x: 11px;
-                            y: (parent.height - self.height) / 2;
-                            text: quality-badge;
-                            color: is-hi-res ? Theme.accent : Theme.ink;
-                            font-size: 11.5px;
-                            font-weight: 700;
+                spec-card-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    padding: 22px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            height: 26px;
+                            width: mbp-txt.preferred-width + 22px;
+                            horizontal-stretch: 0;
+                            border-radius: 8px;
+                            background: bit-perfect-active ? Theme.vault-soft : Theme.base;
+                            border-width: 1px;
+                            border-color: bit-perfect-active ? Theme.vault-border : Theme.border-solid;
+                            mbp-txt := Text {
+                                x: 11px;
+                                y: (parent.height - self.height) / 2;
+                                text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "SHARED MIXER OS";
+                                color: bit-perfect-active ? Theme.vault : Theme.soft;
+                                font-size: 11px;
+                                font-weight: 800;
+                            }
+                        }
+                        Rectangle {
+                            height: 26px;
+                            width: mbadge-txt.preferred-width + 20px;
+                            horizontal-stretch: 0;
+                            border-radius: 8px;
+                            background: is-hi-res ? Theme.accent-soft : Theme.base;
+                            border-width: 1px;
+                            border-color: is-hi-res ? Theme.accent-border : Theme.border;
+                            mbadge-txt := Text {
+                                x: 10px;
+                                y: (parent.height - self.height) / 2;
+                                text: quality-badge;
+                                color: is-hi-res ? Theme.accent : Theme.ink;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        TactileRound {
+                            btn-size: 30px;
+                            subtle: true;
+                            icon: "close";
+                            clicked => { root.spec-modal-open = false; }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    TactileRound {
-                        btn-size: 30px;
-                        subtle: true;
-                        icon: "close";
-                        clicked => { root.spec-modal-open = false; }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "Audio Pipeline Langsung"; color: Theme.ink; font-size: 17px; font-weight: 800; }
+                        Text { text: track-title + " — " + artist-headline; color: Theme.soft; font-size: 12px; overflow: elide; }
+                        Text { text: bp-reason-text; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 11.5px; font-weight: 600; wrap: word-wrap; }
                     }
-                }
 
-                VerticalLayout {
-                    spacing: 2px;
-                    Text { text: track-title; color: Theme.ink; font-size: 16px; font-weight: 700; overflow: elide; }
-                    Text { text: artist-headline + (album-line != "" ? " · " + album-line : ""); color: Theme.soft; font-size: 12px; overflow: elide; }
-                }
+                    Rectangle { height: 1px; background: Theme.border; }
 
-                Rectangle { height: 1px; background: Theme.border; }
+                    // Stage 1: Sumber & Decoder
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "1 · SUMBER & DECODER"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        HorizontalLayout {
+                            Text { text: "Format / Codec"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: detail-codec; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Frekuensi & Bit Sumber"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-src-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Bitrate / Laju PCM"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: detail-bitrate + " · PCM " + pipe-pcm-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                    }
 
-                HorizontalLayout {
-                    Text { text: "Format"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-codec; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                }
-                HorizontalLayout {
-                    Text { text: "Sample Rate & Bit"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-sample; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                }
-                HorizontalLayout {
-                    Text { text: "Bitrate"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-bitrate; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                }
-                HorizontalLayout {
-                    Text { text: "Kanal"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-channels; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                }
-                HorizontalLayout {
-                    Text { text: "Ukuran Berkas"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-size; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                }
-                HorizontalLayout {
-                    Text { text: "Output Aktif"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: dac-pill; color: Theme.vault; font-size: 12.5px; font-weight: 700; overflow: elide; }
-                }
-                if detail-pipeline != "" : HorizontalLayout {
-                    Text { text: "Jalur Sinyal"; color: Theme.soft; font-size: 12.5px; horizontal-stretch: 1; }
-                    Text { text: detail-pipeline; color: Theme.accent; font-size: 12px; font-weight: 700; overflow: elide; }
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    // Stage 2: Resampler & Kanal
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "2 · RESAMPLER & KANAL"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        HorizontalLayout {
+                            Text { text: "Laju Sampel (I/O)"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-src-rate + " → " + pipe-out-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Resampler"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-resampler; color: bit-perfect-active ? Theme.vault : Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Kanal Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-out-channels; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    // Stage 3: DSP & Volume Engine
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "3 · DSP & VOLUME"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        HorizontalLayout {
+                            Text { text: "Format PCM Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-out-format; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Volume"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-volume-mode; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "ReplayGain & Buffer"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-replay-gain + " · " + pipe-buffer; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    // Stage 4: Output Device & OS Mixer
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "4 · PERANGKAT OUTPUT & DAC"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        HorizontalLayout {
+                            Text { text: "Perangkat"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: dac-pill; color: bit-perfect-active ? Theme.vault : Theme.ink; font-size: 12px; font-weight: 700; overflow: elide; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Transport / API"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-api; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                        }
+                        HorizontalLayout {
+                            Text { text: "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: pipe-os-mixer; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 12px; font-weight: 700; }
+                        }
+                    }
                 }
             }
         }

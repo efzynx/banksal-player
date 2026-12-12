@@ -543,8 +543,11 @@ dependencies = [
 name = "banksal-core"
 version = "0.1.0"
 dependencies = [
+ "alsa",
+ "alsa-sys",
  "anyhow",
  "cpal",
+ "dbus",
  "directories",
  "futures-util",
  "reqwest",
