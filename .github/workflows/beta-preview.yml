@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi aplikasi semver (contoh: 0.1.0-beta.1 atau v2.0.0-beta.1)"
+        description: "Versi aplikasi semver (contoh: 0.1.1-beta.1 atau v2.0.0-beta.1)"
         required: true
-        default: "0.1.0-beta.1"
+        default: "0.1.1-beta.1"
         type: string
       release_channel:
         description: "Channel / label rilis preview"
@@ -60,11 +60,11 @@ on:
       android_target:
         description: "[Android] Target Pure Rust APK (cargo-apk2)"
         required: true
-        default: "skip"
+        default: "arm64-v8a (.apk)"
         type: choice
         options:
-          - skip
           - arm64-v8a (.apk)
+          - skip
       cargo_profile:
         description: "Profil kompilasi Cargo"
         required: true
@@ -460,6 +460,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - uses: android-actions/setup-android@v3
       - name: Install Android NDK & cargo-apk2
         run: |

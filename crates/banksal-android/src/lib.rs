@@ -12,6 +12,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod android_media;
+
+use android_media::BgUiEvent;
 use banksal_core::{
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient,
     CachedTrackEntry, LocalStore, LyricLine, PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode,
@@ -41,6 +44,7 @@ enum UiMsg {
     Quota(Option<VaultQuota>),
     Error(String),
     DebouncedSearch(u64),
+    BgEvent(BgUiEvent),
 }
 
 struct UiContext {
@@ -163,6 +167,14 @@ fn start_app(
     audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
     audio.set_buffer_ms(settings.buffer_ms);
     audio.set_replay_gain_mode(&settings.replay_gain_mode);
+
+    android_media::init(
+        audio.clone(),
+        rt.clone(),
+        store.clone(),
+        settings.exclusive_bit_perfect,
+        |ev| post_ui(UiMsg::BgEvent(ev)),
+    );
 
     let offline = store.list_cached_tracks().unwrap_or_default();
     let cached_ids: HashSet<String> = offline.iter().map(|c| c.track.id.clone()).collect();
@@ -488,12 +500,14 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             .unwrap_or(0.0);
         let audio = st.borrow().audio.clone();
         audio.seek_ms(elapsed_ms as u64);
+        android_media::push_notification_update(true);
     });
 
     let st = state.clone();
     ui.on_seek_ms(move |ms| {
         let audio = st.borrow().audio.clone();
         audio.seek_ms(ms.max(0) as u64);
+        android_media::push_notification_update(true);
     });
 
     let st = state.clone();
@@ -537,11 +551,12 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let ui_w = ui.as_weak();
     ui.on_toggle_shuffle(move || {
         let Some(u) = ui_w.upgrade() else { return };
-        let on = {
+        let (on, rep, ex) = {
             let mut s = st.borrow_mut();
             s.shuffle_on = !s.shuffle_on;
-            s.shuffle_on
+            (s.shuffle_on, s.repeat_on, s.settings.exclusive_bit_perfect)
         };
+        android_media::set_flags(on, rep, ex);
         u.set_shuffle_on(on);
     });
 
@@ -549,11 +564,12 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let ui_w = ui.as_weak();
     ui.on_cycle_repeat(move || {
         let Some(u) = ui_w.upgrade() else { return };
-        let on = {
+        let (shuf, on, ex) = {
             let mut s = st.borrow_mut();
             s.repeat_on = !s.repeat_on;
-            s.repeat_on
+            (s.shuffle_on, s.repeat_on, s.settings.exclusive_bit_perfect)
         };
+        android_media::set_flags(shuf, on, ex);
         u.set_repeat_on(on);
     });
 
@@ -594,10 +610,14 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
 
     let st = state.clone();
     ui.on_set_bit_perfect(move |on| {
-        let mut s = st.borrow_mut();
-        s.settings.exclusive_bit_perfect = on;
-        s.audio.reconfigure_output(None, on);
-        let _ = s.store.save_settings(&s.settings);
+        let (shuf, rep) = {
+            let mut s = st.borrow_mut();
+            s.settings.exclusive_bit_perfect = on;
+            s.audio.reconfigure_output(None, on);
+            let _ = s.store.save_settings(&s.settings);
+            (s.shuffle_on, s.repeat_on)
+        };
+        android_media::set_flags(shuf, rep, on);
     });
 
     let st = state.clone();
@@ -770,6 +790,7 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             let s = st.borrow();
             s.audio.stop();
         }
+        android_media::stop_notification_service();
         u.set_playing(false);
         u.set_progress(0.0);
         u.set_time_elapsed("00:00".into());
@@ -786,6 +807,9 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
                 let _ = s.store.remove_account(&acct.id);
             }
         }
+        android_media::stop_notification_service();
+        android_media::set_client(None);
+        android_media::set_queue_and_index(Vec::new(), None);
         {
             let mut s = st.borrow_mut();
             s.client = None;
@@ -814,6 +838,7 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
 // ─── Alur sesi & pustaka ───────────────────────────────────────────────────
 
 fn apply_session(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, client: BanksalClient, acct: SavedAccount) {
+    android_media::set_client(Some(client.clone()));
     {
         let mut s = state.borrow_mut();
         s.client = Some(client);
@@ -930,7 +955,7 @@ fn play_track_at(
 
     let (client, rt, store, audio, exclusive) = {
         let mut s = state.borrow_mut();
-        s.queue = tracks;
+        s.queue = tracks.clone();
         s.queue_index = Some(idx);
         s.auto_advancing = false;
         (
@@ -941,6 +966,7 @@ fn play_track_at(
             s.settings.exclusive_bit_perfect,
         )
     };
+    android_media::set_queue_and_index(tracks, Some(idx));
 
     {
         let mut s = state.borrow_mut();
@@ -1009,6 +1035,7 @@ fn play_track_at(
             let _ = c_hist.record_history(&tid, dur).await;
         });
     }
+    android_media::push_notification_update(true);
 }
 
 fn toggle_play(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
@@ -1020,10 +1047,12 @@ fn toggle_play(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         PlaybackStatus::Playing => {
             state.borrow().audio.pause();
             ui.set_playing(false);
+            android_media::push_notification_update(true);
         }
         PlaybackStatus::Paused | PlaybackStatus::Loading => {
             state.borrow().audio.resume();
             ui.set_playing(true);
+            android_media::push_notification_update(true);
         }
         _ => {
             if let Some(i) = idx {
@@ -1154,15 +1183,7 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     timer.start(TimerMode::Repeated, Duration::from_millis(400), move || {
         drain_ui_mailbox();
         let Some(u) = ui_w.upgrade() else { return };
-        let (snap, ended) = {
-            let mut s = st.borrow_mut();
-            let snap = s.audio.snapshot();
-            let ended = snap.status == PlaybackStatus::Ended && !s.auto_advancing;
-            if ended {
-                s.auto_advancing = true;
-            }
-            (snap, ended)
-        };
+        let snap = st.borrow().audio.snapshot();
 
         let dur_ms = snap.duration_ms.max(
             st.borrow()
@@ -1188,10 +1209,6 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             let (model, active_idx) = build_lyric_model(&s.lyrics, snap.position_ms as i64);
             u.set_lyric_lines(model);
             u.set_active_lyric_index(active_idx);
-        }
-
-        if ended {
-            advance_queue(&u, &st, 1);
         }
     });
     std::mem::forget(timer);
@@ -1354,14 +1371,20 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             Err(err) => ui.set_album_hint(format!("Gagal memuat album: {err}").into()),
         },
         UiMsg::Covers(batch) => {
+            let mut hashes_ready = Vec::new();
             let mut s = state.borrow_mut();
             for (hash, buf) in batch {
+                hashes_ready.push(hash.clone());
                 s.covers.insert(hash, Image::from_rgba8(buf));
             }
             sync_current_cover(ui, &s);
             refresh_album_model(ui, &s);
             let tracks = s.detail_tracks.clone();
             ui.set_album_tracks(build_track_model(&s, &tracks));
+            drop(s);
+            for h in hashes_ready {
+                android_media::notify_cover_ready(&h);
+            }
         }
         UiMsg::Cached(res) => match res {
             Ok(track) => {
@@ -1429,6 +1452,70 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 load_library(ui, state);
             }
         }
+        UiMsg::BgEvent(ev) => match ev {
+            BgUiEvent::TrackChanged(new_idx) => {
+                let (track_opt, client, rt) = {
+                    let mut s = state.borrow_mut();
+                    if new_idx < s.queue.len() {
+                        s.queue_index = Some(new_idx);
+                        s.auto_advancing = false;
+                        s.lyrics.clear();
+                        s.plain_lyrics.clear();
+                        (Some(s.queue[new_idx].clone()), s.client.clone(), s.rt.clone())
+                    } else {
+                        (None, None, s.rt.clone())
+                    }
+                };
+                if let Some(track) = track_opt {
+                    let s = state.borrow();
+                    ui.set_cur_title(track.title.clone().into());
+                    ui.set_cur_artist(track.artist.to_uppercase().into());
+                    ui.set_favorite(track.favorite);
+                    ui.set_playing(true);
+                    ui.set_progress(0.0);
+                    ui.set_time_elapsed("00:00".into());
+                    ui.set_time_total(format_ms(track.duration_ms.max(0) as u64).into());
+                    ui.set_cur_cached(s.cached_ids.contains(&track.id));
+                    ui.set_cur_quality_badge(track.quality_label().into());
+                    ui.set_cur_is_hires(track.is_hi_res());
+                    ui.set_cur_spec_detail(
+                        format!("{} · {}", track.sample_format_text(), track.codec.to_uppercase()).into(),
+                    );
+                    ui.set_queue_tracks(build_track_model(&s, &s.queue));
+                    ui.set_plain_lyrics("".into());
+                    ui.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
+                    ui.set_active_lyric_index(-1);
+                    sync_current_cover(ui, &s);
+                    let cover_hash = track.cover_hash.clone();
+                    drop(s);
+
+                    if !cover_hash.is_empty() {
+                        prefetch_covers(state, vec![cover_hash]);
+                    }
+                    if let Some(c) = client {
+                        let tid = track.id.clone();
+                        rt.spawn(async move {
+                            if let Ok(lyr) = c.track_lyrics(&tid).await {
+                                post_ui(UiMsg::Lyrics {
+                                    track_id: tid,
+                                    lines: lyr.lines,
+                                    text: lyr.text,
+                                });
+                            }
+                        });
+                    }
+                }
+            }
+            BgUiEvent::PlayStateChanged(is_playing) => {
+                ui.set_playing(is_playing);
+            }
+            BgUiEvent::Stopped => {
+                ui.set_playing(false);
+                ui.set_progress(0.0);
+                ui.set_time_elapsed("00:00".into());
+            }
+            BgUiEvent::Error(err) => ui.set_status_text(err.into()),
+        },
     }
 }
 

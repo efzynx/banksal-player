@@ -16,6 +16,10 @@ slint = { workspace = true, features = ["backend-android-activity-06"] }
 tokio.workspace = true
 tracing.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
 [build-dependencies]
 slint-build.workspace = true
 
@@ -24,6 +28,7 @@ apk_name = "banksal-player"
 package = "id.banksal.player"
 build_targets = ["aarch64-linux-android"]
 resources = "android/res"
+java_sources = "android/java"
 strip = "default"
 
 [package.metadata.android.sdk]
@@ -36,6 +41,15 @@ name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WAKE_LOCK"
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.POST_NOTIFICATIONS"
+
 [[package.metadata.android.uses_feature]]
 name = "android.hardware.usb.host"
 required = false
@@ -44,8 +58,13 @@ required = false
 label = "BANKSAL Player"
 icon = "@drawable/ic_banksal"
 theme = "@style/BanksalTheme"
-has_code = false
+has_code = true
 uses_cleartext_traffic = false
+
+[[package.metadata.android.application.service]]
+name = ".BanksalMediaService"
+exported = false
+foreground_service_type = "mediaPlayback"
 
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"

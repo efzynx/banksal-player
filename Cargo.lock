@@ -533,6 +533,8 @@ dependencies = [
  "anyhow",
  "banksal-core",
  "image",
+ "jni 0.21.1",
+ "ndk-context",
  "slint",
  "slint-build",
  "tokio",
