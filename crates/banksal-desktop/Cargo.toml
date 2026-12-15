@@ -33,7 +33,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 banksal-core = { path = "../banksal-core" }
 image.workspace = true
-slint.workspace = true
+slint = { workspace = true, features = ["raw-window-handle-06"] }
 souvlaki = "0.8"
 tokio.workspace = true
 tracing.workspace = true
