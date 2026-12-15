@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub(crate) mod android_aaudio;
 pub mod audio;
 pub mod cache;
 pub mod client;

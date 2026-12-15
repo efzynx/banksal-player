@@ -559,7 +559,13 @@ impl AudioEngine {
         };
 
         let os_mixer_status = if direct_exclusive {
-            "Bypassed (Tombol volume OS nonaktif)".to_string()
+            if cfg!(target_os = "android") {
+                "Bypassed (AAudio Exclusive MMAP)".to_string()
+            } else {
+                "Bypassed (Tombol volume OS nonaktif)".to_string()
+            }
+        } else if cfg!(target_os = "android") {
+            "Aktif (Android AudioFlinger Shared)".to_string()
         } else {
             "Aktif (PipeWire / Mixer OS)".to_string()
         };
@@ -638,6 +644,8 @@ enum ActiveOutputSink {
     Cpal(Stream),
     #[cfg(target_os = "linux")]
     AlsaDirect(crate::linux_alsa::AlsaDirectStream),
+    #[cfg(target_os = "android")]
+    AndroidOboe(crate::android_aaudio::AndroidOboeStream),
 }
 
 impl ActiveOutputSink {
@@ -1057,9 +1065,9 @@ fn open_output_sink(
         ChannelMode::Auto => src_channels as u16,
     };
 
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(unused_mut))]
     let mut fallback_reason: Option<String> = None;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(unused_mut))]
     let mut direct_opened: Option<(
         ActiveOutputSink,
         u32,
@@ -1069,7 +1077,68 @@ fn open_output_sink(
         String,
         String,
         u32,
+        bool,
+        Option<String>,
     )> = None;
+
+    #[cfg(target_os = "android")]
+    {
+        match crate::android_aaudio::open_android_stream(
+            src_rate,
+            desired_channels,
+            exclusive_bit_perfect,
+            pcm.clone(),
+            paused.clone(),
+            shared.clone(),
+        ) {
+            Ok((stream, info)) => {
+                let reason = if info.exclusive_granted {
+                    if info.sample_rate != src_rate {
+                        format!(
+                            "AAudio Exclusive aktif ({} -> {}, batas HAL/DAC Android)",
+                            format_hz_khz(src_rate),
+                            format_hz_khz(info.sample_rate)
+                        )
+                    } else if ch_mode == ChannelMode::Mono {
+                        "AAudio Exclusive aktif (Downmix Mono)".to_string()
+                    } else {
+                        format!(
+                            "Aktif — AAudio Exclusive 1:1 ke {} (bypass AudioFlinger)",
+                            info.device_label
+                        )
+                    }
+                } else if exclusive_bit_perfect {
+                    format!(
+                        "{} — driver Android fallback ke Shared ({})",
+                        info.api_label,
+                        format_hz_khz(info.sample_rate)
+                    )
+                } else {
+                    format!(
+                        "Nonaktif — {} melalui AudioFlinger ({})",
+                        info.api_label,
+                        format_hz_khz(info.sample_rate)
+                    )
+                };
+                direct_opened = Some((
+                    ActiveOutputSink::AndroidOboe(stream),
+                    info.sample_rate,
+                    info.channels,
+                    info.bit_depth,
+                    info.format_label,
+                    info.api_label,
+                    info.device_label,
+                    info.buffer_frames,
+                    info.exclusive_granted,
+                    Some(reason),
+                ));
+            }
+            Err(err) => {
+                tracing::warn!("Oboe/AAudio langsung gagal, fallback ke CPAL: {err}");
+                fallback_reason = Some(err.to_string());
+            }
+        }
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -1114,6 +1183,8 @@ fn open_output_sink(
                             api_label,
                             info.hw_device.display_name,
                             info.buffer_frames,
+                            true,
+                            None,
                         ));
                     }
                     Err(err) => {
@@ -1148,24 +1219,37 @@ fn open_output_sink(
         api_label,
         dev_name,
         buf_frames,
+        is_direct_exclusive,
+        custom_reason,
     )) = direct_opened
     {
         let app_vol = shared.bit_perfect_app_volume.load(Ordering::Relaxed);
-        let rsn = if out_rate != src_rate {
-            format!(
-                "Direct ALSA aktif ({} -> {}, batas hardware DAC)",
-                format_hz_khz(src_rate),
-                format_hz_khz(out_rate)
-            )
-        } else if ch_mode == ChannelMode::Mono {
-            "Direct ALSA aktif (Downmix Mono)".to_string()
-        } else if app_vol {
-            format!("Aktif (Direct DAC {dev_name}) · Mixer OS dilewati · Volume via aplikasi")
-        } else {
-            format!("Aktif — Bit-Perfect 1:1 langsung ke {dev_name} (mixer & volume OS dilewati)")
-        };
+        let rsn = custom_reason.unwrap_or_else(|| {
+            if out_rate != src_rate {
+                format!(
+                    "Direct ALSA aktif ({} -> {}, batas hardware DAC)",
+                    format_hz_khz(src_rate),
+                    format_hz_khz(out_rate)
+                )
+            } else if ch_mode == ChannelMode::Mono {
+                "Direct ALSA aktif (Downmix Mono)".to_string()
+            } else if app_vol {
+                format!("Aktif (Direct DAC {dev_name}) · Mixer OS dilewati · Volume via aplikasi")
+            } else {
+                format!("Aktif — Bit-Perfect 1:1 langsung ke {dev_name} (mixer & volume OS dilewati)")
+            }
+        });
         (
-            sink, out_rate, out_ch, out_bits, fmt_label, api_label, dev_name, buf_frames, true, rsn,
+            sink,
+            out_rate,
+            out_ch,
+            out_bits,
+            fmt_label,
+            api_label,
+            dev_name,
+            buf_frames,
+            is_direct_exclusive,
+            rsn,
         )
     } else {
         let (device, raw_dev_name) = pick_output_device(preferred_device.as_deref())?;

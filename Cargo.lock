@@ -551,6 +551,7 @@ dependencies = [
  "dbus-crossroads",
  "directories",
  "futures-util",
+ "oboe",
  "reqwest",
  "rusqlite",
  "serde",

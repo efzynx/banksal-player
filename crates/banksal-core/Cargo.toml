@@ -24,3 +24,6 @@ alsa = "0.9"
 alsa-sys = "0.3"
 dbus = "0.9"
 dbus-crossroads = "0.5"
+
+[target.'cfg(target_os = "android")'.dependencies]
+oboe = { version = "0.6", features = ["java-interface"] }

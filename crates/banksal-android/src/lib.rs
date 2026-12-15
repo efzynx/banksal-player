@@ -208,46 +208,29 @@ fn start_app(
     ui.run().expect("event loop Android berhenti tak terduga");
 }
 
-/// Pulihkan akun aktif yang tersimpan (token `bks_pat_`) agar pengguna tidak
-/// perlu login ulang setiap aplikasi dibuka.
+/// Pulihkan akun aktif yang tersimpan (token `bks_pat_`) langsung tanpa memblokir
+/// startup atau memanggil `GET /api/v1/session` yang hanya memeriksa cookie web.
 fn restore_session(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let stored = state.borrow().store.active_account().ok().flatten();
     let Some(acct) = stored else {
         ui.set_status_text("Masuk untuk mulai memutar koleksi lossless.".into());
         return;
     };
+    ui.set_server_url(acct.server_url.clone().into());
+    ui.set_username(acct.username.clone().into());
     if acct.token.trim().is_empty() {
+        ui.set_status_text(
+            "Token sesi belum tersimpan untuk akun ini. Silakan masuk sekali lagi.".into(),
+        );
         return;
     }
 
-    let client = match BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
-        Ok(c) => c,
+    match BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
+        Ok(client) => apply_session(ui, state, client, acct),
         Err(err) => {
             ui.set_status_text(format!("Server tersimpan tidak valid: {err}").into());
-            return;
         }
-    };
-    ui.set_busy(true);
-
-    let rt = state.borrow().rt.clone();
-    let c = client.clone();
-    rt.spawn(async move {
-        let res = async {
-            let sess = c.get_session().await?;
-            if !sess.authenticated {
-                anyhow::bail!("token tersimpan sudah tidak berlaku");
-            }
-            let mut acct = acct;
-            if let Some(user) = sess.user {
-                acct.username = user.username;
-                acct.tier = user.tier;
-            }
-            Ok::<_, anyhow::Error>((c, acct))
-        }
-        .await
-        .map_err(|e| e.to_string());
-        post_ui(UiMsg::SessionRestored(Box::new(res)));
-    });
+    }
 }
 
 fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
@@ -311,16 +294,19 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         rt.spawn(async move {
             let res = async {
                 let client = BanksalClient::new(server.trim(), Some(token.clone()))?;
-                let sess = client.get_session().await?;
-                if !sess.authenticated {
-                    anyhow::bail!("token ditolak server");
-                }
-                let user_info = sess.user.clone().unwrap_or_default();
+                // Validasi Bearer token melalui endpoint terautentikasi Bearer.
+                let _ = client.list_albums("all", "", "recent", 1, 0).await?;
+                let quota = client.vault_quota().await.ok();
+                let tier = quota
+                    .as_ref()
+                    .map(|q| q.tier.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "member".to_string());
                 let acct = SavedAccount {
-                    id: format!("{}|{}", server.trim(), user_info.username),
+                    id: format!("token@{}", server.trim()),
                     server_url: server.trim().to_string(),
-                    username: user_info.username,
-                    tier: user_info.tier,
+                    username: "Token API".to_string(),
+                    tier,
                     token_hint: token.chars().take(10).collect::<String>() + "…",
                     token,
                     active: true,
@@ -1376,9 +1362,21 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
+fn format_khz(hz: u32) -> String {
+    if hz == 0 {
+        return "—".to_string();
+    }
+    let khz = hz as f64 / 1000.0;
+    if (khz - khz.round()).abs() < 0.05 {
+        format!("{} kHz", khz.round() as i32)
+    } else {
+        format!("{:.1} kHz", khz)
+    }
+}
+
 fn sync_audio_telemetry(ui: &MobileWindow, snap: &AudioSnapshot) {
     let dev = if snap.output_device.trim().is_empty() {
-        "Shared".to_string()
+        "Default Output".to_string()
     } else {
         snap.output_device.clone()
     };
@@ -1390,21 +1388,79 @@ fn sync_audio_telemetry(ui: &MobileWindow, snap: &AudioSnapshot) {
     ui.set_cur_dac(format!("{api} · {dev}").into());
     ui.set_cur_bit_perfect_active(snap.bit_perfect_active);
 
-    let out_khz = if snap.output_sample_rate > 0 {
-        format!("{:.1} kHz", snap.output_sample_rate as f64 / 1000.0)
-    } else {
-        "—".to_string()
-    };
-    let mode = if snap.bit_perfect_active {
-        "Bit-Perfect Aktif"
-    } else if snap.resampling {
-        "Resampled"
-    } else {
-        "Mixer Shared"
-    };
-    ui.set_cur_pipeline_detail(
-        format!("{api} ({dev}) · {out_khz} · {mode}").into(),
+    let active = matches!(
+        snap.status,
+        PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
     );
+    let src_khz = format_khz(snap.sample_rate);
+    let out_khz = format_khz(snap.output_sample_rate);
+    let status_label = if !active {
+        "Idle".to_string()
+    } else if snap.bit_perfect_active {
+        "Bit-Perfect 1:1".to_string()
+    } else if snap.direct_exclusive_active {
+        "Exclusive (Resampled)".to_string()
+    } else if snap.resampling {
+        "Shared · Resampled".to_string()
+    } else {
+        "Shared".to_string()
+    };
+
+    ui.set_pipe_status(status_label.clone().into());
+    ui.set_pipe_reason(if active {
+        snap.bit_perfect_reason.clone().into()
+    } else {
+        "Putar lagu untuk memeriksa jalur Bit-Perfect & bypass mixer Android.".into()
+    });
+    ui.set_pipe_source(if active {
+        format!(
+            "{} · {}-bit / {} · {}ch",
+            snap.codec_name.to_uppercase(),
+            snap.source_bit_depth,
+            src_khz,
+            snap.channels
+        )
+        .into()
+    } else {
+        "—".into()
+    });
+    ui.set_pipe_bitrate(if active && snap.pcm_data_rate_kbps > 0 {
+        format!("{} kbps (PCM Uncompressed)", snap.pcm_data_rate_kbps).into()
+    } else {
+        "—".into()
+    });
+    ui.set_pipe_output(if active {
+        format!("{api} · {dev} · {out_khz} · {}", snap.output_format).into()
+    } else {
+        format!("{api} · {dev}").into()
+    });
+    ui.set_pipe_resampling(if !active {
+        "—".into()
+    } else if snap.resampling {
+        format!("Ya ({src_khz} → {out_khz})").into()
+    } else {
+        format!("Tidak (1:1 Native {out_khz})").into()
+    });
+    ui.set_pipe_mixer(if active {
+        snap.os_mixer_status.clone().into()
+    } else {
+        "—".into()
+    });
+    ui.set_pipe_volume(if active {
+        snap.volume_status.clone().into()
+    } else {
+        "—".into()
+    });
+    ui.set_pipe_buffer(if active {
+        if snap.buffer_frames > 0 {
+            format!("{} ms ({} frames)", snap.buffer_ms, snap.buffer_frames).into()
+        } else {
+            format!("{} ms", snap.buffer_ms).into()
+        }
+    } else {
+        format!("{} ms", snap.buffer_ms).into()
+    });
+    ui.set_cur_pipeline_detail(format!("{api} ({dev}) · {out_khz} · {status_label}").into());
 }
 
 fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> {
