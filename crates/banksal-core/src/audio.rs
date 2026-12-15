@@ -188,6 +188,8 @@ pub(crate) struct SharedState {
     last_error: Mutex<Option<String>>,
     output_device: Mutex<String>,
     direct_dac_device: Mutex<String>,
+    android_pcm_format: Mutex<String>,
+    android_perf_mode: Mutex<String>,
     output_format: Mutex<String>,
     output_api: Mutex<String>,
     codec_name: Mutex<String>,
@@ -219,6 +221,8 @@ impl SharedState {
             last_error: Mutex::new(None),
             output_device: Mutex::new("Default Output".to_string()),
             direct_dac_device: Mutex::new("auto".to_string()),
+            android_pcm_format: Mutex::new("auto".to_string()),
+            android_perf_mode: Mutex::new("low_latency".to_string()),
             output_format: Mutex::new("F32".to_string()),
             output_api: Mutex::new(if cfg!(target_os = "android") {
                 "AAudio (CPAL)".to_string()
@@ -401,7 +405,11 @@ impl AudioEngine {
                 })
                 .collect();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "android")]
+        {
+            return crate::android_aaudio::list_android_output_devices();
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             Self::list_output_devices()
                 .into_iter()
@@ -423,6 +431,18 @@ impl AudioEngine {
     pub fn set_direct_dac_device(&self, hw_id: &str) {
         if let Ok(mut guard) = self.shared.direct_dac_device.lock() {
             *guard = hw_id.trim().to_string();
+        }
+    }
+
+    pub fn set_android_pcm_format(&self, fmt: &str) {
+        if let Ok(mut guard) = self.shared.android_pcm_format.lock() {
+            *guard = fmt.trim().to_string();
+        }
+    }
+
+    pub fn set_android_perf_mode(&self, mode: &str) {
+        if let Ok(mut guard) = self.shared.android_perf_mode.lock() {
+            *guard = mode.trim().to_string();
         }
     }
 
@@ -1083,10 +1103,33 @@ fn open_output_sink(
 
     #[cfg(target_os = "android")]
     {
+        let dac_pref = shared
+            .direct_dac_device
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_else(|| "auto".to_string());
+        let pcm_fmt_pref = shared
+            .android_pcm_format
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_else(|| "auto".to_string());
+        let perf_pref = shared
+            .android_perf_mode
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_else(|| "low_latency".to_string());
+
         match crate::android_aaudio::open_android_stream(
             src_rate,
+            src_bit_depth,
             desired_channels,
             exclusive_bit_perfect,
+            &dac_pref,
+            &pcm_fmt_pref,
+            &perf_pref,
             pcm.clone(),
             paused.clone(),
             shared.clone(),
@@ -1103,14 +1146,15 @@ fn open_output_sink(
                         "AAudio Exclusive aktif (Downmix Mono)".to_string()
                     } else {
                         format!(
-                            "Aktif — AAudio Exclusive 1:1 ke {} (bypass AudioFlinger)",
-                            info.device_label
+                            "Aktif — AAudio Exclusive 1:1 ke {} ({} · bypass AudioFlinger)",
+                            info.device_label, info.format_label
                         )
                     }
                 } else if exclusive_bit_perfect {
                     format!(
-                        "{} — driver Android fallback ke Shared ({})",
+                        "{} — ROM/HAL Android menolak MMAP Exclusive (diuji: {}); jalur 1:1 {} tetap aktif lewat AudioFlinger",
                         info.api_label,
+                        info.probed_exclusive_formats,
                         format_hz_khz(info.sample_rate)
                     )
                 } else {

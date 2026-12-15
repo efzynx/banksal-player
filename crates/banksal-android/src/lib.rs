@@ -156,6 +156,9 @@ fn start_app(
     if let Some(dir) = temp_dir {
         audio.set_temp_dir(dir);
     }
+    audio.set_direct_dac_device(&settings.direct_dac_device);
+    audio.set_android_pcm_format(&settings.android_pcm_format);
+    audio.set_android_perf_mode(&settings.android_perf_mode);
     audio.set_channel_mode(&settings.channel_mode);
     audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
     audio.set_buffer_ms(settings.buffer_ms);
@@ -488,6 +491,49 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     });
 
     let st = state.clone();
+    ui.on_seek_ms(move |ms| {
+        let audio = st.borrow().audio.clone();
+        audio.seek_ms(ms.max(0) as u64);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_volume_changed(move |vol| {
+        let v = vol.clamp(0.0, 1.0);
+        {
+            let mut s = st.borrow_mut();
+            s.settings.volume = v;
+            if v > 0.0 && s.settings.muted {
+                s.settings.muted = false;
+                s.audio.set_muted(false);
+            }
+            s.audio.set_volume(v);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_volume(v);
+            if v > 0.0 {
+                u.set_muted(false);
+            }
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_toggle_mute(move || {
+        let muted = {
+            let mut s = st.borrow_mut();
+            s.settings.muted = !s.settings.muted;
+            s.audio.set_muted(s.settings.muted);
+            let _ = s.store.save_settings(&s.settings);
+            s.settings.muted
+        };
+        if let Some(u) = ui_w.upgrade() {
+            u.set_muted(muted);
+        }
+    });
+
+    let st = state.clone();
     let ui_w = ui.as_weak();
     ui.on_toggle_shuffle(move || {
         let Some(u) = ui_w.upgrade() else { return };
@@ -550,9 +596,125 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     ui.on_set_bit_perfect(move |on| {
         let mut s = st.borrow_mut();
         s.settings.exclusive_bit_perfect = on;
-        s.audio.set_bit_perfect_app_volume(on);
         s.audio.reconfigure_output(None, on);
         let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    ui.on_set_bit_perfect_app_volume(move |on| {
+        let mut s = st.borrow_mut();
+        s.settings.bit_perfect_app_volume = on;
+        s.audio.set_bit_perfect_app_volume(on);
+        let _ = s.store.save_settings(&s.settings);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_rescan_dac_devices(move || {
+        if let Some(u) = ui_w.upgrade() {
+            refresh_dac_devices(&u, &st.borrow());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_select_dac_device(move |hw_id| {
+        let id = hw_id.to_string();
+        let exclusive = {
+            let mut s = st.borrow_mut();
+            s.settings.direct_dac_device = id.clone();
+            s.audio.set_direct_dac_device(&id);
+            let ex = s.settings.exclusive_bit_perfect;
+            s.audio.reconfigure_output(None, ex);
+            let _ = s.store.save_settings(&s.settings);
+            ex
+        };
+        let _ = exclusive;
+        if let Some(u) = ui_w.upgrade() {
+            u.set_direct_dac_device(id.into());
+            refresh_dac_devices(&u, &st.borrow());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_channel_mode(move |mode| {
+        let m = mode.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.channel_mode = m.clone();
+            s.audio.set_channel_mode(&m);
+            let ex = s.settings.exclusive_bit_perfect;
+            s.audio.reconfigure_output(None, ex);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_channel_mode(m.into());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_buffer_ms(move |ms| {
+        let v = ms.clamp(16, 500) as u32;
+        {
+            let mut s = st.borrow_mut();
+            s.settings.buffer_ms = v;
+            s.audio.set_buffer_ms(v);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_buffer_ms(v as i32);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_replay_gain_mode(move |mode| {
+        let m = mode.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.replay_gain_mode = m.clone();
+            s.audio.set_replay_gain_mode(&m);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_replay_gain_mode(m.into());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_android_pcm_format(move |fmt| {
+        let f = fmt.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.android_pcm_format = f.clone();
+            s.audio.set_android_pcm_format(&f);
+            let ex = s.settings.exclusive_bit_perfect;
+            s.audio.reconfigure_output(None, ex);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_android_pcm_format(f.into());
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_android_perf_mode(move |mode| {
+        let m = mode.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.android_perf_mode = m.clone();
+            s.audio.set_android_perf_mode(&m);
+            let ex = s.settings.exclusive_bit_perfect;
+            s.audio.reconfigure_output(None, ex);
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_android_perf_mode(m.into());
+        }
     });
 
     let st = state.clone();
@@ -776,6 +938,7 @@ fn play_track_at(
         ui.set_queue_tracks(build_track_model(&s, &s.queue));
         ui.set_plain_lyrics("".into());
         ui.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
+        ui.set_active_lyric_index(-1);
         ui.set_status_text("".into());
         sync_audio_telemetry(ui, &s.audio.snapshot());
         sync_current_cover(ui, &s);
@@ -998,7 +1161,9 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
 
         if !st.borrow().lyrics.is_empty() {
             let s = st.borrow();
-            u.set_lyric_lines(build_lyric_model(&s.lyrics, snap.position_ms as i64));
+            let (model, active_idx) = build_lyric_model(&s.lyrics, snap.position_ms as i64);
+            u.set_lyric_lines(model);
+            u.set_active_lyric_index(active_idx);
         }
 
         if ended {
@@ -1024,11 +1189,45 @@ fn sync_settings_to_ui(ui: &MobileWindow, state: &AppState) {
     ui.global::<Theme>()
         .set_is_dark(matches!(state.settings.theme, ThemeMode::Dark | ThemeMode::System));
     ui.set_bit_perfect(state.settings.exclusive_bit_perfect);
+    ui.set_bit_perfect_app_volume(state.settings.bit_perfect_app_volume);
+    ui.set_direct_dac_device(state.settings.direct_dac_device.clone().into());
+    ui.set_channel_mode(state.settings.channel_mode.clone().into());
+    ui.set_buffer_ms(state.settings.buffer_ms as i32);
+    ui.set_replay_gain_mode(state.settings.replay_gain_mode.clone().into());
+    ui.set_android_pcm_format(state.settings.android_pcm_format.clone().into());
+    ui.set_android_perf_mode(state.settings.android_perf_mode.clone().into());
+    ui.set_volume(state.settings.volume);
+    ui.set_muted(state.settings.muted);
     ui.set_gapless(state.settings.gapless_playback);
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    refresh_dac_devices(ui, state);
     apply_quota_ui(ui, &state.vault);
+}
+
+fn refresh_dac_devices(ui: &MobileWindow, state: &AppState) {
+    let cur = state.settings.direct_dac_device.trim();
+    let mut rows = vec![DacDeviceRowData {
+        hw_id: "auto".into(),
+        name: "Otomatis (Prioritas USB DAC)".into(),
+        subtitle: "Pilih USB DAC otomatis bila terhubung".into(),
+        rates_label: "Auto".into(),
+        is_usb: false,
+        selected: cur.is_empty() || cur.eq_ignore_ascii_case("auto"),
+    }];
+    for d in AudioEngine::list_dac_devices() {
+        let selected = cur.eq_ignore_ascii_case(&d.hw_id);
+        rows.push(DacDeviceRowData {
+            hw_id: d.hw_id.into(),
+            name: d.name.into(),
+            subtitle: d.subtitle.into(),
+            rates_label: d.rates_label.into(),
+            is_usb: d.is_usb,
+            selected,
+        });
+    }
+    ui.set_dac_devices(ModelRc::new(VecModel::from(rows)));
 }
 
 fn apply_quota_ui(ui: &MobileWindow, quota: &VaultQuota) {
@@ -1195,7 +1394,9 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.plain_lyrics = text;
                 let pos_ms = s.audio.snapshot().position_ms as i64;
                 ui.set_plain_lyrics(s.plain_lyrics.clone().into());
-                ui.set_lyric_lines(build_lyric_model(&s.lyrics, pos_ms));
+                let (model, active_idx) = build_lyric_model(&s.lyrics, pos_ms);
+                ui.set_lyric_lines(model);
+                ui.set_active_lyric_index(active_idx);
             }
         }
         UiMsg::Error(err) => ui.set_status_text(err.into()),
@@ -1463,7 +1664,7 @@ fn sync_audio_telemetry(ui: &MobileWindow, snap: &AudioSnapshot) {
     ui.set_cur_pipeline_detail(format!("{api} ({dev}) · {out_khz} · {status_label}").into());
 }
 
-fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> {
+fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> (ModelRc<LyricRowData>, i32) {
     let mut active_idx: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         if line.time_ms <= pos_ms {
@@ -1479,7 +1680,10 @@ fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> 
             active: active_idx == Some(i),
         })
         .collect();
-    ModelRc::new(VecModel::from(rows))
+    (
+        ModelRc::new(VecModel::from(rows)),
+        active_idx.map(|i| i as i32).unwrap_or(-1),
+    )
 }
 
 #[cfg(test)]

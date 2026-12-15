@@ -483,6 +483,8 @@ pub struct AppSettings {
     pub background_playback: bool,
     pub volume: f32,
     pub muted: bool,
+    pub android_pcm_format: String,
+    pub android_perf_mode: String,
 }
 
 impl Default for AppSettings {
@@ -506,6 +508,8 @@ impl Default for AppSettings {
             background_playback: true,
             volume: 0.85,
             muted: false,
+            android_pcm_format: "auto".to_string(),
+            android_perf_mode: "low_latency".to_string(),
         }
     }
 }
