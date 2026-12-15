@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi aplikasi semver (contoh: 0.1.0-beta.1 atau v2.0.0-beta.1)"
+        description: "Versi aplikasi semver (contoh: 0.1.1-beta.1 atau v2.0.0-beta.1)"
         required: true
-        default: "0.1.0-beta.1"
+        default: "0.1.1-beta.1"
         type: string
       release_channel:
         description: "Channel / label rilis preview"
@@ -58,14 +58,13 @@ on:
           - x86_64 Intel (.dmg)
           - universal arm64+x86_64 (.dmg)
       android_target:
-        description: "[Android] Pilih ABI & .apk (mobile opsional)"
+        description: "[Android] Target Pure Rust APK (cargo-apk2)"
         required: true
-        default: "skip"
+        default: "arm64-v8a (.apk)"
         type: choice
         options:
+          - arm64-v8a (.apk)
           - skip
-          - arm64-v8a + armeabi-v7a (.apk)
-          - arm64-v8a only (.apk)
       cargo_profile:
         description: "Profil kompilasi Cargo"
         required: true
@@ -117,8 +116,6 @@ jobs:
       run_macos: ${{ steps.resolve.outputs.run_macos }}
       macos_mode: ${{ steps.resolve.outputs.macos_mode }}
       run_mobile: ${{ steps.resolve.outputs.run_mobile }}
-      android_arm64: ${{ steps.resolve.outputs.android_arm64 }}
-      android_armv7: ${{ steps.resolve.outputs.android_armv7 }}
       run_tests: ${{ steps.resolve.outputs.run_tests }}
       summary: ${{ steps.resolve.outputs.summary }}
     steps:
@@ -166,8 +163,6 @@ jobs:
 
           and_choice = """${{ inputs.android_target }}""".strip()
           run_mobile = and_choice != "skip"
-          android_arm64 = run_mobile
-          android_armv7 = "armeabi-v7a" in and_choice
 
           if not (run_linux or run_windows or run_macos or run_mobile):
               print("::error::Tidak ada target OS/ekstensi yang dipilih. Centang minimal satu ekstensi Linux atau pilih target Windows/macOS/Android.", file=sys.stderr)
@@ -180,7 +175,7 @@ jobs:
           if fmt_tar_gz: selected.append("linux:tar.gz")
           if run_windows: selected.append(f"windows:{'exe+zip' if win_zip else 'exe'}")
           if run_macos: selected.append(f"macos:{macos_mode}.dmg")
-          if run_mobile: selected.append(f"android:{'arm64+armv7' if android_armv7 else 'arm64'}.apk")
+          if run_mobile: selected.append("android:arm64-v8a.apk")
 
           strip_binary = "${{ inputs.cargo_profile }}" == "release (stripped)"
           channel = """${{ inputs.release_channel }}""".strip()
@@ -206,8 +201,6 @@ jobs:
               "run_macos": str(run_macos).lower(),
               "macos_mode": macos_mode,
               "run_mobile": str(run_mobile).lower(),
-              "android_arm64": str(android_arm64).lower(),
-              "android_armv7": str(android_armv7).lower(),
               "run_tests": str(run_tests).lower(),
               "summary": ", ".join(selected),
           }
@@ -458,7 +451,7 @@ jobs:
           path: dist/
 
   mobile-android:
-    name: Mobile Android (.apk)
+    name: Mobile Android (.apk Pure Rust)
     needs: plan
     if: ${{ needs.plan.outputs.run_mobile == 'true' }}
     runs-on: ubuntu-latest
@@ -466,58 +459,59 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.10.2"
-      - name: Install Android NDK & cargo-ndk
+      - name: Install Android NDK & cargo-apk2
         run: |
-          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          cargo install cargo-ndk --locked
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM=android-35" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$SDK/platforms/android-35/android.jar" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS_VERSION=35.0.0" >> "$GITHUB_ENV"
+          cargo install cargo-apk2 --locked
       - uses: Swatinem/rust-cache@v2
-      - name: Build Android native libraries
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+      - name: Stamp application version into Cargo.toml
+        shell: python3 {0}
         run: |
-          TARGETS="-t arm64-v8a"
-          if [ "${{ needs.plan.outputs.android_armv7 }}" = "true" ]; then
-            TARGETS="${TARGETS} -t armeabi-v7a"
-          fi
-          cargo ndk ${TARGETS} -o crates/banksal-android/app/src/main/jniLibs build -p banksal-android --release
-      - name: Assemble & sign Beta APK
+          import pathlib, re
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          new_txt, count = re.subn(
+              r'(?m)^version = "[^"]+"',
+              'version = "${{ needs.plan.outputs.cargo_version }}"',
+              txt,
+              count=1,
+          )
+          assert count == 1, "Failed to update workspace version in Cargo.toml"
+          p.write_text(new_txt, encoding="utf-8")
+      - name: Build Pure Rust Beta APK (cargo-apk2)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          CARGO_APK_RELEASE_KEYSTORE: /tmp/banksal-beta.keystore
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: banksalbeta
         run: |
           VER="${{ needs.plan.outputs.version }}"
-          VCODE="${{ needs.plan.outputs.version_code }}"
-          gradle -p crates/banksal-android assembleRelease -PbanksalVersionName="${VER}" -PbanksalVersionCode="${VCODE}"
-
-          mkdir -p dist
-          UNSIGNED_APK="crates/banksal-android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          ALIGNED_APK="dist/banksal-player-${VER}-android-aligned.apk"
-          FINAL_APK="dist/banksal-player-${VER}-android-beta.apk"
-
-          "${ANDROID_SDK_ROOT}/build-tools/35.0.0/zipalign" -f -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
-          keytool -genkeypair -v \
-            -keystore /tmp/beta-debug.keystore \
-            -storepass banksalbeta \
-            -keypass banksalbeta \
+          keytool -genkeypair -noprompt \
+            -keystore "${CARGO_APK_RELEASE_KEYSTORE}" \
+            -storepass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
+            -keypass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
             -alias banksalbeta \
             -keyalg RSA \
             -keysize 2048 \
             -validity 365 \
             -dname "CN=BANKSAL Beta, O=BANKSAL, C=ID"
-          "${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" sign \
-            --ks /tmp/beta-debug.keystore \
-            --ks-pass pass:banksalbeta \
-            --key-pass pass:banksalbeta \
-            --ks-key-alias banksalbeta \
-            --out "${FINAL_APK}" \
-            "${ALIGNED_APK}"
-          rm -f "${ALIGNED_APK}"
+
+          cargo apk2 build --release -p banksal-android
+          mkdir -p dist
+          cp target/release/apk/banksal-player.apk "dist/banksal-player-${VER}-android-arm64-v8a.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-beta-android

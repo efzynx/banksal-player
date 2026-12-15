@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="banksal_canvas">#0C0C0E</color>
+    <color name="banksal_accent">#E0A75E</color>
+    <color name="banksal_vault">#7CD4B7</color>
+</resources>

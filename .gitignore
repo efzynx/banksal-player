@@ -4,3 +4,8 @@
 *.db-shm
 *.db-wal
 .DS_Store
+.cache/
+.gradle/
+crates/banksal-android/app/build/
+crates/banksal-android/app/src/main/jniLibs/
+crates/banksal-android/build/

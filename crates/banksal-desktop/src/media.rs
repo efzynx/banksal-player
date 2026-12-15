@@ -30,8 +30,7 @@ impl OsMediaController {
         #[cfg(target_os = "windows")]
         let hwnd: Option<*mut std::ffi::c_void> = {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            window
-                .window_handle()
+            slint::Window::window_handle(window)
                 .window_handle()
                 .ok()
                 .and_then(|h| match h.as_raw() {
