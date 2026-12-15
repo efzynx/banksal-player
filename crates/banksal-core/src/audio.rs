@@ -407,7 +407,9 @@ impl AudioEngine {
         }
         #[cfg(target_os = "android")]
         {
-            return crate::android_aaudio::list_android_output_devices();
+            let mut devs = crate::android_usb_uac::list_usb_audio_devices();
+            devs.extend(crate::android_aaudio::list_android_output_devices());
+            return devs;
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
@@ -431,6 +433,19 @@ impl AudioEngine {
     pub fn set_direct_dac_device(&self, hw_id: &str) {
         if let Ok(mut guard) = self.shared.direct_dac_device.lock() {
             *guard = hw_id.trim().to_string();
+        }
+    }
+
+    /// Meminta izin akses USB-OTG DAC di Android melalui dialog `UsbManager.requestPermission`.
+    pub fn request_android_usb_permission(hw_id: &str) -> anyhow::Result<bool> {
+        #[cfg(target_os = "android")]
+        {
+            return crate::android_usb_uac::request_usb_dac_permission(hw_id);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = hw_id;
+            Ok(false)
         }
     }
 
@@ -578,9 +593,20 @@ impl AudioEngine {
             format!("Software Mixer ({vol_pct}%)")
         };
 
+        let output_api = self
+            .shared
+            .output_api
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "CPAL Shared".to_string());
+
         let os_mixer_status = if direct_exclusive {
             if cfg!(target_os = "android") {
-                "Bypassed (AAudio Exclusive MMAP)".to_string()
+                if output_api.starts_with("USB Direct") {
+                    format!("Bypassed ({output_api} · AudioFlinger dilewati)")
+                } else {
+                    "Bypassed (AAudio Exclusive MMAP)".to_string()
+                }
             } else {
                 "Bypassed (Tombol volume OS nonaktif)".to_string()
             }
@@ -620,12 +646,7 @@ impl AudioEngine {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "F32".to_string()),
-            output_api: self
-                .shared
-                .output_api
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| "CPAL Shared".to_string()),
+            output_api,
             buffer_ms: self.shared.buffer_ms.load(Ordering::Relaxed),
             buffer_frames: self.shared.buffer_frames.load(Ordering::Relaxed),
             channel_mode: ch_mode.label().to_string(),
@@ -666,6 +687,8 @@ enum ActiveOutputSink {
     AlsaDirect(crate::linux_alsa::AlsaDirectStream),
     #[cfg(target_os = "android")]
     AndroidOboe(crate::android_aaudio::AndroidOboeStream),
+    #[cfg(target_os = "android")]
+    AndroidUsbUac(crate::android_usb_uac::AndroidUsbUacStream),
 }
 
 impl ActiveOutputSink {
@@ -674,7 +697,11 @@ impl ActiveOutputSink {
         {
             matches!(self, Self::AlsaDirect(_))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "android")]
+        {
+            matches!(self, Self::AndroidUsbUac(_))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             false
         }
@@ -1122,64 +1149,138 @@ fn open_output_sink(
             .map(|g| g.clone())
             .unwrap_or_else(|| "low_latency".to_string());
 
-        match crate::android_aaudio::open_android_stream(
-            src_rate,
-            src_bit_depth,
-            desired_channels,
-            exclusive_bit_perfect,
-            &dac_pref,
-            &pcm_fmt_pref,
-            &perf_pref,
-            pcm.clone(),
-            paused.clone(),
-            shared.clone(),
-        ) {
-            Ok((stream, info)) => {
-                let reason = if info.exclusive_granted {
-                    if info.sample_rate != src_rate {
-                        format!(
-                            "AAudio Exclusive aktif ({} -> {}, batas HAL/DAC Android)",
-                            format_hz_khz(src_rate),
-                            format_hz_khz(info.sample_rate)
-                        )
-                    } else if ch_mode == ChannelMode::Mono {
-                        "AAudio Exclusive aktif (Downmix Mono)".to_string()
+        let want_usb_direct = exclusive_bit_perfect
+            && (dac_pref.is_empty()
+                || dac_pref.eq_ignore_ascii_case("auto")
+                || dac_pref.starts_with("usb_direct:"));
+
+        let mut usb_direct_note: Option<String> = None;
+        if want_usb_direct {
+            let has_usb_dac = !crate::android_usb_uac::list_usb_audio_devices().is_empty();
+            if has_usb_dac || dac_pref.starts_with("usb_direct:") {
+                match crate::android_usb_uac::open_android_usb_uac_stream(
+                    src_rate,
+                    src_bit_depth,
+                    desired_channels as usize,
+                    &dac_pref,
+                    &pcm_fmt_pref,
+                    pcm.clone(),
+                    paused.clone(),
+                    shared.clone(),
+                ) {
+                    Ok((stream, info)) => {
+                        let app_vol = shared.bit_perfect_app_volume.load(Ordering::Relaxed);
+                        let reason = if info.sample_rate != src_rate {
+                            format!(
+                                "{} aktif ({} -> {}, batas clock hardware DAC)",
+                                info.api_label,
+                                format_hz_khz(src_rate),
+                                format_hz_khz(info.sample_rate)
+                            )
+                        } else if app_vol {
+                            format!(
+                                "Aktif — Bit-Perfect {} 1:1 ke {} ({} · AudioFlinger dilewati · volume via aplikasi)",
+                                info.uac_version.label(),
+                                info.device_label,
+                                info.format_label
+                            )
+                        } else {
+                            format!(
+                                "Aktif — Bit-Perfect {} 1:1 ke {} ({} · AudioFlinger & volume OS dilewati)",
+                                info.uac_version.label(),
+                                info.device_label,
+                                info.format_label
+                            )
+                        };
+                        direct_opened = Some((
+                            ActiveOutputSink::AndroidUsbUac(stream),
+                            info.sample_rate,
+                            info.channels,
+                            info.bit_depth,
+                            info.format_label,
+                            info.api_label,
+                            info.device_label,
+                            info.buffer_frames,
+                            true,
+                            Some(reason),
+                        ));
+                    }
+                    Err(err) => {
+                        tracing::warn!("USB Direct (UAC) gagal, fallback ke AAudio: {err}");
+                        usb_direct_note = Some(err.to_string());
+                    }
+                }
+            }
+        }
+
+        if direct_opened.is_none() {
+            match crate::android_aaudio::open_android_stream(
+                src_rate,
+                src_bit_depth,
+                desired_channels,
+                exclusive_bit_perfect,
+                &dac_pref,
+                &pcm_fmt_pref,
+                &perf_pref,
+                pcm.clone(),
+                paused.clone(),
+                shared.clone(),
+            ) {
+                Ok((stream, info)) => {
+                    let reason = if info.exclusive_granted {
+                        if info.sample_rate != src_rate {
+                            format!(
+                                "AAudio Exclusive aktif ({} -> {}, batas HAL/DAC Android)",
+                                format_hz_khz(src_rate),
+                                format_hz_khz(info.sample_rate)
+                            )
+                        } else if ch_mode == ChannelMode::Mono {
+                            "AAudio Exclusive aktif (Downmix Mono)".to_string()
+                        } else {
+                            format!(
+                                "Aktif — AAudio Exclusive 1:1 ke {} ({} · bypass AudioFlinger)",
+                                info.device_label, info.format_label
+                            )
+                        }
+                    } else if exclusive_bit_perfect {
+                        if let Some(note) = usb_direct_note {
+                            format!(
+                                "USB Direct gagal ({note}); fallback ke {} ({})",
+                                info.api_label,
+                                format_hz_khz(info.sample_rate)
+                            )
+                        } else {
+                            format!(
+                                "{} — ROM/HAL Android menolak MMAP Exclusive (diuji: {}); jalur 1:1 {} tetap aktif lewat AudioFlinger",
+                                info.api_label,
+                                info.probed_exclusive_formats,
+                                format_hz_khz(info.sample_rate)
+                            )
+                        }
                     } else {
                         format!(
-                            "Aktif — AAudio Exclusive 1:1 ke {} ({} · bypass AudioFlinger)",
-                            info.device_label, info.format_label
+                            "Nonaktif — {} melalui AudioFlinger ({})",
+                            info.api_label,
+                            format_hz_khz(info.sample_rate)
                         )
-                    }
-                } else if exclusive_bit_perfect {
-                    format!(
-                        "{} — ROM/HAL Android menolak MMAP Exclusive (diuji: {}); jalur 1:1 {} tetap aktif lewat AudioFlinger",
+                    };
+                    direct_opened = Some((
+                        ActiveOutputSink::AndroidOboe(stream),
+                        info.sample_rate,
+                        info.channels,
+                        info.bit_depth,
+                        info.format_label,
                         info.api_label,
-                        info.probed_exclusive_formats,
-                        format_hz_khz(info.sample_rate)
-                    )
-                } else {
-                    format!(
-                        "Nonaktif — {} melalui AudioFlinger ({})",
-                        info.api_label,
-                        format_hz_khz(info.sample_rate)
-                    )
-                };
-                direct_opened = Some((
-                    ActiveOutputSink::AndroidOboe(stream),
-                    info.sample_rate,
-                    info.channels,
-                    info.bit_depth,
-                    info.format_label,
-                    info.api_label,
-                    info.device_label,
-                    info.buffer_frames,
-                    info.exclusive_granted,
-                    Some(reason),
-                ));
-            }
-            Err(err) => {
-                tracing::warn!("Oboe/AAudio langsung gagal, fallback ke CPAL: {err}");
-                fallback_reason = Some(err.to_string());
+                        info.device_label,
+                        info.buffer_frames,
+                        info.exclusive_granted,
+                        Some(reason),
+                    ));
+                }
+                Err(err) => {
+                    tracing::warn!("Oboe/AAudio langsung gagal, fallback ke CPAL: {err}");
+                    fallback_reason = Some(err.to_string());
+                }
             }
         }
     }

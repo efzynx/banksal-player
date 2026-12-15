@@ -1,11 +1,14 @@
 #[cfg(target_os = "android")]
 pub(crate) mod android_aaudio;
+#[cfg(target_os = "android")]
+pub(crate) mod android_usb_uac;
 pub mod audio;
 pub mod cache;
 pub mod client;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_alsa;
 pub mod models;
+pub(crate) mod uac_descriptors;
 
 pub use audio::{AudioEngine, AudioInput, AudioSnapshot, ChannelMode, PlaybackStatus};
 pub use cache::LocalStore;

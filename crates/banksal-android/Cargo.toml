@@ -36,6 +36,10 @@ name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.WAKE_LOCK"
 
+[[package.metadata.android.uses_feature]]
+name = "android.hardware.usb.host"
+required = false
+
 [package.metadata.android.application]
 label = "BANKSAL Player"
 icon = "@drawable/ic_banksal"

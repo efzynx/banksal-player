@@ -302,7 +302,7 @@ export component MobileWindow inherits Window {
     in-out property <bool> gapless: true;
     in-out property <bool> spin-disc: true;
     in-out property <bool> reduce-motion: false;
-    in-out property <string> app-version: "0.1.0";
+    in-out property <string> app-version: "0.1.1";
 
     callback login(string, string, string);
     callback login-token(string, string);
@@ -978,7 +978,7 @@ export component MobileWindow inherits Window {
                                         horizontal-stretch: 1;
                                         spacing: 2px;
                                         Text { text: "Exclusive Bit-Perfect"; color: Theme.ink; font-size: 12.5px; font-weight: 600; }
-                                        Text { text: "Minta jalur AAudio Exclusive 1:1 tanpa resampling"; color: Theme.soft; font-size: 10px; wrap: word-wrap; }
+                                        Text { text: "Prioritaskan USB-OTG Direct (UAC1/UAC2) untuk bypass AudioFlinger 100%, fallback ke AAudio Exclusive"; color: Theme.soft; font-size: 10px; wrap: word-wrap; }
                                     }
                                     SwitchPill { checked <=> bit-perfect; toggled(v) => { root.set-bit-perfect(v); } }
                                 }
@@ -1013,7 +1013,7 @@ export component MobileWindow inherits Window {
                                     SecondaryButton { label: "Pindai"; icon: "refresh"; clicked => { root.rescan-dac-devices(); } }
                                 }
                                 Text {
-                                    text: "Pilih USB DAC untuk memaksa target device_id AAudio secara langsung.";
+                                    text: "Pilih USB Direct (UAC) untuk mengambil alih USB DAC secara eksklusif melewati mixer Android (membutuhkan izin USB sekali).";
                                     color: Theme.soft;
                                     font-size: 10px;
                                     wrap: word-wrap;
@@ -1284,13 +1284,13 @@ export component MobileWindow inherits Window {
                             Text { text: "Versi " + app-version + " · Akun " + acct-tier; color: Theme.soft; font-size: 11px; }
                             Rectangle { height: 1px; background: Theme.border; }
                             Text {
-                                text: "Engine pemutaran audio berjalan langsung lewat Rust (Symphonia + Oboe/AAudio).";
+                                text: "Engine pemutaran audio berjalan langsung lewat Rust (Symphonia + USB-OTG UAC1/UAC2 Direct + Oboe/AAudio).";
                                 color: Theme.soft;
                                 font-size: 11px;
                                 wrap: word-wrap;
                             }
                             Text {
-                                text: "Catatan Bit-Perfect Android: AAudio Exclusive (MMAP) bergantung pada dukungan Audio HAL ROM perangkat. Bila ROM memaksa Shared, BANKSAL tetap mempertahankan sample rate 1:1 native tanpa software resampling jika hardware mendukung.";
+                                text: "Mode Bit-Perfect Android: saat USB DAC terhubung dan diizinkan, BANKSAL menggunakan driver USB-OTG UAC1/UAC2 langsung via usbdevfs untuk melewati Android AudioFlinger sepenuhnya dan mengunci clock hardware DAC 1:1.";
                                 color: Theme.placeholder;
                                 font-size: 10px;
                                 wrap: word-wrap;

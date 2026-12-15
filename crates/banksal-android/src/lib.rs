@@ -620,19 +620,43 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let ui_w = ui.as_weak();
     ui.on_select_dac_device(move |hw_id| {
         let id = hw_id.to_string();
-        let exclusive = {
+        let (audio, exclusive) = {
             let mut s = st.borrow_mut();
             s.settings.direct_dac_device = id.clone();
             s.audio.set_direct_dac_device(&id);
             let ex = s.settings.exclusive_bit_perfect;
-            s.audio.reconfigure_output(None, ex);
             let _ = s.store.save_settings(&s.settings);
-            ex
+            (s.audio.clone(), ex)
         };
-        let _ = exclusive;
         if let Some(u) = ui_w.upgrade() {
-            u.set_direct_dac_device(id.into());
+            u.set_direct_dac_device(id.clone().into());
             refresh_dac_devices(&u, &st.borrow());
+        }
+        if id.starts_with("usb_direct:") {
+            let id_bg = id.clone();
+            let ui_bg = ui_w.clone();
+            std::thread::spawn(move || {
+                match AudioEngine::request_android_usb_permission(&id_bg) {
+                    Ok(_) => {
+                        audio.reconfigure_output(None, exclusive);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_bg.upgrade() {
+                                u.invoke_rescan_dac_devices();
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_bg.upgrade() {
+                                u.set_status_text(msg.into());
+                            }
+                        });
+                    }
+                }
+            });
+        } else {
+            audio.reconfigure_output(None, exclusive);
         }
     });
 
