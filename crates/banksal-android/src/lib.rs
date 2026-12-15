@@ -16,9 +16,9 @@ mod android_media;
 
 use android_media::BgUiEvent;
 use banksal_core::{
-    AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient,
-    CachedTrackEntry, LocalStore, LyricLine, PlaybackStatus, PlayerTrack, SavedAccount, ThemeMode,
-    VaultQuota,
+    AlbumSummary, AppSettings, ArtistSummary, AudioEngine, AudioInput, AudioSnapshot,
+    BanksalClient, CachedTrackEntry, LocalStore, LyricLine, PlaybackStatus, PlayerTrack,
+    SavedAccount, ThemeMode, VaultQuota,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak,
@@ -31,7 +31,12 @@ slint::include_modules!();
 enum UiMsg {
     LoginDone(Box<Result<(BanksalClient, SavedAccount), String>>),
     SessionRestored(Box<Result<(BanksalClient, SavedAccount), String>>),
-    Albums(Result<Vec<AlbumSummary>, String>),
+    ServerLibrary(Result<(Vec<PlayerTrack>, Vec<ArtistSummary>, Vec<AlbumSummary>), String>),
+    LocalScanned {
+        tracks: Vec<PlayerTrack>,
+        covers: Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>,
+        status: String,
+    },
     AlbumDetail(Result<(String, String, Vec<PlayerTrack>), String>),
     Covers(Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>),
     Lyrics {
@@ -76,7 +81,14 @@ struct AppState {
     settings: AppSettings,
     logged_in: bool,
 
+    server_tracks: Vec<PlayerTrack>,
+    server_artists: Vec<ArtistSummary>,
+    server_albums: Vec<AlbumSummary>,
+    local_tracks: Vec<PlayerTrack>,
+    visible_tracks: Vec<PlayerTrack>,
+    visible_artists: Vec<ArtistSummary>,
     albums: Vec<AlbumSummary>,
+    browse_tab: String,
     detail_tracks: Vec<PlayerTrack>,
     detail_album: String,
     detail_artist: String,
@@ -187,7 +199,14 @@ fn start_app(
         account: None,
         settings,
         logged_in: false,
+        server_tracks: Vec::new(),
+        server_artists: Vec::new(),
+        server_albums: Vec::new(),
+        local_tracks: Vec::new(),
+        visible_tracks: Vec::new(),
+        visible_artists: Vec::new(),
         albums: Vec::new(),
+        browse_tab: "tracks".to_string(),
         detail_tracks: Vec::new(),
         detail_album: String::new(),
         detail_artist: String::new(),
@@ -218,6 +237,9 @@ fn start_app(
     sync_settings_to_ui(&ui, &state.borrow());
     refresh_offline_ui(&ui, &state.borrow());
     restore_session(&ui, &state);
+    if state.borrow().settings.local_music_enabled && android_media::has_storage_permission() {
+        scan_local_music_async(&ui, &state, false);
+    }
     start_tick_timer(&ui, &state);
 
     ui.run().expect("event loop Android berhenti tak terduga");
@@ -346,16 +368,57 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let ui_w = ui.as_weak();
     ui.on_refresh_library(move || {
         let Some(u) = ui_w.upgrade() else { return };
-        load_library(&u, &st);
+        let scope = st.borrow().scope.clone();
+        if scope == "local" || (scope == "all" && st.borrow().settings.local_music_enabled) {
+            scan_local_music_async(&u, &st, scope == "local");
+        }
+        if scope != "local" {
+            load_library(&u, &st);
+        }
     });
 
     let st = state.clone();
     let ui_w = ui.as_weak();
     ui.on_scope_changed(move |scope| {
         let Some(u) = ui_w.upgrade() else { return };
-        u.set_scope(scope.clone());
-        st.borrow_mut().scope = scope.to_string();
-        load_library(&u, &st);
+        let sc = scope.to_string();
+        u.set_scope(scope);
+        st.borrow_mut().scope = sc.clone();
+        if sc == "local" {
+            if st.borrow().local_tracks.is_empty() && st.borrow().settings.local_music_enabled {
+                scan_local_music_async(&u, &st, true);
+            }
+            rebuild_browse_views(&u, &st);
+        } else {
+            rebuild_browse_views(&u, &st);
+            load_library(&u, &st);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_browse_tab_changed(move |tab| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let t = tab.to_string();
+        u.set_browse_tab(tab);
+        u.set_album_open(false);
+        st.borrow_mut().browse_tab = t;
+        rebuild_browse_views(&u, &st);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_play_browse_track(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let tracks = st.borrow().visible_tracks.clone();
+        play_track_at(&u, &st, tracks, idx.max(0) as usize);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_open_artist(move |idx| {
+        let Some(u) = ui_w.upgrade() else { return };
+        open_artist(&u, &st, idx.max(0) as usize);
     });
 
     let st = state.clone();
@@ -596,16 +659,123 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let ui_w = ui.as_weak();
     ui.on_toggle_theme(move || {
         let Some(u) = ui_w.upgrade() else { return };
-        let dark = {
+        let mode = {
             let mut s = st.borrow_mut();
-            s.settings.theme = match s.settings.theme {
-                ThemeMode::Dark => ThemeMode::Light,
-                _ => ThemeMode::Dark,
+            let cur_dark = u.global::<Theme>().get_is_dark();
+            s.settings.theme = if cur_dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
             };
             let _ = s.store.save_settings(&s.settings);
-            matches!(s.settings.theme, ThemeMode::Dark)
+            s.settings.theme
         };
-        u.global::<Theme>().set_is_dark(dark);
+        apply_theme_to_ui(&u, mode);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_theme_mode(move |mode_str| {
+        let Some(u) = ui_w.upgrade() else { return };
+        let mode = match mode_str.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        {
+            let mut s = st.borrow_mut();
+            s.settings.theme = mode;
+            let _ = s.store.save_settings(&s.settings);
+        }
+        apply_theme_to_ui(&u, mode);
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_local_music_enabled(move |on| {
+        {
+            let mut s = st.borrow_mut();
+            s.settings.local_music_enabled = on;
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_local_music_enabled(on);
+            if on {
+                scan_local_music_async(&u, &st, true);
+            } else {
+                st.borrow_mut().local_tracks.clear();
+                u.set_local_track_count(0);
+                u.set_local_scan_status("Musik lokal dinonaktifkan.".into());
+                rebuild_browse_views(&u, &st);
+            }
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_local_music_mode(move |mode| {
+        let m = mode.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.local_music_mode = m.clone();
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_local_music_mode(m.into());
+            scan_local_music_async(&u, &st, true);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_local_music_folder(move |folder| {
+        let f = folder.to_string();
+        {
+            let mut s = st.borrow_mut();
+            s.settings.local_music_folder = f.clone();
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_local_music_folder(f.into());
+            scan_local_music_async(&u, &st, true);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_local_skip_short(move |on| {
+        {
+            let mut s = st.borrow_mut();
+            s.settings.local_skip_short_enabled = on;
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_local_skip_short(on);
+            scan_local_music_async(&u, &st, false);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_set_local_min_secs(move |secs| {
+        let v = secs.clamp(0, 600) as u32;
+        {
+            let mut s = st.borrow_mut();
+            s.settings.local_min_duration_secs = v;
+            let _ = s.store.save_settings(&s.settings);
+        }
+        if let Some(u) = ui_w.upgrade() {
+            u.set_local_min_secs(v as i32);
+            scan_local_music_async(&u, &st, false);
+        }
+    });
+
+    let st = state.clone();
+    let ui_w = ui.as_weak();
+    ui.on_rescan_local_music(move || {
+        if let Some(u) = ui_w.upgrade() {
+            scan_local_music_async(&u, &st, true);
+        }
     });
 
     let st = state.clone();
@@ -788,12 +958,13 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         let Some(u) = ui_w.upgrade() else { return };
         {
             let s = st.borrow();
-            s.audio.stop();
+            s.audio.stop_and_release_sync();
         }
         android_media::stop_notification_service();
         u.set_playing(false);
         u.set_progress(0.0);
         u.set_time_elapsed("00:00".into());
+        refresh_all_active_views(&u, &st.borrow());
     });
 
     let st = state.clone();
@@ -802,7 +973,7 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         let Some(u) = ui_w.upgrade() else { return };
         {
             let s = st.borrow();
-            s.audio.stop();
+            s.audio.stop_and_release_sync();
             if let Some(acct) = &s.account {
                 let _ = s.store.remove_account(&acct.id);
             }
@@ -818,6 +989,11 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             s.queue_index = None;
             s.lyrics.clear();
             s.plain_lyrics.clear();
+            s.server_tracks.clear();
+            s.server_artists.clear();
+            s.server_albums.clear();
+            s.visible_tracks.clear();
+            s.visible_artists.clear();
             s.albums.clear();
             s.detail_tracks.clear();
             s.logged_in = false;
@@ -830,7 +1006,9 @@ fn bind_callbacks(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
         u.set_queue_tracks(ModelRc::new(VecModel::from(Vec::<TrackRowData>::new())));
         u.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
         u.set_plain_lyrics("".into());
-        u.set_albums(ModelRc::new(VecModel::from(Vec::<AlbumCardData>::new())));
+        u.set_browse_tracks(ModelRc::new(VecModel::from(Vec::<MobileTrackRowData>::new())));
+        u.set_artists(ModelRc::new(VecModel::from(Vec::<MobileArtistRowData>::new())));
+        u.set_albums(ModelRc::new(VecModel::from(Vec::<MobileAlbumCardData>::new())));
         u.set_status_text("".into());
     });
 }
@@ -879,28 +1057,174 @@ fn load_quota(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
 fn load_library(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
     let (cli, rt, scope, q) = {
         let s = state.borrow();
-        let Some(c) = s.client.clone() else { return };
+        let Some(c) = s.client.clone() else {
+            rebuild_browse_views(ui, state);
+            return;
+        };
         (c, s.rt.clone(), s.scope.clone(), s.query.clone())
+    };
+    if scope == "local" {
+        rebuild_browse_views(ui, state);
+        return;
+    }
+    let api_scope = if scope == "global" || scope == "personal" {
+        scope
+    } else {
+        "all".to_string()
     };
     ui.set_library_hint("Memuat pustaka...".into());
     rt.spawn(async move {
-        let res = cli
-            .list_albums(&scope, &q, "recent", 120, 0)
-            .await
-            .map(|p| p.albums)
-            .map_err(|e| e.to_string());
-        post_ui(UiMsg::Albums(res));
+        let (tracks_r, artists_r, albums_r) = tokio::join!(
+            cli.list_tracks(&api_scope, &q, "", "", 400, 0),
+            cli.list_artists(&api_scope, &q, 200),
+            cli.list_albums(&api_scope, &q, "recent", 160, 0)
+        );
+        let res = match (tracks_r, artists_r, albums_r) {
+            (Ok(tp), Ok(arp), Ok(alp)) => Ok((tp.tracks, arp.artists, alp.albums)),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e.to_string()),
+        };
+        post_ui(UiMsg::ServerLibrary(res));
+    });
+}
+
+fn scan_local_music_async(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, prompt_perm: bool) {
+    let (rt, store, enabled, mode, folder, skip_short, min_secs) = {
+        let s = state.borrow();
+        (
+            s.rt.clone(),
+            s.store.clone(),
+            s.settings.local_music_enabled,
+            s.settings.local_music_mode.clone(),
+            s.settings.local_music_folder.clone(),
+            s.settings.local_skip_short_enabled,
+            s.settings.local_min_duration_secs,
+        )
+    };
+    if !enabled {
+        ui.set_local_scan_status("Musik lokal nonaktif.".into());
+        return;
+    }
+    if !android_media::has_storage_permission() {
+        if prompt_perm {
+            android_media::request_storage_permission();
+        }
+        ui.set_local_scan_status(
+            "Izin penyimpanan audio belum diberikan — ketuk Izinkan lalu tekan Pindai ulang.".into(),
+        );
+        return;
+    }
+
+    let roots = if mode.eq_ignore_ascii_case("custom") {
+        banksal_core::local_music::parse_custom_folders(&folder)
+    } else {
+        banksal_core::local_music::default_auto_music_dirs()
+    };
+    let effective_min = if skip_short { min_secs } else { 0 };
+    ui.set_local_scan_status("Memindai file musik lokal...".into());
+
+    rt.spawn_blocking(move || {
+        let tracks = banksal_core::local_music::scan_local_music(&roots, effective_min, Some(&store));
+        let mut covers = Vec::new();
+        let mut seen = HashSet::new();
+        for t in &tracks {
+            if !t.cover_hash.is_empty() && seen.insert(t.cover_hash.clone()) {
+                if let Ok(Some(path)) = store.read_or_write_cover(&t.cover_hash, None) {
+                    if let Ok(bytes) = std::fs::read(path) {
+                        if let Some(buf) = decode_pixel_buffer(&bytes) {
+                            covers.push((t.cover_hash.clone(), buf));
+                        }
+                    }
+                }
+            }
+        }
+        let status = if tracks.is_empty() {
+            if effective_min > 0 {
+                format!("Tidak ditemukan file audio ≥ {effective_min} detik di folder terpilih.")
+            } else {
+                "Tidak ditemukan file audio di folder terpilih.".to_string()
+            }
+        } else if effective_min > 0 {
+            format!("{} lagu lokal ditemukan (filter < {} dtk aktif).", tracks.len(), effective_min)
+        } else {
+            format!("{} lagu lokal ditemukan (semua durasi).", tracks.len())
+        };
+        post_ui(UiMsg::LocalScanned {
+            tracks,
+            covers,
+            status,
+        });
+    });
+}
+
+fn open_artist(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, idx: usize) {
+    let artist_item = state.borrow().visible_artists.get(idx).cloned();
+    let Some(artist_item) = artist_item else { return };
+    let artist_name = artist_item.artist.clone();
+
+    let (cli, rt, scope, local_matches) = {
+        let s = state.borrow();
+        let locals: Vec<PlayerTrack> = s
+            .local_tracks
+            .iter()
+            .filter(|t| t.artist.eq_ignore_ascii_case(&artist_name))
+            .cloned()
+            .collect();
+        (s.client.clone(), s.rt.clone(), s.scope.clone(), locals)
+    };
+
+    ui.set_album_open(true);
+    ui.set_album_title(artist_name.clone().into());
+    ui.set_album_artist("Artis".into());
+    ui.set_album_hint("Memuat lagu artis...".into());
+    ui.set_album_tracks(ModelRc::new(VecModel::from(Vec::<TrackRowData>::new())));
+    {
+        let mut s = state.borrow_mut();
+        s.detail_album = artist_name.clone();
+        s.detail_artist = "Artis".to_string();
+    }
+
+    if scope == "local" || cli.is_none() {
+        post_ui(UiMsg::AlbumDetail(Ok((
+            artist_name,
+            "Artis · Lokal".to_string(),
+            local_matches,
+        ))));
+        return;
+    }
+
+    let api_scope = if scope == "global" || scope == "personal" {
+        scope
+    } else {
+        "all".to_string()
+    };
+    let cli = cli.unwrap();
+    let name_req = artist_name.clone();
+    rt.spawn(async move {
+        let mut merged = match cli.list_tracks(&api_scope, "", &name_req, "", 300, 0).await {
+            Ok(page) => page.tracks,
+            Err(e) => {
+                if !local_matches.is_empty() {
+                    Vec::new()
+                } else {
+                    post_ui(UiMsg::AlbumDetail(Err(e.to_string())));
+                    return;
+                }
+            }
+        };
+        if api_scope == "all" {
+            merged.extend(local_matches);
+        }
+        post_ui(UiMsg::AlbumDetail(Ok((
+            name_req,
+            "Daftar lagu artis".to_string(),
+            merged,
+        ))));
     });
 }
 
 fn open_album(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, idx: usize) {
     let album = state.borrow().albums.get(idx).cloned();
     let Some(album) = album else { return };
-    let (cli, rt, scope) = {
-        let s = state.borrow();
-        let Some(c) = s.client.clone() else { return };
-        (c, s.rt.clone(), s.scope.clone())
-    };
     ui.set_album_open(true);
     ui.set_album_title(album.album.clone().into());
     ui.set_album_artist(album.artist.clone().into());
@@ -912,10 +1236,40 @@ fn open_album(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, idx: usize) {
         s.detail_artist = album.artist.clone();
     }
 
+    if album.scope == "local" {
+        let local_tracks: Vec<PlayerTrack> = state
+            .borrow()
+            .local_tracks
+            .iter()
+            .filter(|t| {
+                t.album.eq_ignore_ascii_case(&album.album)
+                    && t.artist.eq_ignore_ascii_case(&album.artist)
+            })
+            .cloned()
+            .collect();
+        post_ui(UiMsg::AlbumDetail(Ok((
+            album.album,
+            album.artist,
+            local_tracks,
+        ))));
+        return;
+    }
+
+    let (cli, rt, scope) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone(), s.scope.clone())
+    };
+    let api_scope = if scope == "global" || scope == "personal" {
+        scope
+    } else {
+        "all".to_string()
+    };
+
     let (artist, name) = (album.artist.clone(), album.album.clone());
     rt.spawn(async move {
         let res = cli
-            .album_detail(&artist, &name, &scope)
+            .album_detail(&artist, &name, &api_scope)
             .await
             .map(|d| (name, artist, d.tracks))
             .map_err(|e| e.to_string());
@@ -992,6 +1346,33 @@ fn play_track_at(
         ui.set_status_text("".into());
         sync_audio_telemetry(ui, &s.audio.snapshot());
         sync_current_cover(ui, &s);
+        refresh_all_active_views(ui, &s);
+    }
+
+    if let Some(local_raw) = track.id.strip_prefix("local::") {
+        let path = std::path::PathBuf::from(local_raw);
+        let tid = track.id.clone();
+        let path_lyr = path.clone();
+        rt.spawn_blocking(move || {
+            if let Some((lines, text)) = banksal_core::local_music::read_local_track_lyrics(&path_lyr) {
+                post_ui(UiMsg::Lyrics {
+                    track_id: tid,
+                    lines,
+                    text,
+                });
+            }
+        });
+        audio.play_at(
+            AudioInput::LocalFile {
+                path,
+                codec_hint: track.codec.clone(),
+            },
+            None,
+            exclusive,
+            0,
+        );
+        android_media::push_notification_update(true);
+        return;
     }
 
     if let Some(c) = client.clone() {
@@ -1210,6 +1591,14 @@ fn start_tick_timer(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
             u.set_lyric_lines(model);
             u.set_active_lyric_index(active_idx);
         }
+
+        // Tema Otomatis: sinkronkan perubahan mode gelap/terang perangkat Android
+        if st.borrow().settings.theme == ThemeMode::System {
+            let sys_dark = android_media::is_system_dark_mode();
+            if u.global::<Theme>().get_is_dark() != sys_dark {
+                u.global::<Theme>().set_is_dark(sys_dark);
+            }
+        }
     });
     std::mem::forget(timer);
 }
@@ -1226,9 +1615,18 @@ fn refresh_offline_ui(ui: &MobileWindow, state: &AppState) {
     ui.set_offline_tracks(build_offline_model(state));
 }
 
+fn apply_theme_to_ui(ui: &MobileWindow, mode: ThemeMode) {
+    let (is_dark, label) = match mode {
+        ThemeMode::Dark => (true, "dark"),
+        ThemeMode::Light => (false, "light"),
+        ThemeMode::System => (android_media::is_system_dark_mode(), "system"),
+    };
+    ui.global::<Theme>().set_is_dark(is_dark);
+    ui.set_theme_mode(label.into());
+}
+
 fn sync_settings_to_ui(ui: &MobileWindow, state: &AppState) {
-    ui.global::<Theme>()
-        .set_is_dark(matches!(state.settings.theme, ThemeMode::Dark | ThemeMode::System));
+    apply_theme_to_ui(ui, state.settings.theme);
     ui.set_bit_perfect(state.settings.exclusive_bit_perfect);
     ui.set_bit_perfect_app_volume(state.settings.bit_perfect_app_volume);
     ui.set_direct_dac_device(state.settings.direct_dac_device.clone().into());
@@ -1237,6 +1635,12 @@ fn sync_settings_to_ui(ui: &MobileWindow, state: &AppState) {
     ui.set_replay_gain_mode(state.settings.replay_gain_mode.clone().into());
     ui.set_android_pcm_format(state.settings.android_pcm_format.clone().into());
     ui.set_android_perf_mode(state.settings.android_perf_mode.clone().into());
+    ui.set_local_music_enabled(state.settings.local_music_enabled);
+    ui.set_local_music_mode(state.settings.local_music_mode.clone().into());
+    ui.set_local_music_folder(state.settings.local_music_folder.clone().into());
+    ui.set_local_skip_short(state.settings.local_skip_short_enabled);
+    ui.set_local_min_secs(state.settings.local_min_duration_secs as i32);
+    ui.set_local_track_count(state.local_tracks.len() as i32);
     ui.set_volume(state.settings.volume);
     ui.set_muted(state.settings.muted);
     ui.set_gapless(state.settings.gapless_playback);
@@ -1328,27 +1732,50 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 ui.set_status_text(err.into());
             }
         },
-        UiMsg::Albums(res) => match res {
-            Ok(albums) => {
-                let hashes: Vec<String> = albums
-                    .iter()
-                    .map(|a| a.cover_hash.clone())
-                    .filter(|h| !h.is_empty())
-                    .collect();
-                ui.set_library_hint(if albums.is_empty() {
-                    "Belum ada album pada filter ini.".to_string()
-                } else {
-                    String::new()
+        UiMsg::ServerLibrary(res) => match res {
+            Ok((tracks, artists, albums)) => {
+                let mut hashes: Vec<String> = Vec::new();
+                for t in &tracks {
+                    if !t.cover_hash.is_empty() && !hashes.contains(&t.cover_hash) {
+                        hashes.push(t.cover_hash.clone());
+                    }
                 }
-                .into());
-                state.borrow_mut().albums = albums;
-                refresh_album_model(ui, &state.borrow());
+                for a in &albums {
+                    if !a.cover_hash.is_empty() && !hashes.contains(&a.cover_hash) {
+                        hashes.push(a.cover_hash.clone());
+                    }
+                }
+                {
+                    let mut s = state.borrow_mut();
+                    s.server_tracks = tracks;
+                    s.server_artists = artists;
+                    s.server_albums = albums;
+                }
+                rebuild_browse_views(ui, state);
                 prefetch_covers(state, hashes);
             }
             Err(err) => {
                 ui.set_library_hint(format!("Gagal memuat pustaka: {err}").into());
+                rebuild_browse_views(ui, state);
             }
         },
+        UiMsg::LocalScanned {
+            tracks,
+            covers,
+            status,
+        } => {
+            let count = tracks.len() as i32;
+            {
+                let mut s = state.borrow_mut();
+                for (hash, buf) in covers {
+                    s.covers.insert(hash, Image::from_rgba8(buf));
+                }
+                s.local_tracks = tracks;
+            }
+            ui.set_local_track_count(count);
+            ui.set_local_scan_status(status.into());
+            rebuild_browse_views(ui, state);
+        }
         UiMsg::AlbumDetail(res) => match res {
             Ok((album, artist, tracks)) => {
                 {
@@ -1378,9 +1805,7 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.covers.insert(hash, Image::from_rgba8(buf));
             }
             sync_current_cover(ui, &s);
-            refresh_album_model(ui, &s);
-            let tracks = s.detail_tracks.clone();
-            ui.set_album_tracks(build_track_model(&s, &tracks));
+            refresh_all_active_views(ui, &s);
             drop(s);
             for h in hashes_ready {
                 android_media::notify_cover_ready(&h);
@@ -1449,7 +1874,10 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
         UiMsg::Error(err) => ui.set_status_text(err.into()),
         UiMsg::DebouncedSearch(epoch) => {
             if state.borrow().search_epoch == epoch {
-                load_library(ui, state);
+                rebuild_browse_views(ui, state);
+                if state.borrow().scope != "local" {
+                    load_library(ui, state);
+                }
             }
         }
         UiMsg::BgEvent(ev) => match ev {
@@ -1486,13 +1914,28 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                     ui.set_lyric_lines(ModelRc::new(VecModel::from(Vec::<LyricRowData>::new())));
                     ui.set_active_lyric_index(-1);
                     sync_current_cover(ui, &s);
+                    refresh_all_active_views(ui, &s);
                     let cover_hash = track.cover_hash.clone();
                     drop(s);
 
                     if !cover_hash.is_empty() {
                         prefetch_covers(state, vec![cover_hash]);
                     }
-                    if let Some(c) = client {
+                    if let Some(local_raw) = track.id.strip_prefix("local::") {
+                        let path_lyr = std::path::PathBuf::from(local_raw);
+                        let tid = track.id.clone();
+                        rt.spawn_blocking(move || {
+                            if let Some((lines, text)) =
+                                banksal_core::local_music::read_local_track_lyrics(&path_lyr)
+                            {
+                                post_ui(UiMsg::Lyrics {
+                                    track_id: tid,
+                                    lines,
+                                    text,
+                                });
+                            }
+                        });
+                    } else if let Some(c) = client {
                         let tid = track.id.clone();
                         rt.spawn(async move {
                             if let Ok(lyr) = c.track_lyrics(&tid).await {
@@ -1513,6 +1956,7 @@ fn handle_ui_msg(ui: &MobileWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 ui.set_playing(false);
                 ui.set_progress(0.0);
                 ui.set_time_elapsed("00:00".into());
+                refresh_all_active_views(ui, &state.borrow());
             }
             BgUiEvent::Error(err) => ui.set_status_text(err.into()),
         },
@@ -1571,20 +2015,243 @@ fn prefetch_covers(state: &Rc<RefCell<AppState>>, hashes: Vec<String>) {
     });
 }
 
-// ─── Model Slint ───────────────────────────────────────────────────────────
+// ─── Model Slint & Penggabungan Pustaka Server + Lokal ─────────────────────
+
+fn rebuild_browse_views(ui: &MobileWindow, state: &Rc<RefCell<AppState>>) {
+    let mut s = state.borrow_mut();
+    let scope = s.scope.clone();
+    let q = s.query.trim().to_ascii_lowercase();
+
+    let matches_q = |title: &str, artist: &str, album: &str| -> bool {
+        if q.is_empty() {
+            return true;
+        }
+        title.to_ascii_lowercase().contains(&q)
+            || artist.to_ascii_lowercase().contains(&q)
+            || album.to_ascii_lowercase().contains(&q)
+    };
+
+    let filtered_local: Vec<PlayerTrack> = if s.settings.local_music_enabled {
+        s.local_tracks
+            .iter()
+            .filter(|t| matches_q(&t.title, &t.artist, &t.album))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // 1. Daftar Lagu Satuan (default tab Jelajah)
+    let mut tracks: Vec<PlayerTrack> = Vec::new();
+    if scope != "local" {
+        tracks.extend(
+            s.server_tracks
+                .iter()
+                .filter(|t| matches_q(&t.title, &t.artist, &t.album))
+                .cloned(),
+        );
+    }
+    if scope == "local" || scope == "all" {
+        tracks.extend(filtered_local.clone());
+    }
+
+    // 2. Bangun ringkasan Album & Artis dari file lokal
+    let mut local_album_map: HashMap<(String, String), AlbumSummary> = HashMap::new();
+    let mut local_artist_map: HashMap<String, (ArtistSummary, HashSet<String>)> = HashMap::new();
+    for t in &filtered_local {
+        let a_key = (t.artist.to_ascii_lowercase(), t.album.to_ascii_lowercase());
+        let alb = local_album_map.entry(a_key).or_insert_with(|| AlbumSummary {
+            album: t.album.clone(),
+            artist: t.artist.clone(),
+            year: t.year,
+            cover_hash: t.cover_hash.clone(),
+            track_count: 0,
+            duration_ms: 0,
+            scope: "local".to_string(),
+            ..Default::default()
+        });
+        alb.track_count += 1;
+        alb.duration_ms += t.duration_ms.max(0);
+        if alb.cover_hash.is_empty() && !t.cover_hash.is_empty() {
+            alb.cover_hash = t.cover_hash.clone();
+        }
+
+        let art_key = t.artist.to_ascii_lowercase();
+        let entry = local_artist_map.entry(art_key).or_insert_with(|| {
+            (
+                ArtistSummary {
+                    artist: t.artist.clone(),
+                    album_count: 0,
+                    track_count: 0,
+                    cover_hash: t.cover_hash.clone(),
+                    ..Default::default()
+                },
+                HashSet::new(),
+            )
+        });
+        entry.0.track_count += 1;
+        entry.1.insert(t.album.to_ascii_lowercase());
+        entry.0.album_count = entry.1.len() as i64;
+        if entry.0.cover_hash.is_empty() && !t.cover_hash.is_empty() {
+            entry.0.cover_hash = t.cover_hash.clone();
+        }
+    }
+
+    // 3. Gabungkan daftar Album
+    let mut albums: Vec<AlbumSummary> = Vec::new();
+    if scope != "local" {
+        albums.extend(
+            s.server_albums
+                .iter()
+                .filter(|a| matches_q("", &a.artist, &a.album))
+                .cloned(),
+        );
+    }
+    if scope == "local" || scope == "all" {
+        let mut locals: Vec<AlbumSummary> = local_album_map.into_values().collect();
+        locals.sort_by(|a, b| a.album.to_lowercase().cmp(&b.album.to_lowercase()));
+        albums.extend(locals);
+    }
+
+    // 4. Gabungkan daftar Artis
+    let mut artist_map: HashMap<String, ArtistSummary> = HashMap::new();
+    if scope != "local" {
+        for a in &s.server_artists {
+            if matches_q("", &a.artist, "") {
+                artist_map.insert(a.artist.to_ascii_lowercase(), a.clone());
+            }
+        }
+    }
+    if scope == "local" || scope == "all" {
+        for (k, (la, _)) in local_artist_map {
+            if let Some(existing) = artist_map.get_mut(&k) {
+                existing.track_count += la.track_count;
+                existing.album_count += la.album_count;
+                if existing.cover_hash.is_empty() {
+                    existing.cover_hash = la.cover_hash;
+                }
+            } else {
+                artist_map.insert(k, la);
+            }
+        }
+    }
+    let mut artists: Vec<ArtistSummary> = artist_map.into_values().collect();
+    artists.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()));
+
+    let hint = match s.browse_tab.as_str() {
+        "artists" if artists.is_empty() => {
+            if scope == "local" {
+                "Belum ada artis lokal. Periksa izin penyimpanan atau pindai di Setelan → Musik Lokal."
+            } else {
+                "Belum ada artis pada filter ini."
+            }
+        }
+        "albums" if albums.is_empty() => {
+            if scope == "local" {
+                "Belum ada album lokal. Periksa folder musik di Setelan → Musik Lokal."
+            } else {
+                "Belum ada album pada filter ini."
+            }
+        }
+        _ if tracks.is_empty() => {
+            if scope == "local" {
+                "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memindai."
+            } else {
+                "Belum ada lagu pada filter ini."
+            }
+        }
+        _ => "",
+    };
+
+    s.visible_tracks = tracks;
+    s.visible_artists = artists;
+    s.albums = albums;
+    ui.set_library_hint(hint.into());
+    refresh_all_active_views(ui, &s);
+}
+
+fn refresh_all_active_views(ui: &MobileWindow, state: &AppState) {
+    refresh_browse_tracks_model(ui, state);
+    refresh_artist_model(ui, state);
+    refresh_album_model(ui, state);
+    if !state.detail_tracks.is_empty() {
+        ui.set_album_tracks(build_track_model(state, &state.detail_tracks));
+    }
+    ui.set_offline_tracks(build_offline_model(state));
+}
+
+fn refresh_browse_tracks_model(ui: &MobileWindow, state: &AppState) {
+    let active_id = state.current_track().map(|t| t.id.as_str());
+    let rows: Vec<MobileTrackRowData> = state
+        .visible_tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let img = state.covers.get(&t.cover_hash).cloned();
+            MobileTrackRowData {
+                index: i as i32,
+                id: t.id.clone().into(),
+                title: t.title.clone().into(),
+                artist: t.artist.clone().into(),
+                album: t.album.clone().into(),
+                duration_str: format_ms(t.duration_ms.max(0) as u64).into(),
+                spec: t.short_spec().into(),
+                scope: t.scope.clone().into(),
+                favorite: t.favorite,
+                cached: state.cached_ids.contains(&t.id),
+                active: active_id == Some(t.id.as_str()),
+                has_cover: img.is_some(),
+                cover: img.unwrap_or_default(),
+            }
+        })
+        .collect();
+    ui.set_browse_tracks(ModelRc::new(VecModel::from(rows)));
+}
+
+fn refresh_artist_model(ui: &MobileWindow, state: &AppState) {
+    let cur_artist = state.current_track().map(|t| t.artist.as_str());
+    let rows: Vec<MobileArtistRowData> = state
+        .visible_artists
+        .iter()
+        .map(|a| {
+            let img = state.covers.get(&a.cover_hash).cloned();
+            let is_active = cur_artist
+                .map(|ca| ca.eq_ignore_ascii_case(&a.artist))
+                .unwrap_or(false);
+            MobileArtistRowData {
+                artist: a.artist.clone().into(),
+                subtitle: format!("{} album · {} lagu", a.album_count.max(1), a.track_count).into(),
+                scope: state.scope.clone().into(),
+                has_cover: img.is_some(),
+                cover: img.unwrap_or_default(),
+                active: is_active,
+            }
+        })
+        .collect();
+    ui.set_artists(ModelRc::new(VecModel::from(rows)));
+}
 
 fn refresh_album_model(ui: &MobileWindow, state: &AppState) {
-    let rows: Vec<AlbumCardData> = state
+    let cur = state.current_track();
+    let rows: Vec<MobileAlbumCardData> = state
         .albums
         .iter()
         .map(|a| {
             let img = state.covers.get(&a.cover_hash).cloned();
-            AlbumCardData {
+            let is_active = cur
+                .map(|t| {
+                    t.album.eq_ignore_ascii_case(&a.album)
+                        && t.artist.eq_ignore_ascii_case(&a.artist)
+                })
+                .unwrap_or(false);
+            MobileAlbumCardData {
                 album: a.album.clone().into(),
                 artist: a.artist.clone().into(),
                 year: a.year,
                 spec: if a.scope == "personal" {
                     "Vault".to_string()
+                } else if a.scope == "local" {
+                    "Lokal".to_string()
                 } else {
                     a.track_count.to_string() + " lagu"
                 }
@@ -1593,6 +2260,7 @@ fn refresh_album_model(ui: &MobileWindow, state: &AppState) {
                 track_count: a.track_count as i32,
                 has_cover: img.is_some(),
                 cover: img.unwrap_or_default(),
+                active: is_active,
             }
         })
         .collect();

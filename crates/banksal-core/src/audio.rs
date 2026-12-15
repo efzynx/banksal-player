@@ -179,6 +179,7 @@ enum EngineCmd {
     Pause,
     Resume,
     Stop,
+    StopAndRelease(mpsc::Sender<()>),
     SeekMs(u64),
     SetDevice(Option<String>),
 }
@@ -526,6 +527,15 @@ impl AudioEngine {
         let _ = self.tx.send(EngineCmd::Stop);
     }
 
+    /// Menghentikan pemutaran secara sinkron dan memastikan hardware USB DAC / ALSA
+    /// sudah dilepas kembali ke sistem operasi (dipakai saat swipe-from-recents atau kehilangan AudioFocus).
+    pub fn stop_and_release_sync(&self) {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if self.tx.send(EngineCmd::StopAndRelease(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_millis(600));
+        }
+    }
+
     pub fn seek_ms(&self, ms: u64) {
         let _ = self.tx.send(EngineCmd::SeekMs(ms));
     }
@@ -706,6 +716,15 @@ impl ActiveOutputSink {
             false
         }
     }
+
+    fn set_android_usb_reset_on_drop(&self, reset: bool) {
+        #[cfg(target_os = "android")]
+        if let Self::AndroidUsbUac(stream) = self {
+            stream.set_reset_on_drop(reset);
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = reset;
+    }
 }
 
 struct ActiveDecoder {
@@ -744,14 +763,31 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             .and_then(|d| d._sink.as_ref())
                             .map(ActiveOutputSink::is_alsa_direct)
                             .unwrap_or(false);
+                        let staying_usb_direct = {
+                            let pref = shared
+                                .direct_dac_device
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            exclusive_bit_perfect
+                                && (pref.is_empty()
+                                    || pref.eq_ignore_ascii_case("auto")
+                                    || pref.starts_with("usb_direct:"))
+                        };
+                        if let Some(sink) = active.as_ref().and_then(|d| d._sink.as_ref()) {
+                            sink.set_android_usb_reset_on_drop(!staying_usb_direct);
+                        }
                         active = None;
-                        if was_direct && !exclusive_bit_perfect {
+                        if was_direct && !staying_usb_direct {
                             #[cfg(target_os = "linux")]
                             {
                                 crate::linux_alsa::release_card_reservation();
                                 crate::linux_alsa::wait_for_pipewire_restore(true);
                             }
-                            #[cfg(not(target_os = "linux"))]
+                            #[cfg(target_os = "android")]
+                            thread::sleep(Duration::from_millis(450));
+                            #[cfg(not(any(target_os = "linux", target_os = "android")))]
                             thread::sleep(Duration::from_millis(120));
                         }
                         match start_playback(
@@ -781,14 +817,31 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             .as_ref()
                             .map(ActiveOutputSink::is_alsa_direct)
                             .unwrap_or(false);
+                        let staying_usb_direct = {
+                            let pref = shared
+                                .direct_dac_device
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            exclusive_bit_perfect
+                                && (pref.is_empty()
+                                    || pref.eq_ignore_ascii_case("auto")
+                                    || pref.starts_with("usb_direct:"))
+                        };
+                        if let Some(sink) = dec._sink.as_ref() {
+                            sink.set_android_usb_reset_on_drop(!staying_usb_direct);
+                        }
                         dec._sink = None;
-                        if was_direct && !exclusive_bit_perfect {
+                        if was_direct && !staying_usb_direct {
                             #[cfg(target_os = "linux")]
                             {
                                 crate::linux_alsa::release_card_reservation();
                                 crate::linux_alsa::wait_for_pipewire_restore(true);
                             }
-                            #[cfg(not(target_os = "linux"))]
+                            #[cfg(target_os = "android")]
+                            thread::sleep(Duration::from_millis(450));
+                            #[cfg(not(any(target_os = "linux", target_os = "android")))]
                             thread::sleep(Duration::from_millis(120));
                         }
                         match open_output_sink(
@@ -834,6 +887,17 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         crate::linux_alsa::release_card_reservation();
                         shared.position_ms.store(0, Ordering::Relaxed);
                         shared.set_status(PlaybackStatus::Stopped);
+                        break;
+                    }
+                    EngineCmd::StopAndRelease(ack) => {
+                        if let Some(sink) = active.as_ref().and_then(|d| d._sink.as_ref()) {
+                            sink.set_android_usb_reset_on_drop(true);
+                        }
+                        active = None;
+                        #[cfg(target_os = "linux")]
+                        crate::linux_alsa::release_card_reservation();
+                        shared.set_status(PlaybackStatus::Paused);
+                        let _ = ack.send(());
                         break;
                     }
                     EngineCmd::SeekMs(ms) => {
@@ -952,6 +1016,11 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     crate::linux_alsa::release_card_reservation();
                     shared.position_ms.store(0, Ordering::Relaxed);
                     shared.set_status(PlaybackStatus::Stopped);
+                }
+                EngineCmd::StopAndRelease(ack) => {
+                    #[cfg(target_os = "linux")]
+                    crate::linux_alsa::release_card_reservation();
+                    let _ = ack.send(());
                 }
                 EngineCmd::SetDevice(dev) => {
                     preferred_dev = dev;

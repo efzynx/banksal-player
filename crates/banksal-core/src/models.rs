@@ -485,6 +485,11 @@ pub struct AppSettings {
     pub muted: bool,
     pub android_pcm_format: String,
     pub android_perf_mode: String,
+    pub local_music_enabled: bool,
+    pub local_music_mode: String,
+    pub local_music_folder: String,
+    pub local_skip_short_enabled: bool,
+    pub local_min_duration_secs: u32,
 }
 
 impl Default for AppSettings {
@@ -502,7 +507,7 @@ impl Default for AppSettings {
             reduce_motion: false,
             depth_aura: true,
             browse_queue_inspector: true,
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::System,
             ui_scale_pct: 100,
             main_player_mode: "turntable".to_string(),
             background_playback: true,
@@ -510,6 +515,11 @@ impl Default for AppSettings {
             muted: false,
             android_pcm_format: "auto".to_string(),
             android_perf_mode: "low_latency".to_string(),
+            local_music_enabled: true,
+            local_music_mode: "auto".to_string(),
+            local_music_folder: "/storage/emulated/0/Music".to_string(),
+            local_skip_short_enabled: true,
+            local_min_duration_secs: 45,
         }
     }
 }

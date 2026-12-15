@@ -1,7 +1,8 @@
-//! Jembatan JNI ke `BanksalMediaService` (Foreground Service, MediaSession, Notifikasi MediaStyle)
-//! serta supervisor pemutaran latar belakang agar Play/Pause/Prev/Next/Seek & auto-advance
-//! tetap bekerja mulus saat aplikasi diminimize atau layar terkunci.
+//! Jembatan JNI ke `BanksalMediaService` (Foreground Service, MediaSession, Notifikasi MediaStyle),
+//! supervisor pemutaran latar belakang, pelepasan bersih USB DAC, izin penyimpanan lokal,
+//! dan deteksi tema gelap sistem Android.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ struct BgPlaybackCtx {
     repeat_on: bool,
     exclusive: bool,
     auto_advancing: bool,
+    released_resume_pos_ms: Option<u64>,
     last_cover_key: String,
     last_playing: bool,
     last_track_id: String,
@@ -54,6 +56,7 @@ pub fn init(
         repeat_on: false,
         exclusive,
         auto_advancing: false,
+        released_resume_pos_ms: None,
         last_cover_key: String::new(),
         last_playing: false,
         last_track_id: String::new(),
@@ -91,8 +94,21 @@ pub fn set_queue_and_index(queue: Vec<PlayerTrack>, index: Option<usize>) {
             ctx.queue = queue;
             ctx.queue_index = index;
             ctx.auto_advancing = false;
+            ctx.released_resume_pos_ms = None;
         }
     }
+}
+
+pub fn is_system_dark_mode() -> bool {
+    jni_is_system_dark_mode()
+}
+
+pub fn has_storage_permission() -> bool {
+    jni_has_storage_permission()
+}
+
+pub fn request_storage_permission() {
+    jni_request_storage_permission();
 }
 
 /// Memperbarui notifikasi Android + MediaSession (cover, judul, artis, album, status & posisi).
@@ -216,7 +232,7 @@ fn spawn_supervisor_thread() {
             };
 
             if ended_and_ready {
-                handle_advance_in_background(1);
+                handle_advance_in_background(1, 0);
             } else {
                 push_notification_update(false);
             }
@@ -228,15 +244,23 @@ fn handle_media_action(action: i32, seek_ms: i64) {
         1 => {
             // PLAY
             let Some(lock) = BG_CTX.get() else { return };
-            let (audio, status, cb, has_cur) = {
-                let Ok(ctx) = lock.lock() else { return };
+            let (audio, status, cb, has_cur, resume_pos) = {
+                let Ok(mut ctx) = lock.lock() else { return };
+                let rp = ctx.released_resume_pos_ms.take();
                 (
                     ctx.audio.clone(),
                     ctx.audio.snapshot().status,
                     ctx.on_event.clone(),
                     ctx.queue_index.is_some(),
+                    rp,
                 )
             };
+            if let Some(pos) = resume_pos {
+                if has_cur {
+                    handle_advance_in_background(0, pos);
+                    return;
+                }
+            }
             match status {
                 PlaybackStatus::Paused | PlaybackStatus::Loading => {
                     audio.resume();
@@ -248,7 +272,7 @@ fn handle_media_action(action: i32, seek_ms: i64) {
                 }
                 _ => {
                     if has_cur {
-                        handle_advance_in_background(0);
+                        handle_advance_in_background(0, 0);
                     }
                 }
             }
@@ -266,20 +290,21 @@ fn handle_media_action(action: i32, seek_ms: i64) {
         }
         3 => {
             // PREV
-            handle_advance_in_background(-1);
+            handle_advance_in_background(-1, 0);
         }
         4 => {
             // NEXT
-            handle_advance_in_background(1);
+            handle_advance_in_background(1, 0);
         }
         5 => {
             // STOP
             let Some(lock) = BG_CTX.get() else { return };
             let (audio, cb) = {
-                let Ok(ctx) = lock.lock() else { return };
+                let Ok(mut ctx) = lock.lock() else { return };
+                ctx.released_resume_pos_ms = None;
                 (ctx.audio.clone(), ctx.on_event.clone())
             };
-            audio.stop();
+            audio.stop_and_release_sync();
             stop_notification_service();
             cb(BgUiEvent::Stopped);
         }
@@ -293,11 +318,43 @@ fn handle_media_action(action: i32, seek_ms: i64) {
             audio.seek_ms(seek_ms.max(0) as u64);
             push_notification_update(true);
         }
+        7 => {
+            // TASK REMOVED (swipe dari Recent Apps) -> lepas USB DAC secara sinkron!
+            let Some(lock) = BG_CTX.get() else { return };
+            let audio = {
+                let Ok(ctx) = lock.lock() else { return };
+                ctx.audio.clone()
+            };
+            audio.stop_and_release_sync();
+        }
+        8 => {
+            // AUDIOFOCUS_LOSS -> simpan posisi & lepas USB DAC agar aplikasi lain langsung berbunyi
+            let Some(lock) = BG_CTX.get() else { return };
+            let (audio, cb) = {
+                let Ok(mut ctx) = lock.lock() else { return };
+                let pos = ctx.audio.snapshot().position_ms;
+                ctx.released_resume_pos_ms = Some(pos);
+                (ctx.audio.clone(), ctx.on_event.clone())
+            };
+            audio.stop_and_release_sync();
+            cb(BgUiEvent::PlayStateChanged(false));
+            push_notification_update(true);
+        }
         _ => {}
     }
 }
 
-fn handle_advance_in_background(delta: isize) {
+fn resolve_local_track_path(track: &PlayerTrack) -> Option<PathBuf> {
+    if let Some(p) = track.id.strip_prefix("local::") {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+fn handle_advance_in_background(delta: isize, start_pos_ms: u64) {
     let Some(lock) = BG_CTX.get() else { return };
     let next_job = {
         let Ok(mut ctx) = lock.lock() else { return };
@@ -345,9 +402,10 @@ fn handle_advance_in_background(delta: isize) {
 
         let Some(target_idx) = target else {
             ctx.auto_advancing = false;
-            ctx.audio.stop();
+            let audio = ctx.audio.clone();
             let cb = ctx.on_event.clone();
             drop(ctx);
+            audio.stop_and_release_sync();
             stop_notification_service();
             cb(BgUiEvent::Stopped);
             return;
@@ -355,6 +413,7 @@ fn handle_advance_in_background(delta: isize) {
 
         ctx.queue_index = Some(target_idx);
         ctx.auto_advancing = false;
+        ctx.released_resume_pos_ms = None;
         let track = ctx.queue[target_idx].clone();
         (
             target_idx,
@@ -370,15 +429,17 @@ fn handle_advance_in_background(delta: isize) {
 
     let (target_idx, track, audio, rt, store, client, exclusive, cb) = next_job;
 
-    if let Ok(Some(local)) = store.get_cached_track_path(&track.id) {
+    if let Some(local_path) = resolve_local_track_path(&track)
+        .or_else(|| store.get_cached_track_path(&track.id).ok().flatten())
+    {
         audio.play_at(
             AudioInput::LocalFile {
-                path: local,
+                path: local_path,
                 codec_hint: track.codec.clone(),
             },
             None,
             exclusive,
-            0,
+            start_pos_ms,
         );
     } else if let Some(cli) = client {
         let (tid, codec, dur) = (track.id.clone(), track.codec.clone(), track.duration_ms);
@@ -395,11 +456,13 @@ fn handle_advance_in_background(delta: isize) {
                         },
                         None,
                         exclusive,
-                        0,
+                        start_pos_ms,
                     );
                     push_notification_update(true);
                 }
-                Err(err) => cb_err(BgUiEvent::Error(format!("Gagal memutar di latar belakang: {err}"))),
+                Err(err) => cb_err(BgUiEvent::Error(format!(
+                    "Gagal memutar di latar belakang: {err}"
+                ))),
             }
         });
         let tid_hist = track.id.clone();
@@ -416,11 +479,12 @@ fn handle_advance_in_background(delta: isize) {
 
 #[cfg(target_os = "android")]
 mod jni_bridge {
+    use std::ffi::c_void;
     use std::sync::OnceLock;
 
     use jni::objects::{GlobalRef, JClass, JObject, JValue};
     use jni::sys::{jint, jlong};
-    use jni::{JNIEnv, JavaVM};
+    use jni::{JNIEnv, JavaVM, NativeMethod};
 
     static SERVICE_CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
@@ -434,19 +498,19 @@ mod jni_bridge {
         super::handle_media_action(action, seek_ms);
     }
 
-    fn with_service_class<F>(f: F)
+    fn with_service_class<R, F>(default: R, f: F) -> R
     where
-        F: FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>),
+        F: FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> R,
     {
         let ctx = ndk_context::android_context();
         if ctx.vm().is_null() || ctx.context().is_null() {
-            return;
+            return default;
         }
         let Ok(vm) = (unsafe { JavaVM::from_raw(ctx.vm().cast()) }) else {
-            return;
+            return default;
         };
         let Ok(mut env) = vm.attach_current_thread() else {
-            return;
+            return default;
         };
         let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
 
@@ -470,16 +534,67 @@ mod jni_bridge {
                 )
                 .and_then(|v| v.l())
                 .expect("BanksalMediaService.class tidak ditemukan di classes.dex");
-            env.new_global_ref(loaded).expect("new_global_ref")
+
+            // Daftarkan fungsi native secara eksplisit agar Java tidak bergantung pada
+            // `System.loadLibrary` (NativeActivity memuat .so via dlopen C++).
+            let cls_tmp: JClass<'_> = loaded.into();
+            let methods = [NativeMethod {
+                name: "nativeOnMediaAction".into(),
+                sig: "(IJ)V".into(),
+                fn_ptr: Java_id_banksal_player_BanksalMediaService_nativeOnMediaAction as *mut c_void,
+            }];
+            let _ = env.register_native_methods(&cls_tmp, &methods);
+            let _ = env.exception_clear();
+            env.new_global_ref(cls_tmp).expect("new_global_ref")
         });
 
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        f(&mut env, cls, &activity);
+        let res = f(&mut env, cls, &activity);
         let _ = env.exception_clear();
+        res
+    }
+
+    pub fn is_system_dark_mode() -> bool {
+        with_service_class(true, |env, cls, activity| {
+            env.call_static_method(
+                cls,
+                "isSystemDarkMode",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(activity)],
+            )
+            .ok()
+            .and_then(|v| v.z().ok())
+            .unwrap_or(true)
+        })
+    }
+
+    pub fn has_storage_permission() -> bool {
+        with_service_class(false, |env, cls, activity| {
+            env.call_static_method(
+                cls,
+                "hasStoragePermission",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(activity)],
+            )
+            .ok()
+            .and_then(|v| v.z().ok())
+            .unwrap_or(false)
+        })
+    }
+
+    pub fn request_storage_permission() {
+        with_service_class((), |env, cls, activity| {
+            let _ = env.call_static_method(
+                cls,
+                "requestStoragePermissionIfNeeded",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(activity)],
+            );
+        });
     }
 
     pub fn request_notification_permission() {
-        with_service_class(|env, cls, activity| {
+        with_service_class((), |env, cls, activity| {
             let _ = env.call_static_method(
                 cls,
                 "requestNotificationPermissionIfNeeded",
@@ -500,7 +615,7 @@ mod jni_bridge {
         cover_key: &str,
         cover_bytes: Option<&[u8]>,
     ) {
-        with_service_class(|env, cls, activity| {
+        with_service_class((), |env, cls, activity| {
             let Ok(j_title) = env.new_string(title) else { return };
             let Ok(j_artist) = env.new_string(artist) else { return };
             let Ok(j_album) = env.new_string(album) else { return };
@@ -533,7 +648,7 @@ mod jni_bridge {
     }
 
     pub fn stop_service() {
-        with_service_class(|env, cls, activity| {
+        with_service_class((), |env, cls, activity| {
             let _ = env.call_static_method(
                 cls,
                 "stopService",
@@ -546,10 +661,26 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 use jni_bridge::{
+    has_storage_permission as jni_has_storage_permission,
+    is_system_dark_mode as jni_is_system_dark_mode,
     request_notification_permission as jni_request_notification_permission,
+    request_storage_permission as jni_request_storage_permission,
     start_or_update as jni_start_or_update,
     stop_service as jni_stop_service,
 };
+
+#[cfg(not(target_os = "android"))]
+fn jni_is_system_dark_mode() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+fn jni_has_storage_permission() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "android"))]
+fn jni_request_storage_permission() {}
 
 #[cfg(not(target_os = "android"))]
 fn jni_request_notification_permission() {}

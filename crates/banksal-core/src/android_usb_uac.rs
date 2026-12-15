@@ -104,6 +104,7 @@ const USBDEVFS_REAPURBNDELAY: libc::c_int =
     ioc(IOC_WRITE, b'U', 13, size_of::<*mut c_void>());
 const USBDEVFS_IOCTL: libc::c_int =
     ioc(IOC_READ | IOC_WRITE, b'U', 18, size_of::<UsbdevfsIoctl>());
+const USBDEVFS_RESET: libc::c_int = ioc(IOC_NONE, b'U', 20, 0);
 const USBDEVFS_CONNECT: libc::c_int = ioc(IOC_NONE, b'U', 23, 0);
 const USBDEVFS_GET_SPEED: libc::c_int = ioc(IOC_NONE, b'U', 31, 0);
 
@@ -130,7 +131,7 @@ struct UsbConnectionGuard {
 }
 
 impl UsbConnectionGuard {
-    fn release_and_close(&mut self) {
+    fn release_and_close(&mut self, reset_bus_for_os: bool) {
         // 1. Kembalikan AudioStreaming ke Alternate Setting 0 (zero-bandwidth idle)
         let _ = usb_set_interface(self.fd, self.stream_iface, 0);
 
@@ -158,7 +159,16 @@ impl UsbConnectionGuard {
                 }
             }
 
-            // 4. Tutup UsbDeviceConnection (menutup fd secara bersih)
+            // 4. Bila melepas DAC kembali ke OS Android (stop / matikan Bit-Perfect / hapus recent /
+            // pindah ke aplikasi lain), lakukan soft USB bus reset agar `snd-usb-audio` & AudioService
+            // langsung mengambil alih DAC tanpa perlu mencabut kabel USB DAC.
+            if reset_bus_for_os {
+                unsafe {
+                    libc::ioctl(self.fd, USBDEVFS_RESET);
+                }
+            }
+
+            // 5. Tutup UsbDeviceConnection (menutup fd secara bersih)
             let _ = env.call_method(self.conn.as_obj(), "close", "()V", &[]);
             let _ = env.exception_clear();
         }
@@ -167,8 +177,18 @@ impl UsbConnectionGuard {
 
 pub struct AndroidUsbUacStream {
     stop_flag: Arc<AtomicBool>,
+    reset_on_drop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     guard: Option<UsbConnectionGuard>,
+}
+
+impl AndroidUsbUacStream {
+    /// Tentukan apakah pelepasan stream ini perlu melakukan soft USB reset untuk mengembalikan
+    /// DAC ke Android AudioService (`true` saat stop/matikan Bit-Perfect/pindah app; `false` saat
+    /// langsung ganti lagu tetap di mode USB Direct).
+    pub fn set_reset_on_drop(&self, reset: bool) {
+        self.reset_on_drop.store(reset, Ordering::SeqCst);
+    }
 }
 
 impl Drop for AndroidUsbUacStream {
@@ -177,8 +197,9 @@ impl Drop for AndroidUsbUacStream {
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
+        let reset = self.reset_on_drop.load(Ordering::SeqCst);
         if let Some(mut guard) = self.guard.take() {
-            guard.release_and_close();
+            guard.release_and_close(reset);
         }
     }
 }
@@ -813,7 +834,7 @@ pub fn open_android_usb_uac_stream(
     };
 
     if !guard.claimed_iface_nums.contains(&best_alt.interface_num) {
-        guard.release_and_close();
+        guard.release_and_close(true);
         return Err(anyhow!(
             "Gagal mengklaim interface USB AudioStreaming ({}) secara eksklusif",
             best_alt.interface_num
@@ -823,14 +844,14 @@ pub fn open_android_usb_uac_stream(
     // Aktifkan alternate setting PCM terbaik dan kunci clock hardware DAC
     let _ = usb_set_interface(fd, best_alt.interface_num, 0);
     if let Err(err) = usb_set_interface(fd, best_alt.interface_num, best_alt.alt_setting) {
-        guard.release_and_close();
+        guard.release_and_close(true);
         return Err(err);
     }
 
     let actual_rate = match configure_sample_rate(fd, &cfg, &best_alt, src_rate) {
         Ok(r) => r,
         Err(err) => {
-            guard.release_and_close();
+            guard.release_and_close(true);
             return Err(err);
         }
     };
@@ -873,7 +894,7 @@ pub fn open_android_usb_uac_stream(
             );
         })
         .map_err(|e| {
-            guard.release_and_close();
+            guard.release_and_close(true);
             anyhow!("Gagal menjalankan thread USB Isochronous: {e}")
         })?;
 
@@ -891,6 +912,7 @@ pub fn open_android_usb_uac_stream(
     Ok((
         AndroidUsbUacStream {
             stop_flag,
+            reset_on_drop: Arc::new(AtomicBool::new(true)),
             worker: Some(worker),
             guard: Some(guard),
         },

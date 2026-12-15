@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
@@ -31,15 +32,20 @@ import android.os.SystemClock;
 /**
  * Foreground MediaPlayback Service untuk BANKSAL Player (Android API 26+).
  *
- * Menjaga mesin audio Rust tetap berjalan di latar belakang / layar terkunci,
- * menampilkan notifikasi MediaStyle (cover album, judul, artis, album, tombol kontrol cepat),
- * serta menyinkronkan MediaSession OS (lockscreen, Quick Settings, tombol headset/Bluetooth).
+ * Fitur utama:
+ * - Menjaga mesin audio Rust tetap aktif di latar belakang & layar terkunci (WakeLock + FGS).
+ * - Notifikasi MediaStyle + MediaSession OS (cover, judul, artis, album, tombol kontrol cepat & seek).
+ * - Dynamic BroadcastReceiver untuk tombol notifikasi agar bebas dari pembatasan background-service Android 11–15.
+ * - `onTaskRemoved` & `AUDIOFOCUS_LOSS` melepas USB DAC secara bersih agar aplikasi lain langsung berbunyi.
+ * - Helper izin penyimpanan lokal (`READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE`) dan deteksi tema gelap sistem.
  */
 public class BanksalMediaService extends Service {
     private static final String CHANNEL_ID = "banksal_media_playback";
     private static final int NOTIFICATION_ID = 4201;
 
+    private static final String ACTION_MEDIA_BROADCAST = "id.banksal.player.MEDIA_ACTION";
     private static final String EXTRA_CMD = "banksal_media_cmd";
+
     private static final int CMD_REFRESH = 0;
     public static final int ACTION_PLAY = 1;
     public static final int ACTION_PAUSE = 2;
@@ -47,6 +53,8 @@ public class BanksalMediaService extends Service {
     public static final int ACTION_NEXT = 4;
     public static final int ACTION_STOP = 5;
     public static final int ACTION_SEEK = 6;
+    public static final int ACTION_TASK_REMOVED = 7;
+    public static final int ACTION_FOCUS_LOSS_RELEASE = 8;
 
     private static volatile BanksalMediaService sInstance = null;
     private static volatile String sTitle = "BANKSAL Player";
@@ -67,14 +75,28 @@ public class BanksalMediaService extends Service {
     private AudioFocusRequest audioFocusRequest;
     private boolean hasAudioFocus = false;
     private boolean noisyReceiverRegistered = false;
+    private boolean actionReceiverRegistered = false;
     private boolean inForeground = false;
 
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && sPlaying) {
+                sPlaying = false;
                 dispatchNativeAction(ACTION_PAUSE, 0);
+                refreshAll();
             }
+        }
+    };
+
+    private final BroadcastReceiver actionReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !ACTION_MEDIA_BROADCAST.equals(intent.getAction())) {
+                return;
+            }
+            int cmd = intent.getIntExtra(EXTRA_CMD, CMD_REFRESH);
+            handleCommand(cmd);
         }
     };
 
@@ -85,35 +107,84 @@ public class BanksalMediaService extends Service {
                 if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                     sPausedByFocusLoss = false;
                     hasAudioFocus = false;
-                    if (sPlaying) {
-                        dispatchNativeAction(ACTION_PAUSE, 0);
-                    }
+                    sPlaying = false;
+                    // Lepas USB DAC secara bersih agar aplikasi lain langsung mengeluarkan suara
+                    dispatchNativeAction(ACTION_FOCUS_LOSS_RELEASE, 0);
+                    refreshAll();
                 } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                     if (sPlaying) {
                         sPausedByFocusLoss = true;
+                        sPlaying = false;
                         dispatchNativeAction(ACTION_PAUSE, 0);
+                        refreshAll();
                     }
                 } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
                     hasAudioFocus = true;
                     if (sPausedByFocusLoss && !sPlaying) {
                         sPausedByFocusLoss = false;
+                        sPlaying = true;
                         dispatchNativeAction(ACTION_PLAY, 0);
+                        refreshAll();
                     }
                 }
             }
         };
 
+    // Didaftarkan langsung oleh Rust melalui JNI `RegisterNatives` agar tidak pernah kena UnsatisfiedLinkError.
     private static native void nativeOnMediaAction(int action, long seekMs);
 
     private static void dispatchNativeAction(int action, long seekMs) {
         try {
             nativeOnMediaAction(action, seekMs);
         } catch (UnsatisfiedLinkError ignored) {
-            // Library Rust belum dimuat pada cold-start service.
+            // Library Rust belum terpasang.
         }
     }
 
-    /** Dipanggil dari Rust saat aplikasi terbuka pada Android 13+ untuk izin notifikasi. */
+    /** Deteksi apakah sistem Android sedang berada pada mode gelap (untuk tema Otomatis). */
+    public static boolean isSystemDarkMode(final Context ctx) {
+        if (ctx == null) {
+            return true;
+        }
+        int nightMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return nightMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Cek apakah izin baca audio/penyimpanan lokal sudah diberikan. */
+    public static boolean hasStoragePermission(final Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        String perm = (Build.VERSION.SDK_INT >= 33)
+            ? "android.permission.READ_MEDIA_AUDIO"
+            : "android.permission.READ_EXTERNAL_STORAGE";
+        return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Minta izin baca musik lokal (`READ_MEDIA_AUDIO` pada Android 13+, `READ_EXTERNAL_STORAGE` pada Android <= 12). */
+    public static void requestStoragePermissionIfNeeded(final Context ctx) {
+        if (!(ctx instanceof Activity)) {
+            return;
+        }
+        if (hasStoragePermission(ctx)) {
+            return;
+        }
+        final Activity act = (Activity) ctx;
+        final String perm = (Build.VERSION.SDK_INT >= 33)
+            ? "android.permission.READ_MEDIA_AUDIO"
+            : "android.permission.READ_EXTERNAL_STORAGE";
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    act.requestPermissions(new String[]{perm}, 9043);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** Minta izin notifikasi pada Android 13+. */
     public static void requestNotificationPermissionIfNeeded(final Context ctx) {
         if (Build.VERSION.SDK_INT < 33 || !(ctx instanceof Activity)) {
             return;
@@ -137,10 +208,7 @@ public class BanksalMediaService extends Service {
         });
     }
 
-    /**
-     * Dipanggil dari Rust via JNI setiap kali metadata/cover/status pemutaran berubah.
-     * Parameter `coverBytes` hanya diisi saat `coverKey` berubah agar tidak boros decode Bitmap.
-     */
+    /** Dipanggil dari Rust via JNI setiap kali metadata/cover/status pemutaran berubah. */
     public static void startOrUpdate(
         final Context ctx,
         final String title,
@@ -261,72 +329,94 @@ public class BanksalMediaService extends Service {
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
-                sPausedByFocusLoss = false;
-                dispatchNativeAction(ACTION_PLAY, 0);
+                handleCommand(ACTION_PLAY);
             }
 
             @Override
             public void onPause() {
-                sPausedByFocusLoss = false;
-                dispatchNativeAction(ACTION_PAUSE, 0);
+                handleCommand(ACTION_PAUSE);
             }
 
             @Override
             public void onSkipToPrevious() {
-                dispatchNativeAction(ACTION_PREV, 0);
+                handleCommand(ACTION_PREV);
             }
 
             @Override
             public void onSkipToNext() {
-                dispatchNativeAction(ACTION_NEXT, 0);
+                handleCommand(ACTION_NEXT);
             }
 
             @Override
             public void onStop() {
-                dispatchNativeAction(ACTION_STOP, 0);
+                handleCommand(ACTION_STOP);
             }
 
             @Override
             public void onSeekTo(long pos) {
-                dispatchNativeAction(ACTION_SEEK, Math.max(0L, pos));
+                sPosMs = Math.max(0L, pos);
+                dispatchNativeAction(ACTION_SEEK, sPosMs);
+                refreshAll();
             }
         });
         mediaSession.setActive(true);
 
         IntentFilter noisyFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        IntentFilter actionFilter = new IntentFilter(ACTION_MEDIA_BROADCAST);
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED);
+                registerReceiver(actionReceiver, actionFilter, Context.RECEIVER_NOT_EXPORTED);
             } else {
                 registerReceiver(noisyReceiver, noisyFilter);
+                registerReceiver(actionReceiver, actionFilter);
             }
             noisyReceiverRegistered = true;
+            actionReceiverRegistered = true;
         } catch (Throwable ignored) {
         }
+    }
+
+    private void handleCommand(int cmd) {
+        if (cmd == ACTION_STOP) {
+            sPlaying = false;
+            sPausedByFocusLoss = false;
+            dispatchNativeAction(ACTION_STOP, 0);
+            shutdownSelf();
+            return;
+        }
+        if (cmd == ACTION_PLAY) {
+            sPlaying = true;
+            sPausedByFocusLoss = false;
+            dispatchNativeAction(ACTION_PLAY, 0);
+        } else if (cmd == ACTION_PAUSE) {
+            sPlaying = false;
+            sPausedByFocusLoss = false;
+            dispatchNativeAction(ACTION_PAUSE, 0);
+        } else if (cmd == ACTION_PREV) {
+            dispatchNativeAction(ACTION_PREV, 0);
+        } else if (cmd == ACTION_NEXT) {
+            dispatchNativeAction(ACTION_NEXT, 0);
+        }
+        refreshAll();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         int cmd = (intent != null) ? intent.getIntExtra(EXTRA_CMD, CMD_REFRESH) : CMD_REFRESH;
-        if (cmd == ACTION_STOP) {
-            dispatchNativeAction(ACTION_STOP, 0);
-            shutdownSelf();
-            return START_NOT_STICKY;
-        }
-
-        if (cmd == ACTION_PLAY || cmd == ACTION_PAUSE || cmd == ACTION_PREV || cmd == ACTION_NEXT) {
-            if (cmd == ACTION_PLAY) {
-                sPlaying = true;
-                sPausedByFocusLoss = false;
-            } else if (cmd == ACTION_PAUSE) {
-                sPlaying = false;
-                sPausedByFocusLoss = false;
-            }
-            dispatchNativeAction(cmd, 0);
-        }
-
-        refreshAll();
+        handleCommand(cmd);
         return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Saat aplikasi dihapus dari Recent Apps, segera hentikan pemutaran & lepas USB DAC
+        // (termasuk USBDEVFS_CONNECT + USBDEVFS_RESET) agar aplikasi lain langsung berbunyi.
+        sPlaying = false;
+        sPausedByFocusLoss = false;
+        dispatchNativeAction(ACTION_TASK_REMOVED, 0);
+        shutdownSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -344,6 +434,13 @@ public class BanksalMediaService extends Service {
             } catch (Throwable ignored) {
             }
             noisyReceiverRegistered = false;
+        }
+        if (actionReceiverRegistered) {
+            try {
+                unregisterReceiver(actionReceiver);
+            } catch (Throwable ignored) {
+            }
+            actionReceiverRegistered = false;
         }
         if (mediaSession != null) {
             try {
@@ -417,7 +514,6 @@ public class BanksalMediaService extends Service {
         }
 
         if (!sPlaying && inForeground) {
-            // Saat jeda, biarkan notifikasi tetap tampil dengan tombol Putar namun dapat digeser tutup.
             try {
                 if (Build.VERSION.SDK_INT >= 24) {
                     stopForeground(STOP_FOREGROUND_DETACH);
@@ -535,11 +631,12 @@ public class BanksalMediaService extends Service {
     }
 
     private Notification.Action makeAction(int iconRes, String title, int cmd, int reqCode) {
-        Intent intent = new Intent(this, BanksalMediaService.class);
+        Intent intent = new Intent(ACTION_MEDIA_BROADCAST);
+        intent.setPackage(getPackageName());
         intent.putExtra(EXTRA_CMD, cmd);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
             | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        PendingIntent pi = PendingIntent.getService(this, reqCode, intent, piFlags);
+        PendingIntent pi = PendingIntent.getBroadcast(this, reqCode, intent, piFlags);
         if (Build.VERSION.SDK_INT >= 23 && iconRes != 0) {
             return new Notification.Action.Builder(
                 Icon.createWithResource(this, iconRes),
@@ -576,7 +673,6 @@ public class BanksalMediaService extends Service {
     private void acquireWakeLock() {
         if (wakeLock != null && !wakeLock.isHeld()) {
             try {
-                // Batasi 6 jam per sesi agar aman jika terjadi crash tak terduga
                 wakeLock.acquire(6L * 60L * 60L * 1000L);
             } catch (Throwable ignored) {
             }
