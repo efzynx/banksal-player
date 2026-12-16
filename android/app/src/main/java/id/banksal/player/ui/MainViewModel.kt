@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,8 +20,11 @@ import id.banksal.player.core.LyricLine
 import id.banksal.player.core.PlayerStatePayload
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.PlaylistSummary
+import id.banksal.player.core.ProfileStatsPayload
 import id.banksal.player.core.SavedAccount
 import id.banksal.player.core.VaultQuota
+import java.io.File
+import java.util.UUID
 import id.banksal.player.service.BanksalPlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +41,24 @@ enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
 enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
 enum class SettingsSubpage { ROOT, AUDIO, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
 enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
+enum class UploadStage { QUEUED, PREPARING, UPLOADING, PROCESSING, DONE, FAILED }
+
+data class VaultUploadTask(
+    val id: String,
+    val filename: String,
+    val stage: UploadStage = UploadStage.QUEUED,
+    val uploadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSec: Long = 0L,
+    val errorMessage: String? = null,
+) {
+    val progressFraction: Float?
+        get() = when (stage) {
+            UploadStage.UPLOADING -> if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+            UploadStage.PROCESSING, UploadStage.DONE -> 1f
+            else -> null
+        }
+}
 
 data class OfflineDownloadTask(
     val track: PlayerTrack,
@@ -65,10 +87,11 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.2.2",
+    val appVersion: String = "0.3.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val account: SavedAccount? = null,
+    val savedAccounts: List<SavedAccount> = emptyList(),
     val vaultQuota: VaultQuota = VaultQuota(),
     val settings: AppSettings = AppSettings(),
     val statusMessage: String? = null,
@@ -78,7 +101,14 @@ data class MainUiState(
     val browseTab: BrowseTab = BrowseTab.TRACKS,
     val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
     val nowPlayingOpen: Boolean = false,
+    val profileOpen: Boolean = false,
+    val addAccountOpen: Boolean = false,
     val detailSheet: DetailSheetState? = null,
+
+    // Profil & Upload Vault (Fase 6)
+    val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
+    val profileStatsLoading: Boolean = false,
+    val vaultUploads: List<VaultUploadTask> = emptyList(),
 
     // Pustaka
     val scope: String = "all",
@@ -130,6 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
+    private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
     init {
         bootstrap()
@@ -233,6 +264,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (lastProgressSample.isNotEmpty()) {
                     lastProgressSample.clear()
                 }
+                // Poll progres upload Personal Vault secara real-time saat unggahan berjalan
+                if (_ui.value.vaultUploads.any { it.stage == UploadStage.UPLOADING || it.stage == UploadStage.PROCESSING }) {
+                    val up = BanksalNativeBridge.getUploadProgress()
+                    if (up != null) {
+                        val nowMs = System.currentTimeMillis()
+                        val prev = lastUploadSample
+                        val speed = if (prev != null && nowMs > prev.second) {
+                            val dBytes = (up.uploadedBytes - prev.first).coerceAtLeast(0L)
+                            val dMs = (nowMs - prev.second).coerceAtLeast(1L)
+                            (dBytes * 1000L) / dMs
+                        } else {
+                            0L
+                        }
+                        lastUploadSample = up.uploadedBytes to nowMs
+                        val stageEnum = if (up.stage == "processing") UploadStage.PROCESSING else UploadStage.UPLOADING
+                        _ui.update { s ->
+                            s.copy(
+                                vaultUploads = s.vaultUploads.map { t ->
+                                    if (t.filename == up.filename && (t.stage == UploadStage.UPLOADING || t.stage == UploadStage.PROCESSING)) {
+                                        t.copy(
+                                            stage = stageEnum,
+                                            uploadedBytes = up.uploadedBytes,
+                                            totalBytes = if (up.totalBytes > 0L) up.totalBytes else t.totalBytes,
+                                            bytesPerSec = if (speed > 0L) speed else t.bytesPerSec,
+                                        )
+                                    } else t
+                                },
+                            )
+                        }
+                    }
+                } else if (lastUploadSample != null) {
+                    lastUploadSample = null
+                }
                 delay(350)
             }
         }
@@ -271,6 +335,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(nowPlayingOpen = open) }
     }
 
+    fun setProfileOpen(open: Boolean) {
+        _ui.update { it.copy(profileOpen = open) }
+        if (open) {
+            refreshProfileData()
+        }
+    }
+
+    fun setAddAccountOpen(open: Boolean) {
+        _ui.update { it.copy(addAccountOpen = open, statusMessage = null) }
+    }
+
     fun closeDetailSheet() {
         _ui.update { it.copy(detailSheet = null) }
     }
@@ -286,10 +361,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.login(server, user, pass)
                 .onSuccess { acct ->
-                    _ui.update { it.copy(busy = false, account = acct, statusMessage = null) }
+                    _ui.update {
+                        it.copy(
+                            busy = false,
+                            account = acct,
+                            addAccountOpen = false,
+                            statusMessage = null,
+                        )
+                    }
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
+                    refreshProfileData()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Login gagal") }
@@ -306,10 +389,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.loginToken(server, token)
                 .onSuccess { acct ->
-                    _ui.update { it.copy(busy = false, account = acct, statusMessage = null) }
+                    _ui.update {
+                        it.copy(
+                            busy = false,
+                            account = acct,
+                            addAccountOpen = false,
+                            statusMessage = null,
+                        )
+                    }
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
+                    refreshProfileData()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Token tidak valid") }
@@ -326,6 +417,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     account = null,
                     nowPlayingOpen = false,
+                    profileOpen = false,
+                    addAccountOpen = false,
                     detailSheet = null,
                     serverTracks = emptyList(),
                     serverArtists = emptyList(),
@@ -539,6 +632,235 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
         playTracks(shuffled, 0)
+    }
+
+    // ── Profil, Statistik Nyata, Multi-Akun & Upload Personal Vault (Fase 6) ─
+
+    fun refreshProfileData() {
+        _ui.update { it.copy(profileStatsLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val accts = BanksalNativeBridge.listAccounts().getOrDefault(emptyList())
+            val quota = BanksalNativeBridge.vaultQuota().getOrNull()
+            val stats = BanksalNativeBridge.getProfileStats().getOrNull()
+            _ui.update { s ->
+                s.copy(
+                    savedAccounts = accts,
+                    vaultQuota = quota ?: s.vaultQuota,
+                    profileStats = stats ?: s.profileStats,
+                    profileStatsLoading = false,
+                )
+            }
+            if (stats != null && stats.topSongs.isNotEmpty()) {
+                prefetchCovers(stats.topSongs.map { it.track.coverHash }.distinct())
+            }
+        }
+    }
+
+    fun switchAccount(accountId: String) {
+        if (_ui.value.account?.id == accountId) return
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalPlaybackService.stop(getApplication())
+            BanksalNativeBridge.switchAccount(accountId)
+                .onSuccess { acct ->
+                    lastLoadedLyricsTrackId = ""
+                    _ui.update { s ->
+                        s.copy(
+                            account = acct,
+                            nowPlayingOpen = false,
+                            detailSheet = null,
+                            serverTracks = emptyList(),
+                            serverArtists = emptyList(),
+                            serverAlbums = emptyList(),
+                            favoriteTracks = emptyList(),
+                            playlists = emptyList(),
+                            lyrics = emptyList(),
+                            plainLyrics = "",
+                            player = PlayerStatePayload(),
+                            profileStats = ProfileStatsPayload(),
+                            statusMessage = "Beralih ke akun ${acct.username}.",
+                        )
+                    }
+                    loadServerLibrary()
+                    loadVaultQuota()
+                    refreshCollections()
+                    refreshProfileData()
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal mengganti akun") }
+                }
+        }
+    }
+
+    fun removeSavedAccount(accountId: String) {
+        val wasActive = _ui.value.account?.id == accountId
+        viewModelScope.launch(Dispatchers.IO) {
+            if (wasActive) {
+                BanksalPlaybackService.stop(getApplication())
+            }
+            BanksalNativeBridge.removeAccount(accountId)
+                .onSuccess { remaining ->
+                    if (wasActive) {
+                        lastLoadedLyricsTrackId = ""
+                        _ui.update {
+                            it.copy(
+                                account = null,
+                                savedAccounts = remaining,
+                                profileOpen = false,
+                                nowPlayingOpen = false,
+                                detailSheet = null,
+                                player = PlayerStatePayload(),
+                            )
+                        }
+                    } else {
+                        _ui.update {
+                            it.copy(
+                                savedAccounts = remaining,
+                                statusMessage = "Akun tersimpan dihapus.",
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus akun") }
+                }
+        }
+    }
+
+    fun dismissUploadTask(taskId: String) {
+        _ui.update { s -> s.copy(vaultUploads = s.vaultUploads.filterNot { it.id == taskId }) }
+    }
+
+    fun uploadVaultUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+
+        val tasks = uris.map { uri ->
+            val displayName = resolveDisplayName(resolver, uri) ?: "track_${System.currentTimeMillis()}.flac"
+            val size = resolveFileSize(resolver, uri)
+            val id = UUID.randomUUID().toString()
+            Triple(id, uri, VaultUploadTask(id = id, filename = displayName, stage = UploadStage.QUEUED, totalBytes = size))
+        }
+
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads + tasks.map { it.third },
+                statusMessage = "${tasks.size} berkas siap diunggah ke Vault Pribadi.",
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val tmpDir = File(app.cacheDir, "vault_upload_tmp").apply { mkdirs() }
+            var successCount = 0
+            for ((taskId, uri, initialTask) in tasks) {
+                val lower = initialTask.filename.lowercase()
+                if (!(lower.endsWith(".flac") || lower.endsWith(".m4a") || lower.endsWith(".alac"))) {
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId) {
+                                    it.copy(
+                                        stage = UploadStage.FAILED,
+                                        errorMessage = "Format hanya mendukung .flac, .m4a, atau .alac",
+                                    )
+                                } else it
+                            },
+                        )
+                    }
+                    continue
+                }
+
+                _ui.update { s ->
+                    s.copy(
+                        vaultUploads = s.vaultUploads.map {
+                            if (it.id == taskId) it.copy(stage = UploadStage.PREPARING) else it
+                        },
+                    )
+                }
+
+                val safeName = initialTask.filename.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val tmpFile = File(tmpDir, "${taskId}_$safeName")
+                val copiedOk = try {
+                    resolver.openInputStream(uri)?.use { inp ->
+                        tmpFile.outputStream().use { out -> inp.copyTo(out) }
+                    } != null && tmpFile.isFile && tmpFile.length() > 0L
+                } catch (_: Throwable) {
+                    false
+                }
+
+                if (!copiedOk) {
+                    tmpFile.delete()
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId) it.copy(stage = UploadStage.FAILED, errorMessage = "Gagal membaca berkas dari perangkat") else it
+                            },
+                        )
+                    }
+                    continue
+                }
+
+                val realSize = tmpFile.length()
+                _ui.update { s ->
+                    s.copy(
+                        vaultUploads = s.vaultUploads.map {
+                            if (it.id == taskId) it.copy(stage = UploadStage.UPLOADING, totalBytes = realSize) else it
+                        },
+                    )
+                }
+
+                val uploadRes = BanksalNativeBridge.uploadVaultFile(tmpFile.absolutePath, initialTask.filename)
+                tmpFile.delete()
+                lastUploadSample = null
+
+                uploadRes
+                    .onSuccess {
+                        successCount++
+                        _ui.update { s ->
+                            s.copy(
+                                vaultUploads = s.vaultUploads.map {
+                                    if (it.id == taskId) it.copy(stage = UploadStage.DONE, uploadedBytes = realSize, totalBytes = realSize) else it
+                                },
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _ui.update { s ->
+                            s.copy(
+                                vaultUploads = s.vaultUploads.map {
+                                    if (it.id == taskId) it.copy(stage = UploadStage.FAILED, errorMessage = err.message ?: "Gagal mengunggah") else it
+                                },
+                            )
+                        }
+                    }
+            }
+
+            if (successCount > 0) {
+                loadVaultQuota()
+                loadServerLibrary()
+                _ui.update { it.copy(statusMessage = "$successCount berkas berhasil diunggah ke Vault Pribadi.") }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(resolver: android.content.ContentResolver, uri: Uri): String? {
+        return try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            uri.lastPathSegment
+        }
+    }
+
+    private fun resolveFileSize(resolver: android.content.ContentResolver, uri: Uri): Long {
+        return try {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            } ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
     }
 
     private fun loadVaultQuota() {

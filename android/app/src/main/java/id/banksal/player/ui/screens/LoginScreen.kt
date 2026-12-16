@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.PillChip
+import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
 
 @Composable
@@ -53,6 +55,8 @@ fun LoginScreen(
     statusMessage: String?,
     onLogin: (server: String, user: String, pass: String) -> Unit,
     onLoginToken: (server: String, token: String) -> Unit,
+    canCancel: Boolean = false,
+    onCancel: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -95,9 +99,18 @@ fun LoginScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (canCancel) {
+                        RoundIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Batal",
+                            onClick = onCancel,
+                            size = 34.dp,
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(46.dp)

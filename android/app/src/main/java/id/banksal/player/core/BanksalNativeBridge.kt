@@ -67,6 +67,12 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeDeletePlaylist(id: String): String
     @JvmStatic private external fun nativeAddTrackToPlaylist(playlistId: String, trackId: String): String
     @JvmStatic private external fun nativeRemoveTrackFromPlaylist(playlistId: String, position: Int): String
+    @JvmStatic private external fun nativeListAccounts(): String
+    @JvmStatic private external fun nativeSwitchAccount(accountId: String): String
+    @JvmStatic private external fun nativeRemoveAccount(accountId: String): String
+    @JvmStatic private external fun nativeGetProfileStats(): String
+    @JvmStatic private external fun nativeUploadVaultFile(localPath: String, filename: String): String
+    @JvmStatic private external fun nativeGetUploadProgress(): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -186,4 +192,19 @@ object BanksalNativeBridge {
         decode(nativeAddTrackToPlaylist(playlistId, trackId))
     fun removeTrackFromPlaylist(playlistId: String, position: Int): Result<Boolean> =
         decode(nativeRemoveTrackFromPlaylist(playlistId, position))
+
+    fun listAccounts(): Result<List<SavedAccount>> = decode(nativeListAccounts())
+    fun switchAccount(accountId: String): Result<SavedAccount> = decode(nativeSwitchAccount(accountId))
+    fun removeAccount(accountId: String): Result<List<SavedAccount>> = decode(nativeRemoveAccount(accountId))
+    fun getProfileStats(): Result<ProfileStatsPayload> = decode(nativeGetProfileStats())
+    fun uploadVaultFile(localPath: String, filename: String): Result<Boolean> =
+        decode(nativeUploadVaultFile(localPath, filename))
+    fun getUploadProgress(): UploadProgressItem? {
+        return try {
+            val env = json.decodeFromString<ApiEnvelope<UploadProgressItem?>>(nativeGetUploadProgress())
+            if (env.ok) env.data else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
 }

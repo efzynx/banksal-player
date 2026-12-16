@@ -106,6 +106,7 @@ fun BrowseScreen(
     onCreatePlaylist: (String, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (String) -> Unit = {},
     onRemoveFromPlaylist: (String, Int) -> Unit = { _, _ -> },
+    onAddToPlaylist: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -181,6 +182,7 @@ fun BrowseScreen(
                 onToggleCache = onToggleCache,
                 onInspectTrack = onInspectTrack,
                 onEnqueueNext = onEnqueueNext,
+                onAddToPlaylist = onAddToPlaylist,
                 onRemoveFromPlaylist = { pos ->
                     detail.playlistId?.let { pid -> onRemoveFromPlaylist(pid, pos) }
                 },
@@ -371,6 +373,9 @@ fun BrowseScreen(
                                 onEnqueueNext = { onEnqueueNext(track) },
                                 onToggleFavorite = { onToggleFavorite(track) },
                                 onToggleOffline = { onToggleCache(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                trackTitle = track.title,
+                                trackArtist = track.artist,
                             ) {
                                 TrackRowItem(
                                     track = track,
@@ -446,6 +451,7 @@ fun BrowseScreen(
                     onToggleCache = onToggleCache,
                     onInspectTrack = onInspectTrack,
                     onEnqueueNext = onEnqueueNext,
+                    onAddToPlaylist = onAddToPlaylist,
                     onOpenPlaylist = onOpenPlaylist,
                     onCreatePlaylist = onCreatePlaylist,
                     onDeletePlaylist = onDeletePlaylist,
@@ -766,6 +772,7 @@ private fun DetailTrackListCard(
     onToggleCache: (PlayerTrack) -> Unit,
     onInspectTrack: (PlayerTrack) -> Unit,
     onEnqueueNext: (PlayerTrack) -> Unit,
+    onAddToPlaylist: (PlayerTrack) -> Unit,
     onRemoveFromPlaylist: (Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -852,6 +859,9 @@ private fun DetailTrackListCard(
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onToggleOffline = { onToggleCache(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            trackTitle = track.title,
+                            trackArtist = track.artist,
                         ) {
                             Row(
                                 modifier = Modifier

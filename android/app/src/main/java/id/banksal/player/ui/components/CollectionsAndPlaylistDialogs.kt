@@ -83,6 +83,7 @@ fun CollectionsTabContent(
     onToggleCache: (PlayerTrack) -> Unit,
     onInspectTrack: (PlayerTrack) -> Unit,
     onEnqueueNext: (PlayerTrack) -> Unit,
+    onAddToPlaylist: (PlayerTrack) -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
@@ -247,6 +248,9 @@ fun CollectionsTabContent(
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onToggleOffline = { onToggleCache(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            trackTitle = track.title,
+                            trackArtist = track.artist,
                         ) {
                             BanksalCard(
                                 modifier = Modifier

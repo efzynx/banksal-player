@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
@@ -89,6 +90,7 @@ import id.banksal.player.ui.screens.BrowseScreen
 import id.banksal.player.ui.screens.LoginScreen
 import id.banksal.player.ui.screens.NowPlayingSheet
 import id.banksal.player.ui.screens.OfflineScreen
+import id.banksal.player.ui.screens.ProfileScreen
 import id.banksal.player.ui.screens.SettingsScreen
 import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
@@ -151,6 +153,12 @@ private fun BanksalRootApp(
         if (uri != null) vm.onFolderPickedFromSaf(uri)
     }
 
+    val vaultUploadPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) vm.uploadVaultUris(uris)
+    }
+
     val audioPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -192,12 +200,16 @@ private fun BanksalRootApp(
     }
 
     BackHandler(
-        enabled = state.nowPlayingOpen ||
+        enabled = state.addAccountOpen ||
+            state.nowPlayingOpen ||
+            state.profileOpen ||
             state.detailSheet != null ||
             (state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT),
     ) {
         when {
+            state.addAccountOpen -> vm.setAddAccountOpen(false)
             state.nowPlayingOpen -> vm.setNowPlayingOpen(false)
+            state.profileOpen -> vm.setProfileOpen(false)
             state.detailSheet != null -> vm.closeDetailSheet()
             state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT ->
                 vm.setSettingsSubpage(SettingsSubpage.ROOT)
@@ -216,12 +228,14 @@ private fun BanksalRootApp(
         return
     }
 
-    if (!state.loggedIn) {
+    if (!state.loggedIn || state.addAccountOpen) {
         LoginScreen(
             busy = state.busy,
             statusMessage = state.statusMessage,
             onLogin = vm::login,
             onLoginToken = vm::loginToken,
+            canCancel = state.loggedIn && state.addAccountOpen,
+            onCancel = { vm.setAddAccountOpen(false) },
         )
         return
     }
@@ -289,6 +303,12 @@ private fun BanksalRootApp(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                RoundIconButton(
+                    icon = Icons.Rounded.Person,
+                    contentDescription = "Profil & Vault",
+                    onClick = { vm.setProfileOpen(true) },
+                    size = 38.dp,
+                )
                 RoundIconButton(
                     icon = if (c.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     contentDescription = "Ganti tema",
@@ -372,6 +392,7 @@ private fun BanksalRootApp(
                         onCreatePlaylist = vm::createPlaylist,
                         onDeletePlaylist = vm::deletePlaylist,
                         onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
+                        onAddToPlaylist = vm::openAddToPlaylist,
                     )
 
                     DockTab.OFFLINE -> OfflineScreen(
@@ -384,6 +405,7 @@ private fun BanksalRootApp(
                         onEnqueueNext = vm::enqueueNext,
                         onDismissDownload = vm::dismissDownloadTask,
                         onCancelPendingDownloads = vm::cancelAllPendingDownloads,
+                        onAddToPlaylist = vm::openAddToPlaylist,
                     )
 
                     DockTab.SETTINGS -> SettingsScreen(
@@ -464,6 +486,34 @@ private fun BanksalRootApp(
                 onPlayQueueIndex = vm::playQueueIndex,
                 onSwitchLyricsSource = vm::switchLyricsSource,
                 onInspectTrack = vm::inspectTrack,
+                onAddToPlaylist = vm::openAddToPlaylist,
+            )
+        }
+
+        // ── Full-screen Profile, Listening Stats, Multi-Account & Vault Upload ─
+        AnimatedVisibility(
+            visible = state.profileOpen,
+            enter = slideInVertically(tween(240)) { it / 4 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(180)),
+        ) {
+            ProfileScreen(
+                state = state,
+                onClose = { vm.setProfileOpen(false) },
+                onRefresh = vm::refreshProfileData,
+                onPickVaultFiles = {
+                    vaultUploadPicker.launch(
+                        arrayOf("audio/flac", "audio/mp4", "audio/x-m4a", "audio/*", "application/octet-stream"),
+                    )
+                },
+                onDismissUpload = vm::dismissUploadTask,
+                onPlayTracks = { list, idx ->
+                    vm.playTracks(list, idx)
+                    vm.setProfileOpen(false)
+                },
+                onAddAccount = { vm.setAddAccountOpen(true) },
+                onSwitchAccount = vm::switchAccount,
+                onRemoveAccount = vm::removeSavedAccount,
+                onLogout = vm::logout,
             )
         }
 
@@ -478,9 +528,6 @@ private fun BanksalRootApp(
                 onDismiss = vm::dismissInspectTrack,
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },
-                onAddToPlaylist = if (!inspected.id.startsWith("local::")) {
-                    { vm.openAddToPlaylist(inspected) }
-                } else null,
             )
         }
 

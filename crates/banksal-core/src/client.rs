@@ -570,6 +570,188 @@ impl BanksalClient {
             .await
     }
 
+    /// Mengunggah berkas audio (.flac/.m4a/.alac) ke Personal Vault menggunakan protokol chunked 3-langkah:
+    /// `POST /api/v1/me/vault/uploads` -> `PUT /api/v1/me/vault/uploads/{id}?offset=...` -> `POST .../complete`.
+    pub async fn upload_vault_file_with_progress<F>(
+        &self,
+        file_path: &std::path::Path,
+        filename: &str,
+        mut on_progress: F,
+    ) -> Result<(), ApiError>
+    where
+        F: FnMut(u64, u64, &'static str),
+    {
+        use std::io::Read;
+
+        let meta = std::fs::metadata(file_path).map_err(|e| {
+            ApiError::InvalidUrl(format!("Gagal membaca berkas lokal: {e}"))
+        })?;
+        let total_size = meta.len();
+        if total_size == 0 {
+            return Err(ApiError::InvalidUrl("Berkas audio kosong (0 byte).".into()));
+        }
+
+        #[derive(Serialize)]
+        struct InitBody<'a> {
+            filename: &'a str,
+            size_bytes: u64,
+            auto_organize: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct InitResp {
+            upload_id: String,
+            #[serde(default)]
+            chunk_size: usize,
+        }
+
+        let init_url = self.endpoint("/api/v1/me/vault/uploads")?;
+        let init_resp: InitResp = self
+            .send_json(
+                Method::POST,
+                init_url,
+                Some(&InitBody {
+                    filename,
+                    size_bytes: total_size,
+                    auto_organize: true,
+                }),
+            )
+            .await?;
+
+        let server_chunk = if init_resp.chunk_size > 0 {
+            init_resp.chunk_size
+        } else {
+            4 * 1024 * 1024
+        };
+        let chunk_size = server_chunk.clamp(256 * 1024, 2 * 1024 * 1024);
+
+        let mut file = std::fs::File::open(file_path).map_err(|e| {
+            ApiError::InvalidUrl(format!("Gagal membuka berkas untuk unggah: {e}"))
+        })?;
+        let mut offset: u64 = 0;
+        let mut buf = vec![0u8; chunk_size];
+        on_progress(0, total_size, "uploading");
+
+        while offset < total_size {
+            let mut filled = 0usize;
+            let want = ((total_size - offset) as usize).min(chunk_size);
+            while filled < want {
+                let n = file.read(&mut buf[filled..want]).map_err(|e| {
+                    ApiError::InvalidUrl(format!("Gagal membaca chunk berkas: {e}"))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                break;
+            }
+
+            let mut chunk_url = self.base_url.clone();
+            {
+                let mut segs = chunk_url
+                    .path_segments_mut()
+                    .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+                segs.extend(["api", "v1", "me", "vault", "uploads", &init_resp.upload_id]);
+            }
+            chunk_url
+                .query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+
+            let chunk_bytes = buf[..filled].to_vec();
+            let mut last_err: Option<ApiError> = None;
+            for attempt in 0..3 {
+                let mut headers = HeaderMap::new();
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+                if let Some(tok) = self.bearer_token() {
+                    if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                        headers.insert(AUTHORIZATION, val);
+                    }
+                }
+                let res = self
+                    .download_http
+                    .put(chunk_url.clone())
+                    .headers(headers)
+                    .body(chunk_bytes.clone())
+                    .send()
+                    .await;
+                match res {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status.is_success() {
+                            last_err = None;
+                            break;
+                        }
+                        last_err = Some(parse_http_error(resp, status).await);
+                        if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        last_err = Some(ApiError::Network(e));
+                    }
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                }
+            }
+
+            if let Some(err) = last_err {
+                let _ = self.cancel_vault_upload(&init_resp.upload_id).await;
+                return Err(err);
+            }
+
+            offset += filled as u64;
+            on_progress(offset, total_size, "uploading");
+        }
+
+        on_progress(total_size, total_size, "processing");
+        let mut complete_url = self.base_url.clone();
+        {
+            let mut segs = complete_url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend([
+                "api",
+                "v1",
+                "me",
+                "vault",
+                "uploads",
+                &init_resp.upload_id,
+                "complete",
+            ]);
+        }
+        let mut headers = HeaderMap::new();
+        if let Some(tok) = self.bearer_token() {
+            if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                headers.insert(AUTHORIZATION, val);
+            }
+        }
+        let resp = self
+            .download_http
+            .post(complete_url)
+            .headers(headers)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    async fn cancel_vault_upload(&self, upload_id: &str) -> Result<(), ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "me", "vault", "uploads", upload_id]);
+        }
+        let _ = self.send_raw::<()>(Method::DELETE, url, None).await;
+        Ok(())
+    }
+
     /// Mengunduh byte audio penuh untuk penyimpanan offline dengan streaming chunk + otomatis resume via HTTP Range.
     pub async fn download_stream_bytes(&self, stream: &StreamResponse) -> Result<Vec<u8>, ApiError> {
         self.download_stream_bytes_with_progress(stream, |_, _| {})
@@ -888,5 +1070,104 @@ mod tests {
         };
         let got = client.download_stream_bytes(&stream).await.unwrap();
         assert_eq!(got, full_payload);
+    }
+
+    #[tokio::test]
+    async fn upload_vault_file_chunks_and_completes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tmp_path = std::env::temp_dir().join("banksal_vault_upload_test.flac");
+        let payload = vec![0x5Au8; 300_000];
+        std::fs::write(&tmp_path, &payload).unwrap();
+        let expected_len = payload.len();
+
+        tokio::spawn(async move {
+            // 1. POST /api/v1/me/vault/uploads
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut b1 = [0u8; 4096];
+            let n1 = s1.read(&mut b1).await.unwrap();
+            let r1_txt = String::from_utf8_lossy(&b1[..n1]);
+            assert!(r1_txt.contains("POST /api/v1/me/vault/uploads"));
+            let body1 = format!(
+                r#"{{"upload_id":"up-test-1","chunk_size":262144,"size_bytes":{expected_len}}}"#
+            );
+            let resp1 = format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+            drop(s1);
+
+            // 2. PUT chunk 1 (offset=0, 262144 bytes) + PUT chunk 2 (offset=262144, remainder)
+            let mut received_total = 0usize;
+            for expected_off in [0usize, 262144usize] {
+                let (mut sc, _) = listener.accept().await.unwrap();
+                let mut head_buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = sc.read(&mut tmp).await.unwrap();
+                    head_buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = head_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head_str = String::from_utf8_lossy(&head_buf[..header_end]).to_string();
+                assert!(head_str.contains(&format!("PUT /api/v1/me/vault/uploads/up-test-1?offset={expected_off}")));
+                let cl: usize = head_str
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                let mut got_body = head_buf.len() - header_end;
+                while got_body < cl {
+                    let n = sc.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got_body += n;
+                }
+                received_total += got_body;
+                let ok_b = format!(r#"{{"upload_id":"up-test-1","received":{received_total},"total":{expected_len}}}"#);
+                let ok_r = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    ok_b.len(),
+                    ok_b
+                );
+                sc.write_all(ok_r.as_bytes()).await.unwrap();
+            }
+            assert_eq!(received_total, expected_len);
+
+            // 3. POST /api/v1/me/vault/uploads/up-test-1/complete
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let mut b3 = [0u8; 2048];
+            let n3 = s3.read(&mut b3).await.unwrap();
+            assert!(String::from_utf8_lossy(&b3[..n3]).contains("POST /api/v1/me/vault/uploads/up-test-1/complete"));
+            let b3_ok = r#"{"ok":true}"#;
+            let r3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b3_ok.len(),
+                b3_ok
+            );
+            s3.write_all(r3.as_bytes()).await.unwrap();
+        });
+
+        let client = BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_up".into())).unwrap();
+        let mut stages = Vec::new();
+        client
+            .upload_vault_file_with_progress(&tmp_path, "demo.flac", |sent, tot, stage| {
+                stages.push((sent, tot, stage));
+            })
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+        assert!(stages.iter().any(|&(_, _, st)| st == "uploading"));
+        assert_eq!(stages.last().map(|&(_, _, st)| st), Some("processing"));
     }
 }
