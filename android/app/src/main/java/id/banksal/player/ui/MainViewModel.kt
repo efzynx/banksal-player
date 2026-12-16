@@ -18,6 +18,7 @@ import id.banksal.player.core.DacDeviceInfo
 import id.banksal.player.core.LyricLine
 import id.banksal.player.core.PlayerStatePayload
 import id.banksal.player.core.PlayerTrack
+import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.SavedAccount
 import id.banksal.player.core.VaultQuota
 import id.banksal.player.service.BanksalPlaybackService
@@ -32,25 +33,39 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class DockTab { BROWSE, OFFLINE, SETTINGS }
-enum class BrowseTab { TRACKS, ARTISTS, ALBUMS }
+enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
+enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
 enum class SettingsSubpage { ROOT, AUDIO, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
-enum class DownloadStage { DOWNLOADING, EXPORTING, FAILED }
+enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
 
 data class OfflineDownloadTask(
     val track: PlayerTrack,
     val stage: DownloadStage,
     val errorMessage: String? = null,
-)
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSec: Long = 0L,
+) {
+    val progressFraction: Float?
+        get() = if (stage == DownloadStage.DOWNLOADING && totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else if (stage == DownloadStage.EXPORTING) {
+            1f
+        } else {
+            null
+        }
+}
 
 data class DetailSheetState(
     val title: String,
     val subtitle: String,
     val tracks: List<PlayerTrack> = emptyList(),
     val loading: Boolean = false,
+    val playlistId: String? = null,
 )
 
 data class MainUiState(
-    val appVersion: String = "0.2.1",
+    val appVersion: String = "0.2.2",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val account: SavedAccount? = null,
@@ -79,6 +94,13 @@ data class MainUiState(
     val visibleAlbums: List<AlbumSummary> = emptyList(),
     val coverPaths: Map<String, String> = emptyMap(),
 
+    // Koleksi (Favorit & Playlist)
+    val collectionsSubtab: CollectionsSubtab = CollectionsSubtab.FAVORITES,
+    val collectionsLoading: Boolean = false,
+    val favoriteTracks: List<PlayerTrack> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
+    val addToPlaylistTarget: PlayerTrack? = null,
+
     // Offline & DAC
     val offlineEntries: List<CachedTrackEntry> = emptyList(),
     val offlineDownloads: List<OfflineDownloadTask> = emptyList(),
@@ -106,6 +128,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchDebounceJob: Job? = null
     private var lastLoadedLyricsTrackId: String = ""
+    private var downloadWorkerJob: Job? = null
+    private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
 
     init {
         bootstrap()
@@ -129,6 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (payload.account != null) {
                     loadServerLibrary()
                     loadVaultQuota()
+                    refreshCollections()
                 }
                 if (payload.settings.localMusicEnabled && hasAudioStoragePermission()) {
                     scanLocalMusic()
@@ -175,6 +200,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                // Poll progres byte unduhan offline secara real-time hanya jika ada unduhan aktif
+                if (_ui.value.offlineDownloads.any { it.stage == DownloadStage.DOWNLOADING }) {
+                    val progMap = BanksalNativeBridge.getDownloadProgress().getOrNull()
+                    if (!progMap.isNullOrEmpty()) {
+                        val nowMs = System.currentTimeMillis()
+                        _ui.update { s ->
+                            s.copy(
+                                offlineDownloads = s.offlineDownloads.map { task ->
+                                    val p = progMap[task.track.id]
+                                    if (p != null && task.stage == DownloadStage.DOWNLOADING) {
+                                        val prev = lastProgressSample[task.track.id]
+                                        val speed = if (prev != null && nowMs > prev.second) {
+                                            val deltaB = (p.downloadedBytes - prev.first).coerceAtLeast(0L)
+                                            val deltaMs = (nowMs - prev.second).coerceAtLeast(1L)
+                                            val instant = (deltaB * 1000L) / deltaMs
+                                            if (task.bytesPerSec > 0L) (task.bytesPerSec * 6 + instant * 4) / 10 else instant
+                                        } else {
+                                            task.bytesPerSec
+                                        }
+                                        lastProgressSample[task.track.id] = p.downloadedBytes to nowMs
+                                        task.copy(
+                                            downloadedBytes = p.downloadedBytes,
+                                            totalBytes = if (p.totalBytes > 0L) p.totalBytes else task.totalBytes,
+                                            bytesPerSec = speed,
+                                        )
+                                    } else task
+                                },
+                            )
+                        }
+                    }
+                } else if (lastProgressSample.isNotEmpty()) {
+                    lastProgressSample.clear()
+                }
                 delay(350)
             }
         }
@@ -194,6 +252,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBrowseTab(tab: BrowseTab) {
         _ui.update { it.copy(browseTab = tab, detailSheet = null) }
+        if (tab == BrowseTab.COLLECTIONS) {
+            refreshCollections()
+        }
+    }
+
+    fun setCollectionsSubtab(sub: CollectionsSubtab) {
+        _ui.update { it.copy(collectionsSubtab = sub) }
+        refreshCollections()
     }
 
     fun setSettingsSubpage(sub: SettingsSubpage) {
@@ -223,6 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(busy = false, account = acct, statusMessage = null) }
                     loadServerLibrary()
                     loadVaultQuota()
+                    refreshCollections()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Login gagal") }
@@ -242,6 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(busy = false, account = acct, statusMessage = null) }
                     loadServerLibrary()
                     loadVaultQuota()
+                    refreshCollections()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Token tidak valid") }
@@ -308,7 +376,169 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (st.scope != "local") {
             loadServerLibrary()
             loadVaultQuota()
+            refreshCollections()
         }
+    }
+
+    // ── Koleksi (Favorit & Playlist) ─────────────────────────────────────────
+
+    fun refreshCollections() {
+        if (_ui.value.account == null) return
+        _ui.update { it.copy(collectionsLoading = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val favs = BanksalNativeBridge.listFavorites().getOrNull()
+            val pls = BanksalNativeBridge.listPlaylists().getOrNull()
+            _ui.update { s ->
+                s.copy(
+                    collectionsLoading = false,
+                    favoriteTracks = favs ?: s.favoriteTracks,
+                    playlists = pls ?: s.playlists,
+                )
+            }
+            if (!favs.isNullOrEmpty()) {
+                prefetchCovers(favs.map { it.coverHash }.distinct().take(40))
+            }
+        }
+    }
+
+    fun openPlaylist(playlist: PlaylistSummary) {
+        _ui.update {
+            it.copy(
+                detailSheet = DetailSheetState(
+                    title = playlist.name,
+                    subtitle = "${playlist.trackCount} lagu · Playlist",
+                    loading = true,
+                    playlistId = playlist.id,
+                ),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.getPlaylist(playlist.id)
+                .onSuccess { detail ->
+                    _ui.update {
+                        it.copy(
+                            detailSheet = DetailSheetState(
+                                title = detail.playlist.name,
+                                subtitle = "${detail.tracks.size} lagu · Playlist",
+                                tracks = detail.tracks,
+                                loading = false,
+                                playlistId = detail.playlist.id,
+                            ),
+                        )
+                    }
+                    prefetchCovers(detail.tracks.map { it.coverHash }.distinct())
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            detailSheet = DetailSheetState(
+                                title = playlist.name,
+                                subtitle = "Playlist",
+                                tracks = emptyList(),
+                                loading = false,
+                                playlistId = playlist.id,
+                            ),
+                            statusMessage = err.message,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun createPlaylist(name: String, description: String = "") {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.createPlaylist(trimmed, description)
+                .onSuccess { pl ->
+                    _ui.update { s ->
+                        s.copy(
+                            playlists = listOf(pl) + s.playlists.filterNot { it.id == pl.id },
+                            statusMessage = "Playlist \"${pl.name}\" dibuat.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal membuat playlist") }
+                }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.deletePlaylist(playlistId)
+                .onSuccess {
+                    _ui.update { s ->
+                        s.copy(
+                            playlists = s.playlists.filterNot { it.id == playlistId },
+                            detailSheet = if (s.detailSheet?.playlistId == playlistId) null else s.detailSheet,
+                            statusMessage = "Playlist dihapus.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus playlist") }
+                }
+        }
+    }
+
+    fun openAddToPlaylist(track: PlayerTrack) {
+        if (track.id.startsWith("local::")) {
+            _ui.update { it.copy(statusMessage = "Lagu lokal belum bisa ditambahkan ke playlist server.") }
+            return
+        }
+        _ui.update { it.copy(addToPlaylistTarget = track) }
+        if (_ui.value.playlists.isEmpty()) {
+            refreshCollections()
+        }
+    }
+
+    fun dismissAddToPlaylist() {
+        _ui.update { it.copy(addToPlaylistTarget = null) }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: PlayerTrack) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.addTrackToPlaylist(playlistId, track.id)
+                .onSuccess {
+                    val plName = _ui.value.playlists.firstOrNull { it.id == playlistId }?.name ?: "Playlist"
+                    _ui.update { s ->
+                        s.copy(
+                            addToPlaylistTarget = null,
+                            statusMessage = "\"${track.title}\" ditambahkan ke $plName.",
+                        )
+                    }
+                    refreshCollections()
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menambah ke playlist") }
+                }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, position: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.removeTrackFromPlaylist(playlistId, position)
+                .onSuccess {
+                    val curSheet = _ui.value.detailSheet
+                    if (curSheet?.playlistId == playlistId) {
+                        val pl = _ui.value.playlists.firstOrNull { it.id == playlistId }
+                            ?: PlaylistSummary(id = playlistId, name = curSheet.title)
+                        openPlaylist(pl)
+                    }
+                    refreshCollections()
+                    _ui.update { it.copy(statusMessage = "Lagu dihapus dari playlist.") }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus dari playlist") }
+                }
+        }
+    }
+
+    fun playTracksShuffled(tracks: List<PlayerTrack>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        playTracks(shuffled, 0)
     }
 
     private fun loadVaultQuota() {
@@ -750,9 +980,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { s ->
                     fun upd(list: List<PlayerTrack>) =
                         list.map { if (it.id == track.id) it.copy(favorite = nextFav) else it }
+                    val nextFavList = if (nextFav) {
+                        val updatedTrack = track.copy(favorite = true)
+                        listOf(updatedTrack) + s.favoriteTracks.filterNot { it.id == track.id }
+                    } else {
+                        s.favoriteTracks.filterNot { it.id == track.id }
+                    }
                     s.copy(
                         serverTracks = upd(s.serverTracks),
                         visibleTracks = upd(s.visibleTracks),
+                        favoriteTracks = nextFavList,
                         detailSheet = s.detailSheet?.let { d -> d.copy(tracks = upd(d.tracks)) },
                         player = s.player.copy(
                             currentTrack = s.player.currentTrack?.let {
@@ -867,6 +1104,132 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { s ->
             s.copy(offlineDownloads = s.offlineDownloads.filterNot { it.track.id == trackId })
         }
+        lastProgressSample.remove(trackId)
+    }
+
+    fun cancelAllPendingDownloads() {
+        _ui.update { s ->
+            s.copy(
+                offlineDownloads = s.offlineDownloads.filter {
+                    it.stage == DownloadStage.DOWNLOADING || it.stage == DownloadStage.EXPORTING
+                },
+            )
+        }
+    }
+
+    fun downloadTracksOfflineBatch(tracks: List<PlayerTrack>) {
+        val cachedIds = _ui.value.cachedTrackIds
+        val existingIds = _ui.value.offlineDownloads
+            .filter { it.stage != DownloadStage.FAILED }
+            .mapTo(HashSet()) { it.track.id }
+        val toQueue = tracks.filter { t ->
+            !t.id.startsWith("local::") && !cachedIds.contains(t.id) && !existingIds.contains(t.id)
+        }
+        if (toQueue.isEmpty()) {
+            _ui.update { it.copy(statusMessage = "Semua lagu sudah tersimpan offline.") }
+            return
+        }
+        _ui.update { s ->
+            val cleaned = s.offlineDownloads.filterNot { d -> toQueue.any { it.id == d.track.id } }
+            val added = toQueue.map { t ->
+                OfflineDownloadTask(
+                    track = t,
+                    stage = DownloadStage.QUEUED,
+                    totalBytes = t.sizeBytes.coerceAtLeast(0L),
+                )
+            }
+            s.copy(
+                offlineDownloads = cleaned + added,
+                statusMessage = "${toQueue.size} lagu dimasukkan ke antrean offline.",
+            )
+        }
+        ensureDownloadWorkerRunning()
+    }
+
+    private fun ensureDownloadWorkerRunning() {
+        if (downloadWorkerJob?.isActive == true) return
+        downloadWorkerJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val nextTask = _ui.value.offlineDownloads.firstOrNull { it.stage == DownloadStage.QUEUED }
+                    ?: break
+                val track = nextTask.track
+                if (_ui.value.cachedTrackIds.contains(track.id)) {
+                    _ui.update { s ->
+                        s.copy(offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id })
+                    }
+                    continue
+                }
+                _ui.update { s ->
+                    s.copy(
+                        offlineDownloads = s.offlineDownloads.map {
+                            if (it.track.id == track.id) {
+                                it.copy(
+                                    stage = DownloadStage.DOWNLOADING,
+                                    downloadedBytes = 0L,
+                                    totalBytes = track.sizeBytes.coerceAtLeast(0L),
+                                    bytesPerSec = 0L,
+                                    errorMessage = null,
+                                )
+                            } else it
+                        },
+                    )
+                }
+                executeSingleOfflineDownload(track)
+            }
+        }
+    }
+
+    private fun executeSingleOfflineDownload(track: PlayerTrack) {
+        BanksalNativeBridge.toggleCache(track)
+            .onSuccess { cached ->
+                if (cached) {
+                    _ui.update { s ->
+                        s.copy(
+                            offlineDownloads = s.offlineDownloads.map {
+                                if (it.track.id == track.id) it.copy(stage = DownloadStage.EXPORTING) else it
+                            },
+                        )
+                    }
+                    val savedPath = BanksalNativeBridge.getCachedTrackPath(track.id)
+                    if (!savedPath.isNullOrBlank()) {
+                        val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
+                            getApplication(),
+                            savedPath,
+                            track,
+                        )
+                        if (!exported.isNullOrBlank() && exported != savedPath) {
+                            BanksalNativeBridge.updateCachedTrackPath(track.id, exported)
+                        }
+                    }
+                }
+                lastProgressSample.remove(track.id)
+                refreshOffline()
+                _ui.update { s ->
+                    s.copy(
+                        offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id },
+                        statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari offline.",
+                    )
+                }
+            }
+            .onFailure { err ->
+                lastProgressSample.remove(track.id)
+                _ui.update { s ->
+                    val exists = s.offlineDownloads.any { it.track.id == track.id }
+                    val nextTasks = if (exists) {
+                        s.offlineDownloads.map {
+                            if (it.track.id == track.id) {
+                                it.copy(stage = DownloadStage.FAILED, errorMessage = err.message)
+                            } else it
+                        }
+                    } else {
+                        s.offlineDownloads + OfflineDownloadTask(track, DownloadStage.FAILED, err.message)
+                    }
+                    s.copy(
+                        offlineDownloads = nextTasks,
+                        statusMessage = "Gagal menyimpan offline: ${err.message}",
+                    )
+                }
+            }
     }
 
     fun toggleCache(track: PlayerTrack) {
@@ -883,68 +1246,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { s ->
                 val cleaned = s.offlineDownloads.filterNot { it.track.id == track.id }
                 s.copy(
-                    offlineDownloads = cleaned + OfflineDownloadTask(track, DownloadStage.DOWNLOADING),
+                    offlineDownloads = cleaned + OfflineDownloadTask(
+                        track = track,
+                        stage = DownloadStage.QUEUED,
+                        totalBytes = track.sizeBytes.coerceAtLeast(0L),
+                    ),
                     statusMessage = "Mengunduh ${track.title} untuk offline...",
                 )
             }
-        } else {
-            _ui.update { it.copy(statusMessage = "Menghapus ${track.title} dari offline...") }
+            ensureDownloadWorkerRunning()
+            return
         }
 
+        _ui.update { it.copy(statusMessage = "Menghapus ${track.title} dari offline...") }
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.toggleCache(track)
-                .onSuccess { cached ->
-                    if (cached) {
-                        _ui.update { s ->
-                            s.copy(
-                                offlineDownloads = s.offlineDownloads.map {
-                                    if (it.track.id == track.id) it.copy(stage = DownloadStage.EXPORTING) else it
-                                },
-                            )
-                        }
-                        val savedPath = BanksalNativeBridge.getCachedTrackPath(track.id)
-                        if (!savedPath.isNullOrBlank()) {
-                            val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
-                                getApplication(),
-                                savedPath,
-                                track,
-                            )
-                            if (!exported.isNullOrBlank() && exported != savedPath) {
-                                BanksalNativeBridge.updateCachedTrackPath(track.id, exported)
-                            }
-                        }
-                    } else if (!existingPath.isNullOrBlank()) {
+                .onSuccess {
+                    if (!existingPath.isNullOrBlank()) {
                         OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
                     }
                     refreshOffline()
-                    _ui.update { s ->
-                        s.copy(
-                            offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id },
-                            statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari penyimpanan offline.",
-                        )
-                    }
+                    _ui.update { it.copy(statusMessage = "${track.title} dihapus dari penyimpanan offline.") }
                 }
                 .onFailure { err ->
-                    _ui.update { s ->
-                        val nextTasks = if (willDownload) {
-                            val exists = s.offlineDownloads.any { it.track.id == track.id }
-                            if (exists) {
-                                s.offlineDownloads.map {
-                                    if (it.track.id == track.id) {
-                                        it.copy(stage = DownloadStage.FAILED, errorMessage = err.message)
-                                    } else it
-                                }
-                            } else {
-                                s.offlineDownloads + OfflineDownloadTask(track, DownloadStage.FAILED, err.message)
-                            }
-                        } else {
-                            s.offlineDownloads.filterNot { it.track.id == track.id }
-                        }
-                        s.copy(
-                            offlineDownloads = nextTasks,
-                            statusMessage = "Gagal menyimpan offline: ${err.message}",
-                        )
-                    }
+                    _ui.update { it.copy(statusMessage = "Gagal menghapus offline: ${err.message}") }
                 }
         }
     }
@@ -968,7 +1293,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCache() {
+        val paths = _ui.value.offlineEntries.map { it.localPath }.filter { it.isNotBlank() }
         viewModelScope.launch(Dispatchers.IO) {
+            for (p in paths) {
+                OfflineMusicStorage.deletePublicMusicEntry(getApplication(), p)
+            }
             BanksalNativeBridge.clearCache().onSuccess { off ->
                 _ui.update {
                     it.copy(

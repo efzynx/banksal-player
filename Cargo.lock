@@ -498,7 +498,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "banksal-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "alsa",
  "alsa-sys",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "banksal-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "banksal-core",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "banksal-mobile-ffi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "banksal-core",

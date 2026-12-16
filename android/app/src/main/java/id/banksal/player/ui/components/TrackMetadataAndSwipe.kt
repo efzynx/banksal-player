@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -259,6 +260,7 @@ fun TrackMetadataDialog(
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -419,6 +421,26 @@ fun TrackMetadataDialog(
                         Text(str.swipePlayNextLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     if (!isLocal) {
+                        if (onAddToPlaylist != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onAddToPlaylist()
+                                },
+                                modifier = Modifier.height(40.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, c.accentBorder),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                            ) {
+                                Text(
+                                    text = "+ Playlist",
+                                    color = c.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 onToggleOffline()

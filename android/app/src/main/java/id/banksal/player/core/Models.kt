@@ -55,6 +55,7 @@ data class AppSettings(
     @SerialName("local_music_folder") val localMusicFolder: String = "/storage/emulated/0/Music",
     @SerialName("local_skip_short_enabled") val localSkipShortEnabled: Boolean = true,
     @SerialName("local_min_duration_secs") val localMinDurationSecs: Int = 45,
+    @SerialName("local_skip_banksal_folder") val localSkipBanksalFolder: Boolean = true,
     val language: String = "system",
     @SerialName("auto_lyrics_enabled") val autoLyricsEnabled: Boolean = true,
     @SerialName("color_scheme") val colorScheme: String = "amber",
@@ -63,7 +64,7 @@ data class AppSettings(
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.2.1",
+    val version: String = "0.2.2",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -173,6 +174,27 @@ data class OfflinePayload(
 )
 
 @Serializable
+data class DownloadProgressItem(
+    @SerialName("downloaded_bytes") val downloadedBytes: Long = 0,
+    @SerialName("total_bytes") val totalBytes: Long = 0,
+)
+
+@Serializable
+data class PlaylistSummary(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+)
+
+@Serializable
+data class PlaylistDetailPayload(
+    val playlist: PlaylistSummary = PlaylistSummary(),
+    val tracks: List<PlayerTrack> = emptyList(),
+)
+
+@Serializable
 data class DacDeviceInfo(
     @SerialName("hw_id") val hwId: String = "",
     val name: String = "",
@@ -244,6 +266,16 @@ fun formatBytes(bytes: Long): String {
     return when {
         b >= 1_073_741_824L -> "%.1f GB".format(b / 1_073_741_824.0)
         b >= 1_048_576L -> "%.0f MB".format(b / 1_048_576.0)
+        b >= 1024L -> "%.0f KB".format(b / 1024.0)
+        else -> "$b B"
+    }
+}
+
+fun formatBytesPrecise(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b >= 1_073_741_824L -> "%.2f GB".format(b / 1_073_741_824.0)
+        b >= 1_048_576L -> "%.1f MB".format(b / 1_048_576.0)
         b >= 1024L -> "%.0f KB".format(b / 1024.0)
         else -> "$b B"
     }

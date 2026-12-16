@@ -3,7 +3,7 @@
 //! Seluruh mesin audio (`symphonia`, USB-OTG Direct UAC1/UAC2, Oboe/AAudio), API client,
 //! SQLite offline cache, dan pemindai musik lokal berjalan 100% di `banksal-core`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -12,11 +12,17 @@ use anyhow::{anyhow, Context};
 use banksal_core::{
     AlbumSummary, AppSettings, ArtistSummary, AudioEngine, AudioInput, AudioSnapshot,
     BanksalClient, CachedTrackEntry, DacDeviceInfo, LocalStore, LyricLine, PlaybackStatus,
-    PlayerTrack, SavedAccount, VaultQuota,
+    PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount, VaultQuota,
 };
 use serde::Serialize;
 
 // ── State Global Mobile Core ────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+struct DownloadProgressItem {
+    downloaded_bytes: u64,
+    total_bytes: u64,
+}
 
 struct MobileCore {
     rt: Arc<tokio::runtime::Runtime>,
@@ -26,6 +32,7 @@ struct MobileCore {
     account: Mutex<Option<SavedAccount>>,
     settings: Mutex<AppSettings>,
     playback: Mutex<PlaybackState>,
+    download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
 }
 
 #[derive(Default)]
@@ -156,6 +163,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             account: Mutex::new(None),
             settings: Mutex::new(settings),
             playback: Mutex::new(PlaybackState::default()),
+            download_progress: Mutex::new(HashMap::new()),
         });
         let _ = CORE.set(created.clone());
         spawn_background_supervisor(created.clone());
@@ -694,12 +702,18 @@ pub fn op_scan_local_music(mode: &str, custom_folders: &str, min_secs: u32) -> S
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let skip_banksal = core.settings.lock().unwrap().local_skip_banksal_folder;
     let roots = if mode.eq_ignore_ascii_case("custom") {
         banksal_core::local_music::parse_custom_folders(custom_folders)
     } else {
         banksal_core::local_music::default_auto_music_dirs()
     };
-    let tracks = banksal_core::local_music::scan_local_music(&roots, min_secs, Some(&core.store));
+    let tracks = banksal_core::local_music::scan_local_music_with_options(
+        &roots,
+        min_secs,
+        skip_banksal,
+        Some(&core.store),
+    );
     ok_json(tracks)
 }
 
@@ -1205,14 +1219,166 @@ pub fn op_toggle_cache(track_json: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let tid = track.id.clone();
+    let expected_hint = track.size_bytes.max(0) as u64;
+    if let Ok(mut map) = core.download_progress.lock() {
+        map.insert(
+            tid.clone(),
+            DownloadProgressItem {
+                downloaded_bytes: 0,
+                total_bytes: expected_hint,
+            },
+        );
+    }
+    let core_prog = core.clone();
+    let tid_prog = tid.clone();
     let res = core.rt.block_on(async {
         let stream = cli.track_stream(&track.id).await?;
-        let bytes = cli.download_stream_bytes(&stream).await?;
+        let bytes = cli
+            .download_stream_bytes_with_progress(&stream, |dl, tot| {
+                let total = if tot > 0 { tot } else { expected_hint };
+                if let Ok(mut map) = core_prog.download_progress.lock() {
+                    map.insert(
+                        tid_prog.clone(),
+                        DownloadProgressItem {
+                            downloaded_bytes: dl,
+                            total_bytes: total,
+                        },
+                    );
+                }
+            })
+            .await?;
         core.store.store_cached_audio(&track, &bytes)?;
         Ok::<_, anyhow::Error>(true)
     });
+    if let Ok(mut map) = core.download_progress.lock() {
+        map.remove(&tid);
+    }
     match res {
         Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_get_download_progress() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let snap = core
+        .download_progress
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    ok_json(snap)
+}
+
+pub fn op_list_favorites() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return ok_json(Vec::<PlayerTrack>::new());
+    };
+    match core.rt.block_on(cli.list_favorites()) {
+        Ok(res) => ok_json(res.tracks),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_list_playlists() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return ok_json(Vec::<PlaylistSummary>::new());
+    };
+    match core.rt.block_on(cli.list_playlists()) {
+        Ok(res) => ok_json(res.playlists),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_get_playlist(id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.get_playlist(id)) {
+        Ok(detail) => ok_json(PlaylistDetailResponse {
+            playlist: detail.playlist,
+            tracks: detail.tracks,
+        }),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_create_playlist(name: &str, description: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    if name.trim().is_empty() {
+        return err_json("Nama playlist tidak boleh kosong");
+    }
+    match core.rt.block_on(cli.create_playlist(name, description)) {
+        Ok(pl) => ok_json(pl),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_delete_playlist(id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.delete_playlist(id)) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_add_track_to_playlist(playlist_id: &str, track_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.add_track_to_playlist(playlist_id, track_id)) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_remove_track_from_playlist(playlist_id: &str, position: i32) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    if position < 0 {
+        return err_json("Posisi lagu tidak valid");
+    }
+    match core
+        .rt
+        .block_on(cli.remove_track_from_playlist(playlist_id, position as usize))
+    {
+        Ok(()) => ok_json(true),
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -1766,6 +1932,85 @@ mod android_jni {
         _cls: JClass<'_>,
     ) -> jstring {
         ret_str(&env, op_clear_cache())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetDownloadProgress(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_get_download_progress())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListFavorites(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_list_favorites())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListPlaylists(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_list_playlists())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetPlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+    ) -> jstring {
+        let pid = jstr(&mut env, id);
+        ret_str(&env, op_get_playlist(&pid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCreatePlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        name: JString<'_>,
+        description: JString<'_>,
+    ) -> jstring {
+        let nm = jstr(&mut env, name);
+        let desc = jstr(&mut env, description);
+        ret_str(&env, op_create_playlist(&nm, &desc))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeletePlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+    ) -> jstring {
+        let pid = jstr(&mut env, id);
+        ret_str(&env, op_delete_playlist(&pid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeAddTrackToPlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        playlist_id: JString<'_>,
+        track_id: JString<'_>,
+    ) -> jstring {
+        let pid = jstr(&mut env, playlist_id);
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_add_track_to_playlist(&pid, &tid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRemoveTrackFromPlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        playlist_id: JString<'_>,
+        position: jint,
+    ) -> jstring {
+        let pid = jstr(&mut env, playlist_id);
+        ret_str(&env, op_remove_track_from_playlist(&pid, position))
     }
 }
 
