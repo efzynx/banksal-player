@@ -91,10 +91,18 @@ jobs:
         run: |
           export BANKSAL_KEYSTORE_PATH="/tmp/banksal-ci.jks"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ]; then
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${BANKSAL_KEYSTORE_PATH}"
+            CLEAN_B64="$(printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]')"
+            if ! printf '%s' "${CLEAN_B64}" | base64 -d > "${BANKSAL_KEYSTORE_PATH}" 2>/dev/null; then
+              echo "::error::Secret ANDROID_KEYSTORE_BASE64 bukan string Base64 yang valid (panjang bersih: ${#CLEAN_B64} karakter). Generate ulang dengan: base64 -w 0 banksal-release.jks"
+              exit 1
+            fi
             export BANKSAL_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
             export BANKSAL_KEY_ALIAS="${ANDROID_KEY_ALIAS:-banksal}"
             export BANKSAL_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-${ANDROID_KEYSTORE_PASSWORD}}"
+            if ! keytool -list -keystore "${BANKSAL_KEYSTORE_PATH}" -storepass "${BANKSAL_KEYSTORE_PASSWORD}" >/dev/null 2>&1; then
+              echo "::error::File keystore hasil decode tidak valid atau ANDROID_KEYSTORE_PASSWORD salah. Pastikan isi secret adalah hasil base64 dari file .jks/.keystore."
+              exit 1
+            fi
           else
             EPHEMERAL_KS_PASS="$(openssl rand -hex 16)"
             export BANKSAL_KEYSTORE_PASSWORD="${EPHEMERAL_KS_PASS}"
