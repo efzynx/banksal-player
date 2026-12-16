@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -97,7 +99,9 @@ import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
 import id.banksal.player.ui.theme.CoverColorExtractor
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private enum class NowPlayingPanel { WHEEL, QUEUE, LYRICS }
 
@@ -120,6 +124,7 @@ fun NowPlayingSheet(
     onPlayQueueIndex: (Int) -> Unit,
     onSwitchLyricsSource: (String) -> Unit = {},
     onInspectTrack: (PlayerTrack) -> Unit = {},
+    onAddToPlaylist: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -488,6 +493,7 @@ fun NowPlayingSheet(
                             onToggleRepeat = onToggleRepeat,
                             onToggleFavorite = { track?.let(onToggleFavorite) },
                             onToggleCache = { track?.let(onToggleCache) },
+                            onAddToPlaylist = { track?.let(onAddToPlaylist) },
                             onOpenLyrics = {
                                 utilityMode = false
                                 panel = NowPlayingPanel.LYRICS
@@ -583,6 +589,7 @@ private fun ClickWheelDial(
     onToggleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleCache: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
@@ -648,33 +655,40 @@ private fun ClickWheelDial(
                     }
                 }
             } else {
-                // 5 Utility controls: Repeat, Favorit, Lirik, Offline, Antrean
+                // 6 Utility controls tersusun simetris heksagonal mengelilingi tombol tengah:
+                // Atas: Repeat | Kanan-Atas: Lirik | Kanan-Bawah: Antrean
+                // Bawah: Tambah ke Playlist | Kiri-Bawah: Offline | Kiri-Atas: Favorit
+                val r = 74.0
+                fun hexOffset(deg: Double): Modifier {
+                    val rad = Math.toRadians(deg)
+                    return Modifier.offset(x = (r * cos(rad)).dp, y = (r * sin(rad)).dp)
+                }
+
                 WheelIconAction(
                     icon = Icons.Rounded.Repeat,
                     contentDescription = "Ulangi",
                     active = repeatOn,
                     onClick = onToggleRepeat,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 14.dp),
-                )
-                WheelIconAction(
-                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Favorit",
-                    active = isFavorite,
-                    enabled = canFavoriteOrCache,
-                    onClick = onToggleFavorite,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 16.dp),
+                    modifier = hexOffset(-90.0),
                 )
                 WheelIconAction(
                     icon = Icons.Rounded.Lyrics,
                     contentDescription = "Lirik",
                     onClick = onOpenLyrics,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 16.dp),
+                    modifier = hexOffset(-30.0),
+                )
+                WheelIconAction(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Antrean",
+                    onClick = onOpenQueue,
+                    modifier = hexOffset(30.0),
+                )
+                WheelIconAction(
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    contentDescription = "Tambah ke Playlist",
+                    enabled = canFavoriteOrCache,
+                    onClick = onAddToPlaylist,
+                    modifier = hexOffset(90.0),
                 )
                 WheelIconAction(
                     icon = if (isCached) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
@@ -682,17 +696,15 @@ private fun ClickWheelDial(
                     active = isCached,
                     enabled = canFavoriteOrCache,
                     onClick = onToggleCache,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 42.dp, bottom = 22.dp),
+                    modifier = hexOffset(150.0),
                 )
                 WheelIconAction(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Antrean",
-                    onClick = onOpenQueue,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 42.dp, bottom = 22.dp),
+                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorit",
+                    active = isFavorite,
+                    enabled = canFavoriteOrCache,
+                    onClick = onToggleFavorite,
+                    modifier = hexOffset(-150.0),
                 )
             }
 

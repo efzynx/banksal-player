@@ -24,6 +24,42 @@ struct DownloadProgressItem {
     total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+struct UploadProgressItem {
+    filename: String,
+    uploaded_bytes: u64,
+    total_bytes: u64,
+    stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct TopArtistStat {
+    artist: String,
+    plays: i64,
+    ratio: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct TopSongStat {
+    track: PlayerTrack,
+    plays: i64,
+    ratio: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct ProfileStatsPayload {
+    total_plays: i64,
+    unique_tracks: i64,
+    total_listen_ms: i64,
+    unique_artists: i64,
+    hires_pct: i32,
+    top_album: String,
+    top_album_artist: String,
+    top_album_plays: i64,
+    top_artists: Vec<TopArtistStat>,
+    top_songs: Vec<TopSongStat>,
+}
+
 struct MobileCore {
     rt: Arc<tokio::runtime::Runtime>,
     store: Arc<LocalStore>,
@@ -33,6 +69,7 @@ struct MobileCore {
     settings: Mutex<AppSettings>,
     playback: Mutex<PlaybackState>,
     download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
+    upload_progress: Mutex<Option<UploadProgressItem>>,
 }
 
 #[derive(Default)]
@@ -164,6 +201,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             settings: Mutex::new(settings),
             playback: Mutex::new(PlaybackState::default()),
             download_progress: Mutex::new(HashMap::new()),
+            upload_progress: Mutex::new(None),
         });
         let _ = CORE.set(created.clone());
         spawn_background_supervisor(created.clone());
@@ -1383,6 +1421,248 @@ pub fn op_remove_track_from_playlist(playlist_id: &str, position: i32) -> String
     }
 }
 
+// ── Fase 6: Multi-Akun, Statistik Profil Nyata & Upload Personal Vault ──────
+
+pub fn op_list_accounts() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let list = core.store.list_accounts().unwrap_or_default();
+    ok_json(list)
+}
+
+pub fn op_switch_account(account_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    // Hentikan pemutaran lagu aktif secara bersih saat berpindah akun
+    core.audio.stop();
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.queue.clear();
+        pb.queue_index = None;
+        pb.shuffle_order.clear();
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.last_ended_gen = None;
+        pb.released_resume_pos_ms = None;
+    }
+    match core.store.switch_active_account(account_id) {
+        Ok(Some(acct)) => {
+            if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
+                *core.client.lock().unwrap() = Some(cli);
+                *core.account.lock().unwrap() = Some(acct.clone());
+                ok_json(acct)
+            } else {
+                err_json("URL server pada akun tersimpan tidak valid")
+            }
+        }
+        Ok(None) => err_json("Akun tidak ditemukan"),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_remove_account(account_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let is_removing_active = core
+        .account
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|a| a.id == account_id)
+        .unwrap_or(false);
+    if is_removing_active {
+        core.audio.stop();
+        *core.client.lock().unwrap() = None;
+        *core.account.lock().unwrap() = None;
+    }
+    if let Err(e) = core.store.remove_account(account_id) {
+        return err_json(e.to_string());
+    }
+    let remaining = core.store.list_accounts().unwrap_or_default();
+    ok_json(remaining)
+}
+
+pub fn op_get_profile_stats() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return ok_json(ProfileStatsPayload::default());
+    };
+    let items = match core.rt.block_on(cli.list_history(500)) {
+        Ok(resp) => resp.history,
+        Err(e) => return err_json(e.to_string()),
+    };
+
+    let total_plays = items.len() as i64;
+    if total_plays == 0 {
+        return ok_json(ProfileStatsPayload::default());
+    }
+
+    let mut total_listen_ms: i64 = 0;
+    let mut hires_plays: i64 = 0;
+    let mut artist_counts: HashMap<String, (String, i64)> = HashMap::new();
+    let mut album_counts: HashMap<String, (String, String, i64)> = HashMap::new();
+    let mut song_counts: HashMap<String, (PlayerTrack, i64)> = HashMap::new();
+
+    for it in items {
+        let trk = it.track;
+        let dur = if it.duration_played_ms > 0 {
+            it.duration_played_ms
+        } else {
+            trk.duration_ms.max(0)
+        };
+        total_listen_ms += dur;
+        if trk.is_hi_res() {
+            hires_plays += 1;
+        }
+
+        let artist_disp = if trk.artist.trim().is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            trk.artist.trim().to_string()
+        };
+        let a_key = artist_disp.to_lowercase();
+        artist_counts
+            .entry(a_key)
+            .and_modify(|e| e.1 += 1)
+            .or_insert((artist_disp.clone(), 1));
+
+        let album_disp = if trk.album.trim().is_empty() {
+            "Single / Tanpa Album".to_string()
+        } else {
+            trk.album.trim().to_string()
+        };
+        let alb_key = format!("{}::{}", artist_disp.to_lowercase(), album_disp.to_lowercase());
+        album_counts
+            .entry(alb_key)
+            .and_modify(|e| e.2 += 1)
+            .or_insert((album_disp, artist_disp, 1));
+
+        let sid = trk.id.clone();
+        song_counts
+            .entry(sid)
+            .and_modify(|e| e.1 += 1)
+            .or_insert((trk, 1));
+    }
+
+    let unique_artists = artist_counts.len() as i64;
+    let unique_tracks = song_counts.len() as i64;
+    let hires_pct = ((hires_plays * 100) / total_plays.max(1)) as i32;
+
+    let mut artist_vec: Vec<(String, i64)> = artist_counts.into_values().collect();
+    artist_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let max_art = artist_vec.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
+    let top_artists: Vec<TopArtistStat> = artist_vec
+        .into_iter()
+        .take(8)
+        .map(|(artist, plays)| TopArtistStat {
+            artist,
+            plays,
+            ratio: (plays as f32 / max_art).clamp(0.08, 1.0),
+        })
+        .collect();
+
+    let mut song_vec: Vec<(PlayerTrack, i64)> = song_counts.into_values().collect();
+    song_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let max_song = song_vec.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
+    let top_songs: Vec<TopSongStat> = song_vec
+        .into_iter()
+        .take(10)
+        .map(|(track, plays)| TopSongStat {
+            track,
+            plays,
+            ratio: (plays as f32 / max_song).clamp(0.08, 1.0),
+        })
+        .collect();
+
+    let mut alb_vec: Vec<(String, String, i64)> = album_counts.into_values().collect();
+    alb_vec.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let (top_album, top_album_artist, top_album_plays) = alb_vec
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| ("—".into(), "".into(), 0));
+
+    ok_json(ProfileStatsPayload {
+        total_plays,
+        unique_tracks,
+        total_listen_ms,
+        unique_artists,
+        hires_pct,
+        top_album,
+        top_album_artist,
+        top_album_plays,
+        top_artists,
+        top_songs,
+    })
+}
+
+pub fn op_upload_vault_file(local_path: &str, filename: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let path = PathBuf::from(local_path);
+    let fname = filename.trim().to_string();
+    if fname.is_empty() {
+        return err_json("Nama berkas tidak valid");
+    }
+    let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut up) = core.upload_progress.lock() {
+        *up = Some(UploadProgressItem {
+            filename: fname.clone(),
+            uploaded_bytes: 0,
+            total_bytes: total_hint,
+            stage: "uploading".to_string(),
+        });
+    }
+    let core_prog = core.clone();
+    let fname_prog = fname.clone();
+    let res = core.rt.block_on(cli.upload_vault_file_with_progress(
+        &path,
+        &fname,
+        |sent, tot, stage| {
+            if let Ok(mut up) = core_prog.upload_progress.lock() {
+                *up = Some(UploadProgressItem {
+                    filename: fname_prog.clone(),
+                    uploaded_bytes: sent,
+                    total_bytes: tot,
+                    stage: stage.to_string(),
+                });
+            }
+        },
+    ));
+    if let Ok(mut up) = core.upload_progress.lock() {
+        *up = None;
+    }
+    match res {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_get_upload_progress() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let snap = core
+        .upload_progress
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    ok_json(snap)
+}
+
 pub fn op_enqueue_next(track_json: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -2011,6 +2291,62 @@ mod android_jni {
     ) -> jstring {
         let pid = jstr(&mut env, playlist_id);
         ret_str(&env, op_remove_track_from_playlist(&pid, position))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListAccounts(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_list_accounts())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSwitchAccount(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+    ) -> jstring {
+        let aid = jstr(&mut env, account_id);
+        ret_str(&env, op_switch_account(&aid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRemoveAccount(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+    ) -> jstring {
+        let aid = jstr(&mut env, account_id);
+        ret_str(&env, op_remove_account(&aid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetProfileStats(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_get_profile_stats())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUploadVaultFile(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        local_path: JString<'_>,
+        filename: JString<'_>,
+    ) -> jstring {
+        let lp = jstr(&mut env, local_path);
+        let fnm = jstr(&mut env, filename);
+        ret_str(&env, op_upload_vault_file(&lp, &fnm))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetUploadProgress(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_get_upload_progress())
     }
 }
 

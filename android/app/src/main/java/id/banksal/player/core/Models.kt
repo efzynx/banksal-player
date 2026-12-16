@@ -64,7 +64,7 @@ data class AppSettings(
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.2.2",
+    val version: String = "0.3.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -195,6 +195,42 @@ data class PlaylistDetailPayload(
 )
 
 @Serializable
+data class UploadProgressItem(
+    val filename: String = "",
+    @SerialName("uploaded_bytes") val uploadedBytes: Long = 0,
+    @SerialName("total_bytes") val totalBytes: Long = 0,
+    val stage: String = "uploading",
+)
+
+@Serializable
+data class TopArtistStat(
+    val artist: String = "",
+    val plays: Long = 0,
+    val ratio: Float = 0f,
+)
+
+@Serializable
+data class TopSongStat(
+    val track: PlayerTrack = PlayerTrack(),
+    val plays: Long = 0,
+    val ratio: Float = 0f,
+)
+
+@Serializable
+data class ProfileStatsPayload(
+    @SerialName("total_plays") val totalPlays: Long = 0,
+    @SerialName("unique_tracks") val uniqueTracks: Long = 0,
+    @SerialName("total_listen_ms") val totalListenMs: Long = 0,
+    @SerialName("unique_artists") val uniqueArtists: Long = 0,
+    @SerialName("hires_pct") val hiresPct: Int = 0,
+    @SerialName("top_album") val topAlbum: String = "—",
+    @SerialName("top_album_artist") val topAlbumArtist: String = "",
+    @SerialName("top_album_plays") val topAlbumPlays: Long = 0,
+    @SerialName("top_artists") val topArtists: List<TopArtistStat> = emptyList(),
+    @SerialName("top_songs") val topSongs: List<TopSongStat> = emptyList(),
+)
+
+@Serializable
 data class DacDeviceInfo(
     @SerialName("hw_id") val hwId: String = "",
     val name: String = "",
@@ -289,5 +325,16 @@ fun formatHzKhz(hz: Int): String {
         "${rounded.toInt()} kHz"
     } else {
         "%.1f kHz".format(khz)
+    }
+}
+
+fun formatListenDuration(totalMs: Long, isEnglish: Boolean = false): String {
+    val mins = (totalMs.coerceAtLeast(0L) / 60_000L)
+    return if (mins >= 60L) {
+        val h = mins / 60L
+        val m = mins % 60L
+        if (isEnglish) "${h}h ${m}m" else "${h}j ${m}m"
+    } else {
+        "${mins}m"
     }
 }

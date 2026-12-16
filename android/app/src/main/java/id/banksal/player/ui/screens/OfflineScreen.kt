@@ -67,6 +67,7 @@ fun OfflineScreen(
     onEnqueueNext: (PlayerTrack) -> Unit = {},
     onDismissDownload: (String) -> Unit = {},
     onCancelPendingDownloads: () -> Unit = {},
+    onAddToPlaylist: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -236,6 +237,9 @@ fun OfflineScreen(
                         onInspect = { onInspectTrack(track) },
                         onEnqueueNext = { onEnqueueNext(track) },
                         onToggleOffline = { onRemoveOffline(track.id) },
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        trackTitle = track.title,
+                        trackArtist = track.artist,
                         isOfflineRemoveOnly = true,
                     ) {
                         BanksalCard(

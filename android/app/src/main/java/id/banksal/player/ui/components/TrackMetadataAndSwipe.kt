@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -42,8 +44,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,9 +72,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Wadah baris lagu berbasis gestur geser kanan & kiri (khusus Android, menggantikan tombol titik tiga):
- * - Geser Kanan: menampilkan aksi cepat **Inspeksi Metadata** & **Favorit**
- * - Geser Kiri: menampilkan aksi cepat **Antrekan Berikutnya** & **Simpan/Hapus Offline**
+ * Wadah baris lagu berbasis gestur geser kanan & kiri (khusus Android, tanpa tombol titik tiga):
+ * - Geser Kanan: menampilkan 1 tombol **Aksi** yang membuka menu lengkap (Tambah ke Playlist,
+ *   Favorit, Antrekan Berikutnya, Simpan/Hapus Offline, Inspeksi Metadata).
+ * - Geser Kiri: menampilkan 1 tombol cepat (**Antrekan**, atau **Hapus** di layar Offline).
  */
 @Composable
 fun SwipeableTrackContainer(
@@ -80,20 +86,25 @@ fun SwipeableTrackContainer(
     onEnqueueNext: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
     onToggleOffline: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    trackTitle: String = "",
+    trackArtist: String = "",
     isOfflineRemoveOnly: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val isEn = str.cancelBtn == "Cancel"
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
     val hasFavAction = !isLocal && onToggleFavorite != null
     val hasOfflineAction = (!isLocal || isOfflineRemoveOnly) && onToggleOffline != null
-    val rightRevealWidthPx = with(density) { (if (hasFavAction) 136.dp else 72.dp).toPx() }
-    val leftRevealWidthPx = with(density) { (if (hasOfflineAction) 136.dp else 72.dp).toPx() }
+    val hasPlaylistAction = !isLocal && onAddToPlaylist != null
+    val revealWidthPx = with(density) { 78.dp.toPx() }
 
     val offsetX = remember { Animatable(0f) }
+    var showActionsMenu by remember { mutableStateOf(false) }
 
     fun closeSwipe() {
         scope.launch {
@@ -107,75 +118,57 @@ fun SwipeableTrackContainer(
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(15.dp)),
     ) {
-        // Latar kiri (terbuka saat digeser ke KANAN -> Inspeksi & Favorit)
+        // Latar kiri (terbuka saat digeser ke KANAN -> 1 tombol "Aksi" membuka menu lengkap)
         if (offsetX.value > 2f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
                     .padding(end = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SwipeActionButton(
-                    icon = Icons.Rounded.Info,
-                    label = str.swipeInspectLabel,
+                    icon = Icons.Rounded.MoreHoriz,
+                    label = if (isEn) "Actions" else "Aksi",
                     bg = c.accentSoft,
                     fg = c.accent,
                     onClick = {
                         closeSwipe()
-                        onInspect()
+                        showActionsMenu = true
                     },
                 )
-                if (hasFavAction) {
-                    SwipeActionButton(
-                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        label = str.swipeFavoriteLabel,
-                        bg = if (isFavorite) c.accent else c.base,
-                        fg = if (isFavorite) c.onPrimary else c.ink,
-                        onClick = {
-                            closeSwipe()
-                            onToggleFavorite?.invoke()
-                        },
-                    )
-                }
             }
         }
 
-        // Latar kanan (terbuka saat digeser ke KIRI -> Antrekan & Offline)
+        // Latar kanan (terbuka saat digeser ke KIRI -> 1 tombol cepat Antrekan / Hapus)
         if (offsetX.value < -2f) {
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
                     .padding(start = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SwipeActionButton(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    label = str.swipePlayNextLabel,
-                    bg = c.base,
-                    fg = c.ink,
-                    onClick = {
-                        closeSwipe()
-                        onEnqueueNext()
-                    },
-                )
-                if (hasOfflineAction) {
-                    val offlineIcon = when {
-                        isOfflineRemoveOnly -> Icons.Rounded.DeleteOutline
-                        isCached -> Icons.Rounded.CheckCircle
-                        else -> Icons.Rounded.Download
-                    }
+                if (isOfflineRemoveOnly && hasOfflineAction) {
                     SwipeActionButton(
-                        icon = offlineIcon,
-                        label = if (isOfflineRemoveOnly) (if (str.cancelBtn == "Cancel") "Remove" else "Hapus") else str.swipeOfflineLabel,
-                        bg = if (isOfflineRemoveOnly) c.errorBg else if (isCached) c.vaultSoft else c.vault,
-                        fg = if (isOfflineRemoveOnly) c.onError else if (isCached) c.vault else c.onPrimary,
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = if (isEn) "Remove" else "Hapus",
+                        bg = c.errorBg,
+                        fg = c.onError,
                         onClick = {
                             closeSwipe()
                             onToggleOffline?.invoke()
+                        },
+                    )
+                } else {
+                    SwipeActionButton(
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                        label = str.swipePlayNextLabel,
+                        bg = c.vaultSoft,
+                        fg = c.vault,
+                        onClick = {
+                            closeSwipe()
+                            onEnqueueNext()
                         },
                     )
                 }
@@ -187,13 +180,13 @@ fun SwipeableTrackContainer(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(rightRevealWidthPx, leftRevealWidthPx) {
+                .pointerInput(revealWidthPx) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             scope.launch {
                                 val target = when {
-                                    offsetX.value > rightRevealWidthPx * 0.42f -> rightRevealWidthPx
-                                    offsetX.value < -leftRevealWidthPx * 0.42f -> -leftRevealWidthPx
+                                    offsetX.value > revealWidthPx * 0.42f -> revealWidthPx
+                                    offsetX.value < -revealWidthPx * 0.42f -> -revealWidthPx
                                     else -> 0f
                                 }
                                 offsetX.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow))
@@ -203,7 +196,7 @@ fun SwipeableTrackContainer(
                         onHorizontalDrag = { _, dragAmount ->
                             scope.launch {
                                 val next = (offsetX.value + dragAmount)
-                                    .coerceIn(-leftRevealWidthPx * 1.08f, rightRevealWidthPx * 1.08f)
+                                    .coerceIn(-revealWidthPx * 1.1f, revealWidthPx * 1.1f)
                                 offsetX.snapTo(next)
                             }
                         },
@@ -212,6 +205,198 @@ fun SwipeableTrackContainer(
         ) {
             content()
         }
+    }
+
+    if (showActionsMenu) {
+        TrackQuickActionsDialog(
+            title = trackTitle,
+            artist = trackArtist,
+            isEnglish = isEn,
+            isFavorite = isFavorite,
+            isCached = isCached,
+            isOfflineRemoveOnly = isOfflineRemoveOnly,
+            hasPlaylistAction = hasPlaylistAction,
+            hasFavAction = hasFavAction,
+            hasOfflineAction = hasOfflineAction,
+            onDismiss = { showActionsMenu = false },
+            onAddToPlaylist = {
+                showActionsMenu = false
+                onAddToPlaylist?.invoke()
+            },
+            onToggleFavorite = {
+                showActionsMenu = false
+                onToggleFavorite?.invoke()
+            },
+            onEnqueueNext = {
+                showActionsMenu = false
+                onEnqueueNext()
+            },
+            onToggleOffline = {
+                showActionsMenu = false
+                onToggleOffline?.invoke()
+            },
+            onInspect = {
+                showActionsMenu = false
+                onInspect()
+            },
+        )
+    }
+}
+
+@Composable
+private fun TrackQuickActionsDialog(
+    title: String,
+    artist: String,
+    isEnglish: Boolean,
+    isFavorite: Boolean,
+    isCached: Boolean,
+    isOfflineRemoveOnly: Boolean,
+    hasPlaylistAction: Boolean,
+    hasFavAction: Boolean,
+    hasOfflineAction: Boolean,
+    onDismiss: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onEnqueueNext: () -> Unit,
+    onToggleOffline: () -> Unit,
+    onInspect: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.86f),
+            shape = RoundedCornerShape(22.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.borderSolid),
+            shadowElevation = 16.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title.ifBlank { if (isEnglish) "Track Actions" else "Menu Lagu" },
+                            color = c.ink,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (artist.isNotBlank()) {
+                            Text(
+                                text = artist,
+                                color = c.soft,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    RoundIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = if (isEnglish) "Close" else "Tutup",
+                        onClick = onDismiss,
+                        size = 30.dp,
+                    )
+                }
+
+                HorizontalDivider(color = c.border)
+
+                if (hasPlaylistAction) {
+                    QuickActionMenuRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        label = if (isEnglish) "Add to Playlist" else "Tambah ke Playlist",
+                        tint = c.accent,
+                        onClick = onAddToPlaylist,
+                    )
+                }
+                if (hasFavAction) {
+                    QuickActionMenuRow(
+                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        label = if (isFavorite) {
+                            if (isEnglish) "Remove from Favorites" else "Hapus dari Favorit"
+                        } else {
+                            if (isEnglish) "Add to Favorites" else "Tambah ke Favorit"
+                        },
+                        tint = if (isFavorite) c.accent else c.ink,
+                        onClick = onToggleFavorite,
+                    )
+                }
+                QuickActionMenuRow(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = if (isEnglish) "Play Next (Queue)" else "Putar Berikutnya (Antrean)",
+                    tint = c.ink,
+                    onClick = onEnqueueNext,
+                )
+                if (hasOfflineAction) {
+                    val removeMode = isOfflineRemoveOnly || isCached
+                    QuickActionMenuRow(
+                        icon = when {
+                            isOfflineRemoveOnly -> Icons.Rounded.DeleteOutline
+                            isCached -> Icons.Rounded.CheckCircle
+                            else -> Icons.Rounded.Download
+                        },
+                        label = when {
+                            removeMode -> if (isEnglish) "Remove Offline Copy" else "Hapus dari Offline"
+                            else -> if (isEnglish) "Save Offline (Music/banksal/)" else "Simpan Offline (Music/banksal/)"
+                        },
+                        tint = if (isOfflineRemoveOnly) c.error else c.vault,
+                        onClick = onToggleOffline,
+                    )
+                }
+                QuickActionMenuRow(
+                    icon = Icons.Rounded.Info,
+                    label = if (isEnglish) "Inspect Metadata" else "Inspeksi Metadata",
+                    tint = c.soft,
+                    onClick = onInspect,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionMenuRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.base)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            color = c.ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -260,7 +445,6 @@ fun TrackMetadataDialog(
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
-    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -421,26 +605,6 @@ fun TrackMetadataDialog(
                         Text(str.swipePlayNextLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     if (!isLocal) {
-                        if (onAddToPlaylist != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onAddToPlaylist()
-                                },
-                                modifier = Modifier.height(40.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, c.accentBorder),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            ) {
-                                Text(
-                                    text = "+ Playlist",
-                                    color = c.accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
                         OutlinedButton(
                             onClick = {
                                 onToggleOffline()
