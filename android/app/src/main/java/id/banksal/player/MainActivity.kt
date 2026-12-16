@@ -416,6 +416,7 @@ private fun BanksalRootApp(
                 onToggleFavorite = vm::toggleFavorite,
                 onToggleCache = vm::toggleCache,
                 onPlayQueueIndex = vm::playQueueIndex,
+                onSwitchLyricsSource = vm::switchLyricsSource,
             )
         }
     }

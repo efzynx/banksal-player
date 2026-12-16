@@ -99,6 +99,82 @@ pub fn primary_artist(raw: &str) -> String {
     cleaned
 }
 
+/// Membersihkan satu baris lirik dari tag word-by-word Enhanced LRC / Apple Music
+/// (`<00:16.864>`, `<01:02.50>`) serta awalan vokalis (`v1:`, `v2:`, `bg:`).
+pub fn clean_lyric_line_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after_lt = &rest[start + 1..];
+        if let Some(rel_end) = after_lt.find('>') {
+            let inside = &after_lt[..rel_end];
+            if parse_lrc_timestamp(inside).is_some() {
+                rest = &after_lt[rel_end + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = after_lt;
+    }
+    out.push_str(rest);
+
+    // Buang penanda vokalis di awal baris: "v1:", "v2:", "bg:" (case-insensitive)
+    let mut trimmed = out.trim();
+    if let Some(colon) = trimmed.find(':') {
+        let prefix = trimmed[..colon].trim();
+        let is_speaker = prefix.eq_ignore_ascii_case("bg")
+            || (prefix.len() >= 2
+                && (prefix.starts_with('v') || prefix.starts_with('V'))
+                && prefix[1..].chars().all(|c| c.is_ascii_digit()));
+        if is_speaker {
+            trimmed = trimmed[colon + 1..].trim_start();
+        }
+    }
+
+    // Rapikan spasi ganda tanpa merusak jarak antar kata/aksara
+    let mut normalized = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '\t' {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            prev_space = false;
+        }
+    }
+    normalized.trim().to_string()
+}
+
+/// Membersihkan daftar baris lirik (mis. dari server atau cache) dari tag Enhanced LRC.
+pub fn clean_lyric_lines(lines: Vec<LyricLine>) -> Vec<LyricLine> {
+    lines
+        .into_iter()
+        .filter_map(|mut l| {
+            let cleaned = clean_lyric_line_text(&l.text);
+            if cleaned.is_empty() {
+                None
+            } else {
+                l.text = cleaned;
+                Some(l)
+            }
+        })
+        .collect()
+}
+
+/// Membersihkan teks lirik polos per baris dari tag Enhanced LRC & awalan vokalis.
+pub fn clean_plain_lyrics(raw: &str) -> String {
+    raw.lines()
+        .map(clean_lyric_line_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// Parser LRC universal yang mendukung `[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss]`,
 /// serta multi-timestamp dalam satu baris (`[00:12.00][01:02.50]Refrain`).
 pub fn parse_lrc_text(raw: &str) -> Vec<LyricLine> {
@@ -121,14 +197,14 @@ pub fn parse_lrc_text(raw: &str) -> Vec<LyricLine> {
                 break;
             }
         }
-        let lyric = rest.trim();
+        let lyric = clean_lyric_line_text(rest);
         if times.is_empty() || lyric.is_empty() {
             continue;
         }
         for t in times {
             out.push(LyricLine {
                 time_ms: t,
-                text: lyric.to_string(),
+                text: lyric.clone(),
             });
         }
     }
@@ -283,6 +359,74 @@ pub async fn fetch_online_lyrics(
 
     // 5. Lyrics.ovh (plain text fallback terakhir)
     fetch_lyrics_ovh(&http, &clean_title, &clean_artist).await
+}
+
+/// Mencari lirik dari satu provider daring tertentu yang dipilih pengguna secara manual
+/// (`"lrclib"`, `"lyricsplus"`, `"betterlyrics"`, `"kugou"`, `"lyricsovh"`, atau `"auto"`).
+pub async fn fetch_lyrics_from_provider(
+    provider: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+) -> Option<FetchedLyrics> {
+    let norm = provider.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "auto" {
+        return fetch_online_lyrics(title, artist, album, duration_ms).await;
+    }
+
+    let clean_title = clean_query_text(title);
+    let clean_artist = primary_artist(artist);
+    let clean_album = clean_query_text(album);
+    if clean_title.is_empty() || clean_artist.is_empty() {
+        return None;
+    }
+
+    let http = Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(7))
+        .user_agent("BANKSAL-Player/0.2.0 (https://github.com/efzynx/banksal-player)")
+        .build()
+        .ok()?;
+
+    let dur_secs = (duration_ms.max(0) / 1000) as i64;
+    let res = match norm.as_str() {
+        "lrclib" => fetch_lrclib(&http, &clean_title, &clean_artist, &clean_album, dur_secs).await,
+        "lyricsplus" => {
+            fetch_lyrics_plus(
+                &http,
+                "https://lyricsplus.prjktla.workers.dev/v2/lyrics/get",
+                "LyricsPlus",
+                &clean_title,
+                &clean_artist,
+                &clean_album,
+                dur_secs,
+            )
+            .await
+        }
+        "betterlyrics" => {
+            fetch_lyrics_plus(
+                &http,
+                "https://lyrics-api.boidu.dev/getLyrics",
+                "BetterLyrics",
+                &clean_title,
+                &clean_artist,
+                &clean_album,
+                dur_secs,
+            )
+            .await
+        }
+        "kugou" => fetch_kugou(&http, &clean_title, &clean_artist, duration_ms).await,
+        "lyricsovh" | "lyrics.ovh" => fetch_lyrics_ovh(&http, &clean_title, &clean_artist).await,
+        _ => fetch_online_lyrics(title, artist, album, duration_ms).await,
+    };
+
+    res.map(|mut f| {
+        f.lines = clean_lyric_lines(f.lines);
+        f.text = clean_plain_lyrics(&f.text);
+        f
+    })
+    .filter(|f| !f.is_empty())
 }
 
 // ── Provider 1: LRCLIB ──────────────────────────────────────────────────────
@@ -646,5 +790,14 @@ mod tests {
         assert_eq!(parsed.lines.len(), 1);
         assert_eq!(parsed.lines[0].time_ms, 1500);
         assert_eq!(parsed.lines[0].text, "Halo dunia");
+    }
+
+    #[test]
+    fn strips_enhanced_lrc_word_tags_and_speaker_prefixes() {
+        let raw = "[00:16.864]v1: <00:16.864>꾸<00:17.038>미<00:17.355>지 <00:17.600>않아 <00:17.995>Easy <00:18.469>peasy<00:19.185>\n[00:44.938]bg: <00:44.938>Hey!<00:45.343>\n";
+        let lines = parse_lrc_text(raw);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "꾸미지 않아 Easy peasy");
+        assert_eq!(lines[1].text, "Hey!");
     }
 }

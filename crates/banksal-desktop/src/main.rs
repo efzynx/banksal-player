@@ -6,9 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use banksal_core::{
-    audio::format_hz_khz, lyrics::fetch_online_lyrics, AlbumSummary, AppSettings, AudioEngine,
-    AudioInput, AudioSnapshot, BanksalClient, HistoryItem, LocalStore, LyricLine, PlaybackStatus,
-    PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
+    audio::format_hz_khz,
+    lyrics::{
+        clean_lyric_lines, clean_plain_lyrics, fetch_lyrics_from_provider, fetch_online_lyrics,
+    },
+    AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
+    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode,
+    VaultQuota,
 };
 mod media;
 mod tray;
@@ -116,6 +120,7 @@ struct AppState {
     lyrics: Vec<LyricLine>,
     plain_lyrics: String,
     lyrics_source: String,
+    last_active_lyric_idx: i32,
     cached_ids: HashSet<String>,
     cover_cache: HashMap<String, Image>,
     active_scope: String,
@@ -188,6 +193,7 @@ impl AppState {
             lyrics: Vec::new(),
             plain_lyrics: String::new(),
             lyrics_source: String::new(),
+            last_active_lyric_idx: -1,
             cached_ids,
             cover_cache: HashMap::new(),
             active_scope: "all".to_string(),
@@ -468,12 +474,16 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             if s.current_track().map(|t| t.id.as_str()) != Some(track_id.as_str()) {
                 return;
             }
-            s.lyrics = lines;
-            s.plain_lyrics = text;
+            s.lyrics = clean_lyric_lines(lines);
+            s.plain_lyrics = clean_plain_lyrics(&text);
             s.lyrics_source = source;
+            let pos_ms = s.audio.snapshot().position_ms as i64;
+            let (model, active_idx) = build_lyric_model_with_active(&s.lyrics, pos_ms);
+            s.last_active_lyric_idx = active_idx;
             ui.set_plain_lyrics(s.plain_lyrics.clone().into());
             ui.set_lyrics_source(s.lyrics_source.clone().into());
-            ui.set_lyric_lines(build_lyric_model(&s.lyrics, 0));
+            ui.set_lyric_lines(model);
+            ui.set_active_lyric_index(active_idx);
         }
         UiMsg::FavoriteToggled { track_id, favorite } => {
             let mut s = state.borrow_mut();
@@ -983,7 +993,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             u.set_status_text("Memuat antrean pustaka...".into());
             rt.spawn(async move {
                 let res = cli
-                    .list_tracks(&scope, &q, "", "", 60, 0)
+                    .list_all_tracks(&scope, &q, "", "")
                     .await
                     .map(|p| p.tracks)
                     .map_err(|e| e.to_string());
@@ -1178,6 +1188,88 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if ms >= 0 {
                 st.borrow().audio.seek_ms(ms as u64);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_switch_lyrics_source(move |provider| {
+            let prov = provider.to_string();
+            let (track_opt, cli_opt, store, rt, is_en) = {
+                let s = st.borrow();
+                (
+                    s.current_track().cloned(),
+                    s.client.clone(),
+                    s.store.clone(),
+                    s.rt.clone(),
+                    resolve_is_english(&s.settings.language),
+                )
+            };
+            let Some(track) = track_opt else { return };
+            if let Some(u) = ui_w.upgrade() {
+                u.set_lyrics_source(if is_en { "Searching..." } else { "Mencari..." }.into());
+            }
+            let tid = track.id.clone();
+            let title = track.title.clone();
+            let artist = track.artist.clone();
+            let album = track.album.clone();
+            let dur_ms = track.duration_ms;
+            let cache_key = format!(
+                "{}::{}",
+                artist.trim().to_ascii_lowercase(),
+                title.trim().to_ascii_lowercase()
+            );
+            rt.spawn(async move {
+                if prov.eq_ignore_ascii_case("server") {
+                    if let Some(c) = cli_opt {
+                        if let Ok(l) = c.track_lyrics(&tid).await {
+                            let lines = clean_lyric_lines(l.lines);
+                            let text = clean_plain_lyrics(&l.text);
+                            if !lines.is_empty() || !text.is_empty() {
+                                let _ = store.save_cached_lyrics(&cache_key, "Server", &lines, &text);
+                                post_ui(UiMsg::LyricsLoaded {
+                                    track_id: tid,
+                                    lines,
+                                    text,
+                                    source: "Server".to_string(),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    post_ui(UiMsg::LyricsLoaded {
+                        track_id: tid,
+                        lines: Vec::new(),
+                        text: String::new(),
+                        source: "Server (0)".to_string(),
+                    });
+                    return;
+                }
+
+                if let Some(fetched) =
+                    fetch_lyrics_from_provider(&prov, &title, &artist, &album, dur_ms).await
+                {
+                    let lines = clean_lyric_lines(fetched.lines);
+                    let text = clean_plain_lyrics(&fetched.text);
+                    if !lines.is_empty() || !text.is_empty() {
+                        let _ = store.save_cached_lyrics(&cache_key, &fetched.source, &lines, &text);
+                        post_ui(UiMsg::LyricsLoaded {
+                            track_id: tid,
+                            lines,
+                            text,
+                            source: fetched.source,
+                        });
+                        return;
+                    }
+                }
+                post_ui(UiMsg::LyricsLoaded {
+                    track_id: tid,
+                    lines: Vec::new(),
+                    text: String::new(),
+                    source: format!("{prov} (0)"),
+                });
+            });
         });
     }
 
@@ -1755,6 +1847,7 @@ fn start_queue_at_internal(
         s.lyrics.clear();
         s.plain_lyrics.clear();
         s.lyrics_source.clear();
+        s.last_active_lyric_idx = -1;
         let next_gen = s.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
         s.last_ended_gen = None;
         // Tandai audio Loading secara sinkron agar 60ms tick timer tidak salah baca status Ended lama
@@ -1798,6 +1891,7 @@ fn start_queue_at_internal(
         ui.set_plain_lyrics("".into());
         ui.set_lyrics_source("".into());
         ui.set_lyric_lines(ModelRc::new(VecModel::<LyricRowData>::default()));
+        ui.set_active_lyric_index(-1);
         sync_current_cover(ui, &s);
         refresh_track_list_models(ui, &s);
         sync_os_media_metadata(&mut s);
@@ -1862,22 +1956,26 @@ fn start_queue_at_internal(
         rt.spawn(async move {
             let mut server_lyr = None;
             if let Some(c) = cli_opt {
-                server_lyr = c.track_lyrics(&tid).await.ok();
                 let _ = c.record_history(&tid, dur_ms).await;
-            }
-            if let Some(l) = server_lyr {
-                if !l.lines.is_empty() || !l.text.trim().is_empty() {
-                    post_ui(UiMsg::LyricsLoaded {
-                        track_id: tid,
-                        lines: l.lines,
-                        text: l.text,
-                        source: "Server".to_string(),
-                    });
-                    return;
+                // Jika pengguna sudah pernah menyimpan pilihan sumber lirik di cache SQLite, hormati itu dulu.
+                if let Ok(Some((lines, text, source))) = store_lyr.get_cached_lyrics(&cache_key) {
+                    let lines = clean_lyric_lines(lines);
+                    let text = clean_plain_lyrics(&text);
+                    if !lines.is_empty() || !text.is_empty() {
+                        post_ui(UiMsg::LyricsLoaded {
+                            track_id: tid,
+                            lines,
+                            text,
+                            source,
+                        });
+                        return;
+                    }
                 }
-            }
-            if let Ok(Some((lines, text, source))) = store_lyr.get_cached_lyrics(&cache_key) {
-                if !lines.is_empty() || !text.trim().is_empty() {
+                server_lyr = c.track_lyrics(&tid).await.ok();
+            } else if let Ok(Some((lines, text, source))) = store_lyr.get_cached_lyrics(&cache_key) {
+                let lines = clean_lyric_lines(lines);
+                let text = clean_plain_lyrics(&text);
+                if !lines.is_empty() || !text.is_empty() {
                     post_ui(UiMsg::LyricsLoaded {
                         track_id: tid,
                         lines,
@@ -1887,19 +1985,34 @@ fn start_queue_at_internal(
                     return;
                 }
             }
+            if let Some(l) = server_lyr {
+                let lines = clean_lyric_lines(l.lines);
+                let text = clean_plain_lyrics(&l.text);
+                if !lines.is_empty() || !text.is_empty() {
+                    post_ui(UiMsg::LyricsLoaded {
+                        track_id: tid,
+                        lines,
+                        text,
+                        source: "Server".to_string(),
+                    });
+                    return;
+                }
+            }
             if auto_lyrics {
                 if let Some(fetched) = fetch_online_lyrics(&title, &artist, &album, dur_ms).await {
-                    if !fetched.is_empty() {
+                    let lines = clean_lyric_lines(fetched.lines);
+                    let text = clean_plain_lyrics(&fetched.text);
+                    if !lines.is_empty() || !text.is_empty() {
                         let _ = store_lyr.save_cached_lyrics(
                             &cache_key,
                             &fetched.source,
-                            &fetched.lines,
-                            &fetched.text,
+                            &lines,
+                            &text,
                         );
                         post_ui(UiMsg::LyricsLoaded {
                             track_id: tid,
-                            lines: fetched.lines,
-                            text: fetched.text,
+                            lines,
+                            text,
                             source: fetched.source,
                         });
                     }
@@ -1994,6 +2107,7 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         s.lyrics.clear();
         s.plain_lyrics.clear();
         s.lyrics_source.clear();
+        s.last_active_lyric_idx = -1;
         s.shuffle_order.clear();
         s.playback_gen.fetch_add(1, Ordering::SeqCst);
         s.last_ended_gen = None;
@@ -2022,6 +2136,7 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.set_plain_lyrics("".into());
         ui.set_lyrics_source("".into());
         ui.set_lyric_lines(ModelRc::new(VecModel::<LyricRowData>::default()));
+        ui.set_active_lyric_index(-1);
         ui.set_albums(ModelRc::new(VecModel::<AlbumCardData>::default()));
         ui.set_detail_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
         ui.set_queue_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
@@ -2213,13 +2328,26 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             0.0
         });
         u.set_disc_angle_deg(s.disc_angle);
-        if !s.lyrics.is_empty() {
-            u.set_lyric_lines(build_lyric_model(&s.lyrics, snap.position_ms as i64));
-        }
+        let lyric_update = if !s.lyrics.is_empty() {
+            let active_idx = find_active_lyric_index(&s.lyrics, snap.position_ms as i64);
+            if active_idx != s.last_active_lyric_idx {
+                Some(build_lyric_model_with_active(&s.lyrics, snap.position_ms as i64))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(err) = snap.last_error {
             u.set_status_text(err.into());
         }
         drop(s);
+
+        if let Some((model, active_idx)) = lyric_update {
+            st.borrow_mut().last_active_lyric_idx = active_idx;
+            u.set_lyric_lines(model);
+            u.set_active_lyric_index(active_idx);
+        }
 
         if should_advance {
             advance_queue(&u, &st, 1);
@@ -2508,23 +2636,31 @@ fn build_track_model_indexed(
     ModelRc::new(VecModel::from(rows))
 }
 
-fn build_lyric_model(lines: &[LyricLine], pos_ms: i64) -> ModelRc<LyricRowData> {
-    let mut active_idx: Option<usize> = None;
+fn find_active_lyric_index(lines: &[LyricLine], pos_ms: i64) -> i32 {
+    let mut active_idx: i32 = -1;
     for (i, line) in lines.iter().enumerate() {
         if line.time_ms <= pos_ms {
-            active_idx = Some(i);
+            active_idx = i as i32;
         }
     }
+    active_idx
+}
+
+fn build_lyric_model_with_active(
+    lines: &[LyricLine],
+    pos_ms: i64,
+) -> (ModelRc<LyricRowData>, i32) {
+    let active_idx = find_active_lyric_index(lines, pos_ms);
     let rows: Vec<LyricRowData> = lines
         .iter()
         .enumerate()
         .map(|(i, l)| LyricRowData {
             time_ms: l.time_ms as i32,
             text: l.text.clone().into(),
-            active: active_idx == Some(i),
+            active: active_idx == i as i32,
         })
         .collect();
-    ModelRc::new(VecModel::from(rows))
+    (ModelRc::new(VecModel::from(rows)), active_idx)
 }
 
 fn build_playlist_model(list: &[PlaylistSummary]) -> ModelRc<PlaylistRowData> {

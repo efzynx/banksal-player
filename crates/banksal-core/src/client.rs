@@ -284,31 +284,64 @@ impl BanksalClient {
         self.send_json::<TracksPage, ()>(Method::GET, url, None).await
     }
 
+    /// Mengambil seluruh track sesuai filter dengan paginasi otomatis (tidak terpotong batas halaman server).
+    pub async fn list_all_tracks(
+        &self,
+        scope: &str,
+        query: &str,
+        artist: &str,
+        album: &str,
+    ) -> Result<TracksPage, ApiError> {
+        let mut all_tracks = Vec::new();
+        let mut offset = 0u32;
+        let limit = 200u32;
+        let total = loop {
+            let page = self
+                .list_tracks(scope, query, artist, album, limit, offset)
+                .await?;
+            let got = page.tracks.len();
+            all_tracks.extend(page.tracks);
+            if got == 0
+                || (all_tracks.len() as i64) >= page.total
+                || (got as u32) < limit
+                || all_tracks.len() >= 5000
+            {
+                break page.total;
+            }
+            offset += got as u32;
+        };
+        let count = all_tracks.len() as i64;
+        Ok(TracksPage {
+            total: total.max(count),
+            limit: count,
+            offset: 0,
+            tracks: all_tracks,
+        })
+    }
+
     pub async fn album_detail(
         &self,
         artist: &str,
         album: &str,
         scope: &str,
     ) -> Result<AlbumDetailResponse, ApiError> {
-        let mut all_tracks = Vec::new();
-        let mut offset = 0u32;
-        let limit = 200u32;
-        let total = loop {
-            let page = self
-                .list_tracks(scope, "", artist, album, limit, offset)
-                .await?;
-            let got = page.tracks.len();
-            all_tracks.extend(page.tracks);
-            if got == 0 || (all_tracks.len() as i64) >= page.total || (got as u32) < limit {
-                break page.total;
-            }
-            offset += got as u32;
-        };
+        let mut page = self.list_all_tracks(scope, "", artist, album).await?;
+        // Fallback kompatibilitas server lama: track Vault/M4A tanpa tag album dikelompokkan
+        // sebagai "Single / Tanpa Album" oleh /albums, tetapi /tracks?album=... mengembalikan kosong.
+        if page.tracks.is_empty() && album.eq_ignore_ascii_case("Single / Tanpa Album") {
+            let by_artist = self.list_all_tracks(scope, "", artist, "").await?;
+            page.tracks = by_artist
+                .tracks
+                .into_iter()
+                .filter(|t| t.album.trim().is_empty())
+                .collect();
+            page.total = page.tracks.len() as i64;
+        }
         Ok(AlbumDetailResponse {
             artist: artist.to_string(),
             album: album.to_string(),
-            total: total.max(all_tracks.len() as i64),
-            tracks: all_tracks,
+            total: page.total.max(page.tracks.len() as i64),
+            tracks: page.tracks,
         })
     }
 
