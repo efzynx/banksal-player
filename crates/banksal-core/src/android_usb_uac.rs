@@ -19,9 +19,10 @@ use jni::{JNIEnv, JavaVM};
 use crate::audio::{PcmQueue, SharedState};
 use crate::models::DacDeviceInfo;
 use crate::uac_descriptors::{
-    decode_uac_feedback, pack_pcm_samples, parse_uac2_sample_rate_ranges, parse_uac2_volume_range,
-    parse_uac_descriptors, pick_uac2_rate, select_best_alt, volume_linear_to_uac_q88,
-    UacDeviceConfig, UacStreamAlt, UacVersion, UacVolumeRange,
+    decode_uac_feedback, pack_pcm_samples, parse_uac2_sample_rate_ranges, parse_uac2_volume_ranges,
+    parse_uac_descriptors, perceptual_software_gain, pick_uac2_rate, select_best_alt,
+    snap_uac_q88_to_ranges, volume_linear_to_uac_q88_multi, UacDeviceConfig, UacStreamAlt,
+    UacVersion, UacVolumeFeature, UacVolumeRange,
 };
 
 // ── Linux uapi/linux/usbdevice_fs.h (64-bit aarch64 ABI) ────────────────────
@@ -711,70 +712,247 @@ fn ensure_dac_unmuted(fd: RawFd, cfg: &UacDeviceConfig) {
     let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0102, w_index, &mut unmute, 200);
 }
 
-/// Memeriksa apakah Feature Unit USB DAC mengekspos kontrol volume hardware (`FU_VOLUME_CONTROL = 0x02`).
-fn query_dac_hw_volume_range(fd: RawFd, cfg: &UacDeviceConfig) -> Option<(u8, u8, UacVolumeRange)> {
-    let fu_id = cfg.feature_unit_id?;
-    let w_index = ((fu_id as u16) << 8) | (cfg.ac_interface as u16);
-    match cfg.uac_version {
+#[derive(Clone)]
+struct DacHwVolumeSession {
+    feature: UacVolumeFeature,
+    ranges_per_ch: Vec<Vec<UacVolumeRange>>,
+    original_q88: Vec<i16>,
+}
+
+/// Membaca rentang volume hardware untuk satu channel menggunakan protokol 2-langkah standar UAC2
+/// (2 byte `wNumSubRanges` -> `2 + 6 * count` byte) atau `GET_MIN/GET_MAX/GET_RES` UAC1.
+fn query_channel_volume_ranges(
+    fd: RawFd,
+    uac_version: UacVersion,
+    ac_iface: u8,
+    fu_id: u8,
+    ch: u8,
+) -> Option<Vec<UacVolumeRange>> {
+    let w_index = ((fu_id as u16) << 8) | (ac_iface as u16);
+    let w_val = 0x0200u16 | (ch as u16);
+    match uac_version {
         UacVersion::Uac2 => {
-            for ch in [0u8, 1u8] {
-                let mut buf = [0u8; 64];
-                let w_val = 0x0200u16 | (ch as u16);
-                if let Ok(n) = usb_control_transfer(fd, 0xA1, 0x02, w_val, w_index, &mut buf, 250) {
-                    if let Some(range) = parse_uac2_volume_range(&buf[..n]) {
-                        return Some((fu_id, ch, range));
-                    }
-                }
+            // Langkah 1: minta 2 byte jumlah sub-rentang (banyak DAC USB STALL jika langsung 64 byte!)
+            let mut hdr = [0u8; 2];
+            if usb_control_transfer(fd, 0xA1, 0x02, w_val, w_index, &mut hdr, 250).ok()? < 2 {
+                return None;
             }
-            None
+            let count = u16::from_le_bytes(hdr) as usize;
+            if !(1..=16).contains(&count) {
+                return None;
+            }
+            // Langkah 2: baca tepat `2 + 6 * count` byte
+            let mut full = vec![0u8; 2 + 6 * count];
+            let n = usb_control_transfer(fd, 0xA1, 0x02, w_val, w_index, &mut full, 250).ok()?;
+            let ranges = parse_uac2_volume_ranges(&full[..n]);
+            if ranges.is_empty() {
+                None
+            } else {
+                Some(ranges)
+            }
         }
         UacVersion::Uac1 => {
-            for ch in [0u8, 1u8] {
-                let w_val = 0x0200u16 | (ch as u16);
-                let mut min_b = [0u8; 2];
-                let mut max_b = [0u8; 2];
-                let mut res_b = [0u8; 2];
-                if usb_control_transfer(fd, 0xA1, 0x82, w_val, w_index, &mut min_b, 200).is_ok()
-                    && usb_control_transfer(fd, 0xA1, 0x83, w_val, w_index, &mut max_b, 200).is_ok()
-                {
-                    let _ = usb_control_transfer(fd, 0xA1, 0x84, w_val, w_index, &mut res_b, 200);
-                    let min_q88 = i16::from_le_bytes(min_b);
-                    let max_q88 = i16::from_le_bytes(max_b);
-                    let res_q88 = u16::from_le_bytes(res_b).max(1);
-                    if max_q88 > min_q88 {
-                        return Some((fu_id, ch, UacVolumeRange { min_q88, max_q88, res_q88 }));
-                    }
-                }
+            let mut min_b = [0u8; 2];
+            let mut max_b = [0u8; 2];
+            let mut res_b = [0u8; 2];
+            usb_control_transfer(fd, 0xA1, 0x82, w_val, w_index, &mut min_b, 200).ok()?;
+            usb_control_transfer(fd, 0xA1, 0x83, w_val, w_index, &mut max_b, 200).ok()?;
+            let _ = usb_control_transfer(fd, 0xA1, 0x84, w_val, w_index, &mut res_b, 200);
+            let min_q88 = i16::from_le_bytes(min_b);
+            let max_q88 = i16::from_le_bytes(max_b);
+            let res_q88 = u16::from_le_bytes(res_b).max(1);
+            if min_q88 == i16::MIN || max_q88 < min_q88 {
+                return None;
             }
-            None
+            Some(vec![UacVolumeRange {
+                min_q88,
+                max_q88,
+                res_q88,
+            }])
         }
     }
 }
 
-/// Mengirim perintah hardware volume (`SET_CUR FU_VOLUME_CONTROL`) langsung ke chip DAC
-/// tanpa menurunkan bit depth sampel PCM sedikit pun.
-fn apply_dac_hw_volume(
+/// Membaca balik level volume hardware DAC saat ini (`GET_CUR FU_VOLUME_CONTROL`).
+fn read_dac_hw_volume_cur(
     fd: RawFd,
+    uac_version: UacVersion,
     ac_iface: u8,
     fu_id: u8,
-    vol_ch: u8,
-    range: UacVolumeRange,
-    linear_vol: f32,
-    muted: bool,
-) {
+    ch: u8,
+) -> Option<i16> {
     let w_index = ((fu_id as u16) << 8) | (ac_iface as u16);
-    let mut mute_byte = [if muted { 1u8 } else { 0u8 }];
-    let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0100, w_index, &mut mute_byte, 120);
-    if !muted {
-        let q88 = volume_linear_to_uac_q88(linear_vol, range);
-        let mut bytes = q88.to_le_bytes();
-        if vol_ch == 0 {
-            let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0200, w_index, &mut bytes, 120);
+    let w_val = 0x0200u16 | (ch as u16);
+    let req = match uac_version {
+        UacVersion::Uac2 => 0x01,
+        UacVersion::Uac1 => 0x81,
+    };
+    let mut buf = [0u8; 2];
+    match usb_control_transfer(fd, 0xA1, req, w_val, w_index, &mut buf, 180) {
+        Ok(2) => Some(i16::from_le_bytes(buf)),
+        _ => None,
+    }
+}
+
+/// Menulis target Q8.8 ke setiap channel terkontrol lalu memverifikasi `GET_CUR` read-back (seperti BitChord/Mornye).
+fn write_dac_hw_targets_verified(
+    fd: RawFd,
+    sess: &DacHwVolumeSession,
+    targets: &[i16],
+    verify_readback: bool,
+) -> Option<i16> {
+    let w_index = ((sess.feature.unit_id as u16) << 8) | (sess.feature.ac_interface as u16);
+    let mut loudest = i16::MIN;
+    for (idx, &ch) in sess.feature.channels.iter().enumerate() {
+        let raw_target = *targets.get(idx).or_else(|| targets.first())?;
+        let val = if raw_target == i16::MIN {
+            raw_target
         } else {
-            let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0201, w_index, &mut bytes, 120);
-            let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0202, w_index, &mut bytes, 120);
+            snap_uac_q88_to_ranges(raw_target, &sess.ranges_per_ch[idx])?
+        };
+        let w_val = 0x0200u16 | (ch as u16);
+        let mut bytes = val.to_le_bytes();
+        usb_control_transfer(fd, 0x21, 0x01, w_val, w_index, &mut bytes, 150).ok()?;
+        let actual = if verify_readback {
+            let rb = read_dac_hw_volume_cur(
+                fd,
+                sess.feature.uac_version,
+                sess.feature.ac_interface,
+                sess.feature.unit_id,
+                ch,
+            )?;
+            let step_tol = sess.ranges_per_ch[idx]
+                .first()
+                .map(|r| (r.res_q88 as i32) * 2 + 64)
+                .unwrap_or(256);
+            if (rb as i32 - val as i32).abs() > step_tol {
+                return None;
+            }
+            rb
+        } else {
+            val
+        };
+        if actual > loudest {
+            loudest = actual;
         }
     }
+    Some(loudest)
+}
+
+/// Menerapkan volume aplikasi (`0.0..=1.0`) + status mute langsung ke chip DAC Feature Unit.
+/// Mengembalikan `Some(actual_q88)` bila DAC menerima perubahan dengan sukses.
+fn apply_dac_hw_volume_session(
+    fd: RawFd,
+    sess: &DacHwVolumeSession,
+    linear_vol: f32,
+    muted: bool,
+    verify_readback: bool,
+) -> Option<i16> {
+    let w_index = ((sess.feature.unit_id as u16) << 8) | (sess.feature.ac_interface as u16);
+    let mut mute_byte = [if muted { 1u8 } else { 0u8 }];
+    let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0100, w_index, &mut mute_byte, 120);
+    for &ch in &sess.feature.channels {
+        if ch != 0 {
+            let mut mb = [if muted { 1u8 } else { 0u8 }];
+            let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0100u16 | (ch as u16), w_index, &mut mb, 120);
+        }
+    }
+    if muted {
+        let min_q88 = sess
+            .ranges_per_ch
+            .first()
+            .and_then(|rs| rs.iter().map(|r| r.min_q88).min())
+            .unwrap_or(-20480);
+        return Some(min_q88);
+    }
+    let targets: Vec<i16> = sess
+        .ranges_per_ch
+        .iter()
+        .map(|rs| volume_linear_to_uac_q88_multi(linear_vol, rs))
+        .collect();
+    write_dac_hw_targets_verified(fd, sess, &targets, verify_readback)
+}
+
+/// Membuka sesi kontrol volume hardware DAC terverifikasi (membaca range 2-langkah + `GET_CUR` awal
+/// + menerapkan level awal + verifikasi read-back `GET_CUR`).
+fn open_verified_dac_hw_volume(
+    fd: RawFd,
+    cfg: &UacDeviceConfig,
+    mode: &str,
+    init_vol: f32,
+    init_muted: bool,
+) -> Option<(DacHwVolumeSession, i16)> {
+    if mode == "software" {
+        return None;
+    }
+    let mut candidates: Vec<UacVolumeFeature> = Vec::new();
+    if let Some(vf) = cfg.volume_feature.clone() {
+        candidates.push(vf);
+    } else if let Some(fu_id) = cfg.feature_unit_id {
+        // Fallback jika bmaControls tidak standar: coba master [0] lalu stereo [1, 2]
+        candidates.push(UacVolumeFeature {
+            unit_id: fu_id,
+            ac_interface: cfg.ac_interface,
+            uac_version: cfg.uac_version,
+            channels: vec![0],
+        });
+        candidates.push(UacVolumeFeature {
+            unit_id: fu_id,
+            ac_interface: cfg.ac_interface,
+            uac_version: cfg.uac_version,
+            channels: vec![1, 2],
+        });
+    }
+
+    for feat in candidates {
+        let mut ranges_per_ch = Vec::with_capacity(feat.channels.len());
+        let mut original_q88 = Vec::with_capacity(feat.channels.len());
+        let mut ok = true;
+        for &ch in &feat.channels {
+            let Some(rs) = query_channel_volume_ranges(
+                fd,
+                feat.uac_version,
+                feat.ac_interface,
+                feat.unit_id,
+                ch,
+            ) else {
+                ok = false;
+                break;
+            };
+            let min_q = rs.iter().map(|r| r.min_q88).min().unwrap_or(0);
+            let max_q = rs.iter().map(|r| r.max_q88).max().unwrap_or(0).min(0);
+            // Wajib punya rentang atenuasi nyata minimal 10 dB
+            if (max_q as i32 - min_q as i32) < 10 * 256 {
+                ok = false;
+                break;
+            }
+            let cur = read_dac_hw_volume_cur(
+                fd,
+                feat.uac_version,
+                feat.ac_interface,
+                feat.unit_id,
+                ch,
+            )
+            .unwrap_or(max_q);
+            ranges_per_ch.push(rs);
+            original_q88.push(cur);
+        }
+        if !ok || ranges_per_ch.is_empty() {
+            continue;
+        }
+        let sess = DacHwVolumeSession {
+            feature: feat,
+            ranges_per_ch,
+            original_q88,
+        };
+        let verify = mode != "hardware";
+        if let Some(actual_q88) = apply_dac_hw_volume_session(fd, &sess, init_vol, init_muted, verify) {
+            return Some((sess, actual_q88));
+        }
+        // Bila gagal read-back, pulihkan volume asli chip DAC agar tidak tertinggal dalam state aneh
+        let _ = write_dac_hw_targets_verified(fd, &sess, &sess.original_q88, false);
+    }
+    None
 }
 
 // ── Membuka & Menjalankan Stream Direct USB-OTG Bit-Perfect ─────────────────
@@ -924,19 +1102,36 @@ pub fn open_android_usb_uac_stream(
     };
 
     ensure_dac_unmuted(fd, &cfg);
-    let hw_vol_cfg = query_dac_hw_volume_range(fd, &cfg);
+    let vol_mode = shared
+        .bit_perfect_volume_mode
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "auto".to_string());
+    let init_vol = if shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
+        f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
+    } else {
+        1.0
+    };
+    let init_muted = shared.muted.load(Ordering::Relaxed);
+    let hw_vol_res = open_verified_dac_hw_volume(fd, &cfg, &vol_mode, init_vol, init_muted);
+    let (hw_vol_sess, init_db_q88) = match hw_vol_res {
+        Some((s, q88)) => (Some(s), q88 as i32),
+        None => {
+            // Bila mode software dipilih, pastikan hardware DAC berada di 0 dB penuh agar tidak double-attenuation
+            if vol_mode == "software" {
+                if let Some((tmp_sess, _)) = open_verified_dac_hw_volume(fd, &cfg, "hardware", 1.0, false) {
+                    let _ = apply_dac_hw_volume_session(fd, &tmp_sess, 1.0, false, false);
+                }
+            }
+            (None, 0)
+        }
+    };
     shared
         .uac_hw_volume_active
-        .store(hw_vol_cfg.is_some(), Ordering::Relaxed);
-    if let Some((fu_id, vol_ch, range)) = hw_vol_cfg {
-        let init_vol = if shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
-            f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
-        } else {
-            1.0
-        };
-        let init_muted = shared.muted.load(Ordering::Relaxed);
-        apply_dac_hw_volume(fd, cfg.ac_interface, fu_id, vol_ch, range, init_vol, init_muted);
-    }
+        .store(hw_vol_sess.is_some(), Ordering::Relaxed);
+    shared
+        .uac_hw_volume_db_q88
+        .store(init_db_q88, Ordering::Relaxed);
 
     let speed = usb_get_speed(fd);
     let is_high_speed = speed >= 3;
@@ -954,8 +1149,9 @@ pub fn open_android_usb_uac_stream(
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let thread_stop = stop_flag.clone();
+    let reset_on_drop = Arc::new(AtomicBool::new(true));
+    let thread_reset_on_drop = reset_on_drop.clone();
     let alt_for_thread = best_alt.clone();
-    let ac_iface_for_thread = cfg.ac_interface;
 
     let worker = thread::Builder::new()
         .name("banksal-usb-uac-rt".into())
@@ -963,8 +1159,7 @@ pub fn open_android_usb_uac_stream(
             run_iso_streaming_loop(
                 fd,
                 alt_for_thread,
-                ac_iface_for_thread,
-                hw_vol_cfg,
+                hw_vol_sess,
                 actual_rate,
                 is_high_speed,
                 packets_per_sec,
@@ -974,6 +1169,7 @@ pub fn open_android_usb_uac_stream(
                 paused,
                 shared,
                 thread_stop,
+                thread_reset_on_drop,
             );
         })
         .map_err(|e| {
@@ -995,7 +1191,7 @@ pub fn open_android_usb_uac_stream(
     Ok((
         AndroidUsbUacStream {
             stop_flag,
-            reset_on_drop: Arc::new(AtomicBool::new(true)),
+            reset_on_drop,
             worker: Some(worker),
             guard: Some(guard),
         },
@@ -1009,8 +1205,7 @@ pub fn open_android_usb_uac_stream(
 fn run_iso_streaming_loop(
     fd: RawFd,
     alt: UacStreamAlt,
-    ac_iface: u8,
-    hw_vol_cfg: Option<(u8, u8, UacVolumeRange)>,
+    hw_vol_sess: Option<DacHwVolumeSession>,
     sample_rate: u32,
     is_high_speed: bool,
     packets_per_sec: u32,
@@ -1020,6 +1215,7 @@ fn run_iso_streaming_loop(
     paused: Arc<AtomicBool>,
     shared: Arc<SharedState>,
     stop_flag: Arc<AtomicBool>,
+    reset_on_drop: Arc<AtomicBool>,
 ) {
     // Tingkatkan prioritas thread RT audio agar bebas glitch saat UI di-scroll
     unsafe {
@@ -1132,13 +1328,13 @@ fn run_iso_streaming_loop(
         let gain = if is_paused || shared.muted.load(Ordering::Relaxed) {
             0.0
         } else if shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
-            if hw_vol_cfg.is_some() {
+            if shared.uac_hw_volume_active.load(Ordering::Relaxed) {
                 1.0
             } else {
-                f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
+                perceptual_software_gain(f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)))
             }
         } else {
-            // Fixed 0 dB bit-exact bypass
+            // Fixed 0 dB bit-exact bypass (untuk DAC dengan knob volume fisik eksternal)
             1.0
         };
 
@@ -1232,16 +1428,27 @@ fn run_iso_streaming_loop(
         shared.bit_perfect_app_volume.load(Ordering::Relaxed),
     );
     while !stop_flag.load(Ordering::Relaxed) {
-        if let Some((fu_id, vol_ch, range)) = hw_vol_cfg {
-            let cur_state = (
-                shared.volume_bits.load(Ordering::Relaxed),
-                shared.muted.load(Ordering::Relaxed),
-                shared.bit_perfect_app_volume.load(Ordering::Relaxed),
-            );
-            if cur_state != last_hw_state {
-                last_hw_state = cur_state;
-                let target_v = if cur_state.2 { f32::from_bits(cur_state.0) } else { 1.0 };
-                apply_dac_hw_volume(fd, ac_iface, fu_id, vol_ch, range, target_v, cur_state.1);
+        if let Some(ref sess) = hw_vol_sess {
+            if shared.uac_hw_volume_active.load(Ordering::Relaxed) {
+                let cur_state = (
+                    shared.volume_bits.load(Ordering::Relaxed),
+                    shared.muted.load(Ordering::Relaxed),
+                    shared.bit_perfect_app_volume.load(Ordering::Relaxed),
+                );
+                if cur_state != last_hw_state {
+                    last_hw_state = cur_state;
+                    let target_v = if cur_state.2 { f32::from_bits(cur_state.0) } else { 1.0 };
+                    if let Some(actual_q88) =
+                        apply_dac_hw_volume_session(fd, sess, target_v, cur_state.1, true)
+                    {
+                        shared
+                            .uac_hw_volume_db_q88
+                            .store(actual_q88 as i32, Ordering::Relaxed);
+                    } else {
+                        // Jika chip DAC menolak SET_CUR / read-back di tengah jalan, segera fallback ke Software 32-bit!
+                        shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
+                    }
+                }
             }
         }
         let mut pfd = libc::pollfd {
@@ -1391,6 +1598,13 @@ fn run_iso_streaming_loop(
             }
         } else {
             thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // Pulihkan volume asli chip DAC saat melepas DAC kembali ke sistem Android
+    if reset_on_drop.load(Ordering::Relaxed) {
+        if let Some(ref sess) = hw_vol_sess {
+            let _ = write_dac_hw_targets_verified(fd, sess, &sess.original_q88, false);
         }
     }
 }

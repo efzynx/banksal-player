@@ -126,6 +126,7 @@ fun NowPlayingSheet(
     onSeekMs: (Long) -> Unit,
     onSetVolume: (Float) -> Unit,
     onToggleMute: () -> Unit,
+    onUnlockBitPerfectVolume: () -> Unit = {},
     onToggleShuffle: () -> Unit,
     onToggleRepeat: () -> Unit,
     onToggleFavorite: (PlayerTrack) -> Unit,
@@ -484,7 +485,7 @@ fun NowPlayingSheet(
                             }
                         }
 
-                        // Volume Slider + Mute
+                        // Volume Slider + Mute (dengan 1-tap unlock bila terkunci 0 dB untuk DAC tanpa knob)
                         val volumeLocked = snap.bitPerfectActive && !state.settings.bitPerfectAppVolume
                         Row(
                             modifier = Modifier
@@ -503,7 +504,9 @@ fun NowPlayingSheet(
                                 tint = if (volumeLocked) c.vault else c.soft,
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .clickable(enabled = !volumeLocked, onClick = onToggleMute),
+                                    .clickable {
+                                        if (volumeLocked) onUnlockBitPerfectVolume() else onToggleMute()
+                                    },
                             )
                             Slider(
                                 value = if (volumeLocked) 1f else if (player.muted) 0f else player.volume,
@@ -520,20 +523,35 @@ fun NowPlayingSheet(
                                     .weight(1f)
                                     .height(26.dp),
                             )
-                            Text(
-                                text = if (volumeLocked) {
-                                    "0 dB"
-                                } else if (player.muted) {
-                                    "0%"
-                                } else {
-                                    "${(player.volume * 100f).roundToInt()}%"
-                                },
-                                color = if (volumeLocked) c.vault else c.soft,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.width(38.dp),
-                            )
+                            if (volumeLocked) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = c.vaultSoft,
+                                    border = BorderStroke(1.dp, c.vaultBorder),
+                                    modifier = Modifier.clickable(onClick = onUnlockBitPerfectVolume),
+                                ) {
+                                    Text(
+                                        text = if (str.isIndonesian) "Buka" else "Unlock",
+                                        color = c.vault,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (player.muted) {
+                                        "0%"
+                                    } else {
+                                        "${(player.volume * 100f).roundToInt()}%"
+                                    },
+                                    color = c.soft,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(38.dp),
+                                )
+                            }
                         }
 
                         // Circular Click-Wheel Dial

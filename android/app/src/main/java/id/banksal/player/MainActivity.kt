@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -126,6 +128,27 @@ class MainActivity : ComponentActivity() {
                 BanksalRootApp(state = state, vm = vm)
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val st = vm.ui.value
+        val directActive = st.player.snapshot.directExclusiveActive || st.player.snapshot.bitPerfectActive
+        if (directActive) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (st.settings.bitPerfectAppVolume) {
+                        vm.stepVolume(+0.05f)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    // Selalu izinkan Volume Down: bila terkunci 100%, otomatis buka kunci & turunkan ke level aman 45%
+                    vm.stepVolume(-0.05f)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
@@ -742,6 +765,7 @@ private fun BanksalRootApp(
                 onSeekMs = vm::seekMs,
                 onSetVolume = vm::setVolume,
                 onToggleMute = vm::toggleMute,
+                onUnlockBitPerfectVolume = { vm.unlockBitPerfectVolumeSafe() },
                 onToggleShuffle = vm::toggleShuffle,
                 onToggleRepeat = vm::toggleRepeat,
                 onToggleFavorite = vm::toggleFavorite,
@@ -804,6 +828,65 @@ private fun BanksalRootApp(
                 onSelectPlaylist = { pid -> vm.addTrackToPlaylist(pid, playlistTarget) },
                 onCreatePlaylist = vm::createPlaylist,
             )
+        }
+
+        // ── Floating USB DAC Volume HUD (saat menekan tombol fisik volume HP) ─
+        AnimatedVisibility(
+            visible = state.dacVolumeHudPct != null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp),
+        ) {
+            val pct = state.dacVolumeHudPct ?: 0
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = c.glassStrong,
+                border = BorderStroke(1.dp, c.vaultBorder),
+                shadowElevation = 10.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = c.vault,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (state.player.snapshot.uacHwVolume) "DAC HW" else "DAC",
+                        color = c.vault,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(104.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(c.lowest),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((pct / 100f).coerceIn(0f, 1f))
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(c.vault),
+                        )
+                    }
+                    Text(
+                        text = "$pct%",
+                        color = c.ink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
         }
     }
 }

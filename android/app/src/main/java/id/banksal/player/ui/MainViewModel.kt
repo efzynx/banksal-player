@@ -112,9 +112,10 @@ data class MainUiState(
     val profileStatsLoading: Boolean = false,
     val vaultUploads: List<VaultUploadTask> = emptyList(),
 
-    // Sleep Timer (Fase 7)
+    // Sleep Timer & DAC Volume HUD (Fase 7)
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepTimerRemainingSecs: Int = 0,
+    val dacVolumeHudPct: Int? = null,
 
     // Pustaka
     val scope: String = "all",
@@ -167,6 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var downloadWorkerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepEndTrackId: String? = null
+    private var volumeHudJob: Job? = null
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -1457,6 +1459,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.setVolume(clamped)
+        }
+    }
+
+    /**
+     * Dipanggil tombol fisik Volume Up / Volume Down HP ketika USB Direct Bit-Perfect aktif.
+     * Bila kontrol volume sedang terkunci 100% dan user menekan Volume Down, otomatis membuka kunci
+     * dan menurunkan volume ke level aman 45% agar telinga tidak kaget.
+     */
+    fun stepVolume(delta: Float) {
+        val st = _ui.value
+        val locked = st.player.snapshot.bitPerfectActive && !st.settings.bitPerfectAppVolume
+        if (locked) {
+            if (delta < 0f) {
+                unlockBitPerfectVolumeSafe(targetVol = 0.45f)
+                showVolumeHud(45)
+            }
+            return
+        }
+        val cur = if (st.player.muted) 0f else st.player.volume
+        val next = (cur + delta).coerceIn(0f, 1f)
+        setVolume(next)
+        showVolumeHud((next * 100f).toInt().coerceIn(0, 100))
+    }
+
+    fun unlockBitPerfectVolumeSafe(targetVol: Float? = null) {
+        val cur = _ui.value.player.volume
+        val safeVol = targetVol ?: if (cur > 0.65f) 0.45f else cur
+        updateSettings { it.copy(bitPerfectAppVolume = true) }
+        setVolume(safeVol)
+        _ui.update {
+            it.copy(
+                statusMessage = "Kontrol volume aplikasi & tombol fisik HP diaktifkan (${(safeVol * 100).toInt()}%).",
+            )
+        }
+    }
+
+    private fun showVolumeHud(pct: Int) {
+        _ui.update { it.copy(dacVolumeHudPct = pct) }
+        volumeHudJob?.cancel()
+        volumeHudJob = viewModelScope.launch {
+            delay(1800)
+            _ui.update { it.copy(dacVolumeHudPct = null) }
         }
     }
 

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -213,7 +213,9 @@ pub(crate) struct SharedState {
     exclusive_active: AtomicBool,
     direct_exclusive_active: AtomicBool,
     pub(crate) bit_perfect_app_volume: AtomicBool,
+    pub(crate) bit_perfect_volume_mode: Mutex<String>,
     pub(crate) uac_hw_volume_active: AtomicBool,
+    pub(crate) uac_hw_volume_db_q88: AtomicI32,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
     pub(crate) buffer_ms: AtomicU32,
@@ -264,8 +266,10 @@ impl SharedState {
             channel_mode: AtomicU32::new(ChannelMode::Auto as u32),
             exclusive_active: AtomicBool::new(false),
             direct_exclusive_active: AtomicBool::new(false),
-            bit_perfect_app_volume: AtomicBool::new(false),
+            bit_perfect_app_volume: AtomicBool::new(cfg!(target_os = "android")),
+            bit_perfect_volume_mode: Mutex::new("auto".to_string()),
             uac_hw_volume_active: AtomicBool::new(false),
+            uac_hw_volume_db_q88: AtomicI32::new(0),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             buffer_ms: AtomicU32::new(64),
@@ -513,6 +517,12 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
+    pub fn set_bit_perfect_volume_mode(&self, mode: &str) {
+        if let Ok(mut guard) = self.shared.bit_perfect_volume_mode.lock() {
+            *guard = mode.trim().to_ascii_lowercase();
+        }
+    }
+
     pub fn play(
         &self,
         input: AudioInput,
@@ -655,15 +665,16 @@ impl AudioEngine {
             direct_exclusive && !resampling && src_ch == out_ch && ch_mode != ChannelMode::Mono;
 
         let uac_hw_vol = self.shared.uac_hw_volume_active.load(Ordering::Relaxed) && direct_exclusive;
+        let hw_db = self.shared.uac_hw_volume_db_q88.load(Ordering::Relaxed) as f32 / 256.0;
         let volume_status = if muted {
             "Dibisukan (Muted)".to_string()
         } else if direct_exclusive {
             if app_vol && uac_hw_vol {
-                format!("USB DAC Hardware ({vol_pct}% · UAC2 FU Bit-Exact)")
+                format!("USB DAC Hardware ({vol_pct}% · {hw_db:.1} dB · Bit-Exact)")
             } else if app_vol {
-                format!("Dalam Aplikasi ({vol_pct}%) · Mixer OS nonaktif")
+                format!("Aplikasi & Tombol HP ({vol_pct}% · Software 32-bit)")
             } else {
-                "Bypassed · Fixed 100% (0 dB)".to_string()
+                "Terkunci 100% (0 dB · DAC Knob Eksternal)".to_string()
             }
         } else {
             format!("Software Mixer ({vol_pct}%)")
