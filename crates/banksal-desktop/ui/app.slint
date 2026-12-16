@@ -80,6 +80,7 @@ export component MainWindow inherits Window {
     in-out property <[LyricRowData]> lyric-lines: [];
     in-out property <string> plain-lyrics: "";
     in-out property <string> lyrics-source: "";
+    in-out property <int> active-lyric-index: -1;
 
     // Settings state
     in-out property <[string]> audio-devices: ["Default Output"];
@@ -170,6 +171,7 @@ export component MainWindow inherits Window {
     callback cycle-repeat();
     callback seek-ratio(float);
     callback seek-ms(int);
+    callback switch-lyrics-source(string);
     callback volume-changed(float);
     callback toggle-mute();
     callback device-selected(string);
@@ -425,6 +427,7 @@ export component MainWindow inherits Window {
         lyric-lines: root.lyric-lines;
         plain-lyrics: root.plain-lyrics;
         lyrics-source: root.lyrics-source;
+        active-lyric-index: root.active-lyric-index;
         close-player => { root.now-open = false; }
         toggle-play => { root.toggle-play(); }
         prev => { root.prev-track(); }
@@ -438,5 +441,6 @@ export component MainWindow inherits Window {
         toggle-theme => { root.toggle-theme(); }
         play-queue-index(i) => { root.play-queue-index(i); }
         seek-ms(ms) => { root.seek-ms(ms); }
+        switch-lyrics-source(src) => { root.switch-lyrics-source(src); }
     }
 }

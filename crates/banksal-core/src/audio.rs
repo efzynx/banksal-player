@@ -1040,6 +1040,20 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
     }
 }
 
+/// Memetakan nama codec / ekstensi ke ekstensi kontainer yang tepat bagi `symphonia`
+/// (mis. `alac` / `aac` dalam berkas `.m4a` harus memakai hint `m4a` agar `isomp4`
+/// dipilih, bukan raw ADTS AAC demuxer yang gagal membaca kontainer MP4).
+fn normalize_container_hint(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "alac" | "aac" | "m4a" | "mp4" | "mp4a" | "m4b" => "m4a",
+        "flac" => "flac",
+        "mp3" | "mpeg" => "mp3",
+        "wav" | "wave" | "pcm" => "wav",
+        "ogg" | "vorbis" | "opus" | "oga" => "ogg",
+        _ => "",
+    }
+}
+
 fn start_playback(
     input: AudioInput,
     preferred_device: Option<String>,
@@ -1050,7 +1064,17 @@ fn start_playback(
     let (source, ext_hint): (Box<dyn MediaSource>, String) = match input {
         AudioInput::LocalFile { path, codec_hint } => {
             let file = File::open(&path)?;
-            (Box::new(file), codec_hint)
+            let fallback_ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string();
+            let chosen = if codec_hint.trim().is_empty() {
+                fallback_ext
+            } else {
+                codec_hint
+            };
+            (Box::new(file), chosen)
         }
         AudioInput::HttpUrl { url, codec_hint } => {
             let tmp_dir = shared
@@ -1065,8 +1089,9 @@ fn start_playback(
 
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    if !ext_hint.is_empty() {
-        hint.with_extension(&ext_hint);
+    let container_ext = normalize_container_hint(&ext_hint);
+    if !container_ext.is_empty() {
+        hint.with_extension(container_ext);
     }
 
     let probed = symphonia::default::get_probe().format(
@@ -2076,5 +2101,15 @@ mod tests {
         assert!((out[1] - 0.5).abs() < 1e-5);
         assert!((out[2] - 0.2).abs() < 1e-5);
         assert!((out[3] - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn normalizes_m4a_and_alac_codec_hints() {
+        assert_eq!(normalize_container_hint("alac"), "m4a");
+        assert_eq!(normalize_container_hint("aac"), "m4a");
+        assert_eq!(normalize_container_hint("mp4"), "m4a");
+        assert_eq!(normalize_container_hint("FLAC"), "flac");
+        assert_eq!(normalize_container_hint("opus"), "ogg");
+        assert_eq!(normalize_container_hint("unknown"), "");
     }
 }

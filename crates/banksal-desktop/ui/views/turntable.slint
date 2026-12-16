@@ -49,7 +49,9 @@ export component TurntableView inherits Rectangle {
     in property <[LyricRowData]> lyric-lines;
     in property <string> plain-lyrics: "";
     in property <string> lyrics-source: "";
+    in property <int> active-lyric-index: -1;
     in-out property <string> right-tab: "queue";
+    in-out property <bool> lyric-source-menu-open: false;
 
     callback close-player();
     callback toggle-play();
@@ -64,6 +66,20 @@ export component TurntableView inherits Rectangle {
     callback toggle-theme();
     callback play-queue-index(int);
     callback seek-ms(int);
+    callback switch-lyrics-source(string);
+
+    function scroll-active-lyric() {
+        if (root.right-tab == "lyrics" && root.active-lyric-index >= 0 && root.lyric-lines.length > 0 && lyr-flick.height > 0px) {
+            let est-y = (root.active-lyric-index / max(1, root.lyric-lines.length)) * lyr-col.preferred-height;
+            let desired = -(est-y - lyr-flick.height * 0.34);
+            let min-y = min(0px, lyr-flick.height - lyr-col.preferred-height);
+            lyr-flick.content-y = max(min-y, min(0px, desired));
+        }
+    }
+
+    changed active-lyric-index => {
+        root.scroll-active-lyric();
+    }
 
     background: Theme.canvas;
 
@@ -512,7 +528,10 @@ export component TurntableView inherits Rectangle {
                             vertical-stretch: 0;
                             spacing: 6px;
                             TouchArea {
-                                clicked => { right-tab = "lyrics"; }
+                                clicked => {
+                                    right-tab = "lyrics";
+                                    root.scroll-active-lyric();
+                                }
                                 Text {
                                     text: Theme.is-english ? "LYRICS" : "LIRIK";
                                     color: right-tab == "lyrics" ? Theme.accent : Theme.soft;
@@ -525,21 +544,62 @@ export component TurntableView inherits Rectangle {
                                 background: right-tab == "lyrics" ? Theme.accent : transparent;
                             }
                         }
-                        if right-tab == "lyrics" && lyrics-source != "" : Rectangle {
-                            height: 22px;
-                            width: lsrc-txt.preferred-width + 16px;
+                        if right-tab == "lyrics" : Rectangle {
+                            height: 24px;
+                            width: lsrc-txt.preferred-width + 20px;
                             horizontal-stretch: 0;
                             border-radius: 7px;
-                            background: Theme.vault-soft;
+                            background: lyric-source-menu-open ? Theme.accent-soft : Theme.vault-soft;
                             border-width: 1px;
-                            border-color: Theme.vault-border;
+                            border-color: lyric-source-menu-open ? Theme.accent-border : Theme.vault-border;
+                            TouchArea {
+                                clicked => { root.lyric-source-menu-open = !root.lyric-source-menu-open; }
+                            }
                             lsrc-txt := Text {
-                                x: 8px;
+                                x: 10px;
                                 y: (parent.height - self.height) / 2;
-                                text: lyrics-source;
-                                color: Theme.vault;
-                                font-size: 10px;
+                                text: (lyrics-source != "" ? lyrics-source : (Theme.is-english ? "Source" : "Sumber")) + " ▾";
+                                color: lyric-source-menu-open ? Theme.accent : Theme.vault;
+                                font-size: 10.5px;
                                 font-weight: 700;
+                            }
+                        }
+                    }
+
+                    // Manual Lyrics Source Picker Row (muncul saat badge sumber diklik)
+                    if right-tab == "lyrics" && lyric-source-menu-open : HorizontalLayout {
+                        vertical-stretch: 0;
+                        alignment: start;
+                        spacing: 6px;
+                        for src-opt in [
+                            { id: "auto", label: "Auto" },
+                            { id: "server", label: "Server" },
+                            { id: "lrclib", label: "LRCLIB" },
+                            { id: "lyricsplus", label: "LyricsPlus" },
+                            { id: "betterlyrics", label: "BetterLyrics" },
+                            { id: "kugou", label: "KuGou" },
+                            { id: "lyricsovh", label: "Lyrics.ovh" },
+                        ] : Rectangle {
+                            height: 26px;
+                            width: opt-txt.preferred-width + 18px;
+                            horizontal-stretch: 0;
+                            border-radius: 8px;
+                            background: opt-ta.has-hover ? Theme.high : Theme.base;
+                            border-width: 1px;
+                            border-color: opt-ta.has-hover ? Theme.accent-border : Theme.border-solid;
+                            opt-ta := TouchArea {
+                                clicked => {
+                                    root.lyric-source-menu-open = false;
+                                    root.switch-lyrics-source(src-opt.id);
+                                }
+                            }
+                            opt-txt := Text {
+                                x: 9px;
+                                y: (parent.height - self.height) / 2;
+                                text: src-opt.label;
+                                color: opt-ta.has-hover ? Theme.accent : Theme.ink;
+                                font-size: 10.5px;
+                                font-weight: 600;
                             }
                         }
                     }
@@ -569,26 +629,30 @@ export component TurntableView inherits Rectangle {
                             }
                         }
 
-                        if right-tab == "lyrics" : Flickable {
+                        lyr-flick := Flickable {
+                            visible: right-tab == "lyrics";
                             x: 0;
                             y: 0;
                             width: parent.width;
                             height: parent.height;
                             content-height: max(self.height, lyr-col.preferred-height);
+                            animate content-y { duration: 280ms; easing: ease-out; }
                             lyr-col := VerticalLayout {
                                 x: 0;
                                 y: 0;
                                 width: parent.width;
+                                padding-top: 8px;
+                                padding-bottom: 120px;
                                 spacing: 12px;
                                 if lyric-lines.length > 0 : VerticalLayout {
                                     spacing: 10px;
                                     for line in lyric-lines : Rectangle {
-                                        height: ltxt.preferred-height + 8px;
+                                        height: ltxt.preferred-height + 10px;
                                         border-radius: 10px;
                                         background: line.active ? Theme.accent-soft : transparent;
                                         TouchArea { clicked => { root.seek-ms(line.time-ms); } }
                                         ltxt := Text {
-                                            x: 10px; y: 4px;
+                                            x: 10px; y: 5px;
                                             width: parent.width - 20px;
                                             text: line.text;
                                             color: line.active ? Theme.accent : Theme.soft;

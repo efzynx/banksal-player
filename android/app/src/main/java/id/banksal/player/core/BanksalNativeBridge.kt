@@ -31,6 +31,7 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeScanLocalMusic(mode: String, customFolders: String, minSecs: Int): String
     @JvmStatic private external fun nativeFetchCoverPath(coverHash: String): String
     @JvmStatic private external fun nativeFetchLyrics(trackId: String): String
+    @JvmStatic private external fun nativeFetchLyricsFromSource(trackId: String, provider: String): String
     @JvmStatic private external fun nativePlayQueue(tracksJson: String, index: Int, startPosMs: Long): String
     @JvmStatic private external fun nativePlayQueueIndex(index: Int): String
     @JvmStatic private external fun nativeTogglePlay(): String
@@ -108,6 +109,9 @@ object BanksalNativeBridge {
 
     fun fetchLyrics(trackId: String): Result<LyricsPayload> =
         decode(nativeFetchLyrics(trackId))
+
+    fun fetchLyricsFromSource(trackId: String, provider: String): Result<LyricsPayload> =
+        decode(nativeFetchLyricsFromSource(trackId, provider))
 
     fun playQueue(tracks: List<PlayerTrack>, index: Int, startPosMs: Long = 0L): Result<PlayerStatePayload> {
         val raw = json.encodeToString(ListSerializer(PlayerTrack.serializer()), tracks)

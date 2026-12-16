@@ -758,6 +758,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fetchLyricsForTrack(trackId: String) {
+        fetchLyricsForTrackFromSource(trackId, "auto")
+    }
+
+    fun switchLyricsSource(provider: String) {
+        val tid = _ui.value.player.currentTrack?.id ?: return
+        fetchLyricsForTrackFromSource(tid, provider)
+    }
+
+    private fun fetchLyricsForTrackFromSource(trackId: String, provider: String) {
         _ui.update {
             it.copy(
                 lyrics = emptyList(),
@@ -768,7 +777,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = BanksalNativeBridge.fetchLyrics(trackId).getOrNull()
+            val res = if (provider == "auto") {
+                BanksalNativeBridge.fetchLyrics(trackId).getOrNull()
+            } else {
+                BanksalNativeBridge.fetchLyricsFromSource(trackId, provider).getOrNull()
+            }
             _ui.update {
                 if (it.lyricsTrackId != trackId) it
                 else it.copy(

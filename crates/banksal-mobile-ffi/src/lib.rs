@@ -607,9 +607,9 @@ pub fn op_load_library(scope: &str, query: &str) -> String {
     let q = query.to_string();
     let res = core.rt.block_on(async {
         let (tracks_r, artists_r, albums_r) = tokio::join!(
-            cli.list_tracks(&api_scope, &q, "", "", 400, 0),
+            cli.list_all_tracks(&api_scope, &q, "", ""),
             cli.list_artists(&api_scope, &q, 200),
-            cli.list_albums(&api_scope, &q, "recent", 160, 0)
+            cli.list_albums(&api_scope, &q, "recent", 200, 0)
         );
         Ok::<_, anyhow::Error>(LibraryPayload {
             tracks: tracks_r?.tracks,
@@ -665,7 +665,7 @@ pub fn op_load_artist_tracks(artist: &str, scope: &str) -> String {
     };
     match core
         .rt
-        .block_on(cli.list_tracks(api_scope, "", artist, "", 300, 0))
+        .block_on(cli.list_all_tracks(api_scope, "", artist, ""))
     {
         Ok(mut p) => {
             p.tracks.sort_by(|a, b| {
@@ -725,10 +725,16 @@ pub fn op_fetch_cover_path(cover_hash: &str) -> String {
 }
 
 pub fn op_fetch_lyrics(track_id: &str) -> String {
+    op_fetch_lyrics_from_source(track_id, "auto")
+}
+
+pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let prov = provider.trim().to_ascii_lowercase();
+    let is_auto = prov.is_empty() || prov == "auto";
 
     // Ambil metadata track aktif dari antrean agar pencarian daring (LRCLIB / LyricsPlus / KuGou / dll.) akurat
     let meta_track = {
@@ -740,31 +746,6 @@ pub fn op_fetch_lyrics(track_id: &str) -> String {
             .or_else(|| pb.queue_index.and_then(|i| pb.queue.get(i).cloned()))
     };
 
-    // 1. Lirik lokal (.lrc / tag tersemat) atau lirik bawaan server BANKSAL
-    if let Some(raw_path) = track_id.strip_prefix("local::") {
-        let p = PathBuf::from(raw_path);
-        if let Some((lines, text)) = banksal_core::local_music::read_local_track_lyrics(&p) {
-            if !lines.is_empty() || !text.trim().is_empty() {
-                return ok_json(LyricsPayload {
-                    lines,
-                    text,
-                    source: "Lokal".to_string(),
-                });
-            }
-        }
-    } else if let Some(cli) = core.client.lock().unwrap().clone() {
-        if let Ok(r) = core.rt.block_on(cli.track_lyrics(track_id)) {
-            if !r.lines.is_empty() || !r.text.trim().is_empty() {
-                return ok_json(LyricsPayload {
-                    lines: r.lines,
-                    text: r.text,
-                    source: "BANKSAL".to_string(),
-                });
-            }
-        }
-    }
-
-    // 2. Cache SQLite lokal (lirik daring yang pernah diunduh)
     let cache_key = if let Some(ref t) = meta_track {
         format!(
             "{}|{}",
@@ -774,30 +755,83 @@ pub fn op_fetch_lyrics(track_id: &str) -> String {
     } else {
         track_id.to_string()
     };
-    if let Ok(Some((lines, text, source))) = core.store.get_cached_lyrics(&cache_key) {
-        if !lines.is_empty() || !text.trim().is_empty() {
-            return ok_json(LyricsPayload { lines, text, source });
+
+    // Jika mode Auto, cek cache SQLite terlebih dulu (menghormati sumber pilihan manual user sebelumnya).
+    if is_auto {
+        if let Ok(Some((lines, text, source))) = core.store.get_cached_lyrics(&cache_key) {
+            let lines = banksal_core::lyrics::clean_lyric_lines(lines);
+            let text = banksal_core::lyrics::clean_plain_lyrics(&text);
+            if !lines.is_empty() || !text.is_empty() {
+                return ok_json(LyricsPayload { lines, text, source });
+            }
         }
     }
 
-    // 3. Pencarian lirik otomatis daring (LRCLIB -> LyricsPlus -> BetterLyrics -> KuGou -> Lyrics.ovh)
+    // Mode Server eksplisit atau fallback Auto ke lirik lokal / server BANKSAL
+    if is_auto || prov == "server" {
+        if let Some(raw_path) = track_id.strip_prefix("local::") {
+            let p = PathBuf::from(raw_path);
+            if let Some((lines, text)) = banksal_core::local_music::read_local_track_lyrics(&p) {
+                let lines = banksal_core::lyrics::clean_lyric_lines(lines);
+                let text = banksal_core::lyrics::clean_plain_lyrics(&text);
+                if !lines.is_empty() || !text.is_empty() {
+                    if prov == "server" {
+                        let _ = core.store.save_cached_lyrics(&cache_key, "Lokal", &lines, &text);
+                    }
+                    return ok_json(LyricsPayload {
+                        lines,
+                        text,
+                        source: "Lokal".to_string(),
+                    });
+                }
+            }
+        } else if let Some(cli) = core.client.lock().unwrap().clone() {
+            if let Ok(r) = core.rt.block_on(cli.track_lyrics(track_id)) {
+                let lines = banksal_core::lyrics::clean_lyric_lines(r.lines);
+                let text = banksal_core::lyrics::clean_plain_lyrics(&r.text);
+                if !lines.is_empty() || !text.is_empty() {
+                    if prov == "server" {
+                        let _ = core.store.save_cached_lyrics(&cache_key, "Server", &lines, &text);
+                    }
+                    return ok_json(LyricsPayload {
+                        lines,
+                        text,
+                        source: "Server".to_string(),
+                    });
+                }
+            }
+        }
+        if prov == "server" {
+            return ok_json(LyricsPayload {
+                lines: Vec::new(),
+                text: String::new(),
+                source: "Server (0)".to_string(),
+            });
+        }
+    }
+
+    // Pencarian daring (Auto jika aktif di setelan, atau provider manual yang diminta pengguna)
     let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
-    if auto_enabled {
+    if !is_auto || auto_enabled {
         if let Some(t) = meta_track {
             let dur = if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 };
-            if let Some(fetched) = core.rt.block_on(banksal_core::lyrics::fetch_online_lyrics(
-                &t.title, &t.artist, &t.album, dur,
-            )) {
-                if !fetched.is_empty() {
+            if let Some(fetched) = core.rt.block_on(
+                banksal_core::lyrics::fetch_lyrics_from_provider(
+                    &prov, &t.title, &t.artist, &t.album, dur,
+                ),
+            ) {
+                let lines = banksal_core::lyrics::clean_lyric_lines(fetched.lines);
+                let text = banksal_core::lyrics::clean_plain_lyrics(&fetched.text);
+                if !lines.is_empty() || !text.is_empty() {
                     let _ = core.store.save_cached_lyrics(
                         &cache_key,
                         &fetched.source,
-                        &fetched.lines,
-                        &fetched.text,
+                        &lines,
+                        &text,
                     );
                     return ok_json(LyricsPayload {
-                        lines: fetched.lines,
-                        text: fetched.text,
+                        lines,
+                        text,
                         source: fetched.source,
                     });
                 }
@@ -808,7 +842,7 @@ pub fn op_fetch_lyrics(track_id: &str) -> String {
     ok_json(LyricsPayload {
         lines: Vec::new(),
         text: String::new(),
-        source: String::new(),
+        source: if is_auto { String::new() } else { format!("{prov} (0)") },
     })
 }
 
@@ -1382,6 +1416,18 @@ mod android_jni {
     ) -> jstring {
         let tid = jstr(&mut env, track_id);
         ret_str(&env, op_fetch_lyrics(&tid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeFetchLyricsFromSource(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+        provider: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        let prov = jstr(&mut env, provider);
+        ret_str(&env, op_fetch_lyrics_from_source(&tid, &prov))
     }
 
     #[unsafe(no_mangle)]

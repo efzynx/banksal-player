@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,6 +114,7 @@ fun NowPlayingSheet(
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
+    onSwitchLyricsSource: (String) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -456,6 +458,7 @@ fun NowPlayingSheet(
                         onSeekMs = onSeekMs,
                         onBackToWheel = { panel = NowPlayingPanel.WHEEL },
                         onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
+                        onSwitchLyricsSource = onSwitchLyricsSource,
                         onTogglePlay = onTogglePlay,
                         onNext = onNext,
                         onPrev = onPrev,
@@ -822,6 +825,7 @@ private fun LyricsPanel(
     onSeekMs: (Long) -> Unit,
     onBackToWheel: () -> Unit,
     onSwitchToQueue: () -> Unit,
+    onSwitchLyricsSource: (String) -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -847,6 +851,7 @@ private fun LyricsPanel(
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Mini Track Header
+        var showSourcePicker by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -862,19 +867,33 @@ private fun LyricsPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = buildString {
-                        append(track?.artist.orEmpty())
-                        if (state.lyricsSource.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(state.lyricsSource)
-                        }
-                    },
-                    color = if (state.lyricsSource.isNotBlank()) c.vault else c.soft,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = track?.artist.orEmpty(),
+                        color = c.soft,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (showSourcePicker) c.accentSoft else c.vaultSoft,
+                        border = BorderStroke(1.dp, if (showSourcePicker) c.accentBorder else c.vaultBorder),
+                        modifier = Modifier.clickable { showSourcePicker = !showSourcePicker },
+                    ) {
+                        Text(
+                            text = (state.lyricsSource.ifBlank { "Auto" }) + " ▾",
+                            color = if (showSourcePicker) c.accent else c.vault,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
             RoundIconButton(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -888,6 +907,44 @@ private fun LyricsPanel(
                 onClick = onBackToWheel,
                 size = 36.dp,
             )
+        }
+
+        AnimatedVisibility(visible = showSourcePicker) {
+            val providers = listOf(
+                "auto" to "Auto",
+                "server" to "Server",
+                "lrclib" to "LRCLIB",
+                "lyricsplus" to "LyricsPlus",
+                "betterlyrics" to "BetterLyrics",
+                "kugou" to "KuGou",
+                "lyricsovh" to "Lyrics.ovh",
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                providers.forEach { (id, label) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.borderSolid),
+                        modifier = Modifier.clickable {
+                            showSourcePicker = false
+                            onSwitchLyricsSource(id)
+                        },
+                    ) {
+                        Text(
+                            text = label,
+                            color = c.ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
         }
 
         // Apple Music Style Synced Lyrics View
