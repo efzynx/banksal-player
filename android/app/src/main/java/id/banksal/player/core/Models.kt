@@ -1,0 +1,253 @@
+package id.banksal.player.core
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ApiEnvelope<T>(
+    val ok: Boolean = false,
+    val data: T? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class SavedAccount(
+    val id: String = "",
+    @SerialName("server_url") val serverUrl: String = "",
+    val username: String = "",
+    val tier: String = "free",
+    val token: String = "",
+    @SerialName("token_hint") val tokenHint: String = "",
+    val active: Boolean = false,
+)
+
+@Serializable
+data class VaultQuota(
+    val tier: String = "free",
+    @SerialName("used_bytes") val usedBytes: Long = 0,
+    @SerialName("quota_bytes") val quotaBytes: Long = 0,
+)
+
+@Serializable
+data class AppSettings(
+    @SerialName("output_device") val outputDevice: String = "",
+    @SerialName("direct_dac_device") val directDacDevice: String = "auto",
+    @SerialName("exclusive_bit_perfect") val exclusiveBitPerfect: Boolean = false,
+    @SerialName("bit_perfect_app_volume") val bitPerfectAppVolume: Boolean = false,
+    @SerialName("channel_mode") val channelMode: String = "auto",
+    @SerialName("gapless_playback") val gaplessPlayback: Boolean = true,
+    @SerialName("replay_gain_mode") val replayGainMode: String = "album",
+    @SerialName("buffer_ms") val bufferMs: Int = 64,
+    @SerialName("spin_disc") val spinDisc: Boolean = true,
+    @SerialName("reduce_motion") val reduceMotion: Boolean = false,
+    @SerialName("depth_aura") val depthAura: Boolean = true,
+    @SerialName("browse_queue_inspector") val browseQueueInspector: Boolean = true,
+    val theme: String = "system",
+    @SerialName("ui_scale_pct") val uiScalePct: Int = 100,
+    @SerialName("main_player_mode") val mainPlayerMode: String = "turntable",
+    @SerialName("background_playback") val backgroundPlayback: Boolean = true,
+    val volume: Float = 0.85f,
+    val muted: Boolean = false,
+    @SerialName("android_pcm_format") val androidPcmFormat: String = "auto",
+    @SerialName("android_perf_mode") val androidPerfMode: String = "low_latency",
+    @SerialName("local_music_enabled") val localMusicEnabled: Boolean = true,
+    @SerialName("local_music_mode") val localMusicMode: String = "auto",
+    @SerialName("local_music_folder") val localMusicFolder: String = "/storage/emulated/0/Music",
+    @SerialName("local_skip_short_enabled") val localSkipShortEnabled: Boolean = true,
+    @SerialName("local_min_duration_secs") val localMinDurationSecs: Int = 45,
+)
+
+@Serializable
+data class InitPayload(
+    val version: String = "0.2.0",
+    val settings: AppSettings = AppSettings(),
+    val account: SavedAccount? = null,
+)
+
+@Serializable
+data class PlayerTrack(
+    val id: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("album_artist") val albumArtist: String = "",
+    @SerialName("track_no") val trackNo: Int = 0,
+    @SerialName("disc_no") val discNo: Int = 1,
+    val year: Int = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    val duration: Long = 0,
+    val codec: String = "flac",
+    val container: String = "",
+    val quality: String = "",
+    @SerialName("sample_rate") val sampleRate: Int = 44100,
+    @SerialName("bit_depth") val bitDepth: Int = 16,
+    val channels: Int = 2,
+    val bitrate: Long = 0,
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+    val isrc: String = "",
+    @SerialName("cover_hash") val coverHash: String = "",
+    @SerialName("cover_url") val coverUrl: String = "",
+    val scope: String = "global",
+    @SerialName("storage_id") val storageId: String? = null,
+    @SerialName("has_lyrics") val hasLyrics: Boolean = false,
+    @SerialName("lyrics_synced") val lyricsSynced: Boolean = false,
+    val favorite: Boolean = false,
+    @SerialName("added_at") val addedAt: Long = 0,
+) {
+    val shortSpec: String
+        get() = if (bitDepth > 0 && sampleRate > 0) {
+            val khz = sampleRate / 1000.0
+            val rounded = kotlin.math.round(khz)
+            if (kotlin.math.abs(khz - rounded) < 0.05) {
+                "$bitDepth/${rounded.toInt()}"
+            } else {
+                "$bitDepth/${"%.1f".format(khz)}"
+            }
+        } else {
+            codec.uppercase().ifEmpty { "FLAC" }
+        }
+}
+
+@Serializable
+data class AlbumSummary(
+    val album: String = "",
+    val artist: String = "",
+    val year: Int = 0,
+    @SerialName("cover_hash") val coverHash: String = "",
+    @SerialName("cover_url") val coverUrl: String = "",
+    @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    val scope: String = "global",
+    @SerialName("added_at") val addedAt: Long = 0,
+)
+
+@Serializable
+data class ArtistSummary(
+    val artist: String = "",
+    @SerialName("album_count") val albumCount: Long = 0,
+    @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("cover_hash") val coverHash: String = "",
+    @SerialName("cover_url") val coverUrl: String = "",
+)
+
+@Serializable
+data class LibraryPayload(
+    val tracks: List<PlayerTrack> = emptyList(),
+    val artists: List<ArtistSummary> = emptyList(),
+    val albums: List<AlbumSummary> = emptyList(),
+)
+
+@Serializable
+data class LyricLine(
+    @SerialName("time_ms") val timeMs: Long = 0,
+    val text: String = "",
+)
+
+@Serializable
+data class LyricsPayload(
+    val lines: List<LyricLine> = emptyList(),
+    val text: String = "",
+)
+
+@Serializable
+data class CachedTrackEntry(
+    val track: PlayerTrack = PlayerTrack(),
+    @SerialName("local_path") val localPath: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+    @SerialName("cached_at") val cachedAt: Long = 0,
+)
+
+@Serializable
+data class OfflinePayload(
+    val entries: List<CachedTrackEntry> = emptyList(),
+    @SerialName("total_bytes") val totalBytes: Long = 0,
+    @SerialName("cache_dir") val cacheDir: String = "",
+)
+
+@Serializable
+data class DacDeviceInfo(
+    @SerialName("hw_id") val hwId: String = "",
+    val name: String = "",
+    val subtitle: String = "",
+    @SerialName("rates_label") val ratesLabel: String = "",
+    @SerialName("is_usb") val isUsb: Boolean = false,
+)
+
+@Serializable
+data class AudioSnapshot(
+    val status: String = "stopped",
+    @SerialName("position_ms") val positionMs: Long = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    @SerialName("codec_name") val codecName: String = "FLAC",
+    @SerialName("sample_rate") val sampleRate: Int = 0,
+    @SerialName("source_bit_depth") val sourceBitDepth: Int = 16,
+    val channels: Int = 2,
+    @SerialName("pcm_data_rate_kbps") val pcmDataRateKbps: Int = 0,
+    @SerialName("output_sample_rate") val outputSampleRate: Int = 0,
+    @SerialName("output_bit_depth") val outputBitDepth: Int = 16,
+    @SerialName("output_channels") val outputChannels: Int = 2,
+    @SerialName("output_format") val outputFormat: String = "F32",
+    @SerialName("output_api") val outputApi: String = "AAudio",
+    @SerialName("buffer_ms") val bufferMs: Int = 64,
+    @SerialName("buffer_frames") val bufferFrames: Int = 0,
+    @SerialName("channel_mode") val channelMode: String = "Auto",
+    @SerialName("volume_status") val volumeStatus: String = "—",
+    @SerialName("os_mixer_status") val osMixerStatus: String = "—",
+    @SerialName("bit_perfect_active") val bitPerfectActive: Boolean = false,
+    @SerialName("direct_exclusive_active") val directExclusiveActive: Boolean = false,
+    @SerialName("app_volume_enabled") val appVolumeEnabled: Boolean = false,
+    val resampling: Boolean = false,
+    @SerialName("bit_perfect_reason") val bitPerfectReason: String = "",
+    @SerialName("output_device") val outputDevice: String = "",
+    @SerialName("last_error") val lastError: String? = null,
+) {
+    val isPlaying: Boolean get() = status == "playing"
+    val isLoading: Boolean get() = status == "loading"
+    val isPaused: Boolean get() = status == "paused"
+    val isStopped: Boolean get() = status == "stopped" || status == "ended"
+}
+
+@Serializable
+data class PlayerStatePayload(
+    val snapshot: AudioSnapshot = AudioSnapshot(),
+    @SerialName("current_track") val currentTrack: PlayerTrack? = null,
+    val queue: List<PlayerTrack> = emptyList(),
+    @SerialName("queue_index") val queueIndex: Int = -1,
+    @SerialName("shuffle_on") val shuffleOn: Boolean = false,
+    @SerialName("repeat_on") val repeatOn: Boolean = false,
+    val volume: Float = 0.85f,
+    val muted: Boolean = false,
+    @SerialName("current_cached") val currentCached: Boolean = false,
+    @SerialName("current_cover_path") val currentCoverPath: String? = null,
+    @SerialName("quality_label") val qualityLabel: String = "Lossless",
+    @SerialName("is_hires") val isHires: Boolean = false,
+    @SerialName("spec_detail") val specDetail: String = "",
+)
+
+fun formatMs(ms: Long): String {
+    val totalSecs = (ms.coerceAtLeast(0L) / 1000L)
+    val mins = totalSecs / 60
+    val secs = totalSecs % 60
+    return "%02d:%02d".format(mins, secs)
+}
+
+fun formatBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b >= 1_073_741_824L -> "%.1f GB".format(b / 1_073_741_824.0)
+        b >= 1_048_576L -> "%.0f MB".format(b / 1_048_576.0)
+        b >= 1024L -> "%.0f KB".format(b / 1024.0)
+        else -> "$b B"
+    }
+}
+
+fun formatHzKhz(hz: Int): String {
+    if (hz <= 0) return "—"
+    val khz = hz / 1000.0
+    val rounded = kotlin.math.round(khz)
+    return if (kotlin.math.abs(khz - rounded) < 0.05) {
+        "${rounded.toInt()} kHz"
+    } else {
+        "%.1f kHz".format(khz)
+    }
+}

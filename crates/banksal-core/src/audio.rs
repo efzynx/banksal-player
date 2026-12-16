@@ -21,7 +21,8 @@ use symphonia::core::units::Time;
 use crate::models::{DacDeviceInfo, OutputDeviceInfo};
 
 /// Status pemutaran mesin audio murni Rust.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlaybackStatus {
     Stopped,
     Loading,
@@ -66,8 +67,8 @@ impl ChannelMode {
     }
 }
 
-/// Snapshot kondisi pemutaran & telemetri Audio Pipeline untuk UI Slint.
-#[derive(Debug, Clone)]
+/// Snapshot kondisi pemutaran & telemetri Audio Pipeline untuk UI Desktop & Mobile.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AudioSnapshot {
     pub status: PlaybackStatus,
     pub position_ms: u64,

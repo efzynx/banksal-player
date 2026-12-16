@@ -1,0 +1,149 @@
+package id.banksal.player.core
+
+import android.content.Context
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * Jembatan JNI langsung ke `libbanksal_mobile_ffi.so` (Rust `banksal-core`).
+ */
+object BanksalNativeBridge {
+    init {
+        System.loadLibrary("banksal_mobile_ffi")
+    }
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+    }
+
+    @JvmStatic private external fun nativeInit(context: Context, dataDir: String): String
+    @JvmStatic private external fun nativeLogin(server: String, user: String, pass: String): String
+    @JvmStatic private external fun nativeLoginToken(server: String, token: String): String
+    @JvmStatic private external fun nativeLogout(): String
+    @JvmStatic private external fun nativeVaultQuota(): String
+    @JvmStatic private external fun nativeLoadLibrary(scope: String, query: String): String
+    @JvmStatic private external fun nativeLoadAlbumDetail(artist: String, album: String, scope: String): String
+    @JvmStatic private external fun nativeLoadArtistTracks(artist: String, scope: String): String
+    @JvmStatic private external fun nativeScanLocalMusic(mode: String, customFolders: String, minSecs: Int): String
+    @JvmStatic private external fun nativeFetchCoverPath(coverHash: String): String
+    @JvmStatic private external fun nativeFetchLyrics(trackId: String): String
+    @JvmStatic private external fun nativePlayQueue(tracksJson: String, index: Int, startPosMs: Long): String
+    @JvmStatic private external fun nativePlayQueueIndex(index: Int): String
+    @JvmStatic private external fun nativeTogglePlay(): String
+    @JvmStatic private external fun nativePause(): String
+    @JvmStatic private external fun nativeResume(): String
+    @JvmStatic private external fun nativeStopAndRelease(): String
+    @JvmStatic private external fun nativeFocusLossRelease(): String
+    @JvmStatic private external fun nativeNext(): String
+    @JvmStatic private external fun nativePrev(): String
+    @JvmStatic private external fun nativeSeekMs(ms: Long): String
+    @JvmStatic private external fun nativeSetVolume(vol: Float): String
+    @JvmStatic private external fun nativeSetMuted(muted: Boolean): String
+    @JvmStatic private external fun nativeSetShuffle(on: Boolean): String
+    @JvmStatic private external fun nativeSetRepeat(on: Boolean): String
+    @JvmStatic private external fun nativeGetPlayerState(): String
+    @JvmStatic private external fun nativeGetSettings(): String
+    @JvmStatic private external fun nativeSaveSettings(settingsJson: String): String
+    @JvmStatic private external fun nativeListDacDevices(): String
+    @JvmStatic private external fun nativeRequestUsbPermission(hwId: String): String
+    @JvmStatic private external fun nativeToggleFavorite(trackId: String, favorite: Boolean): String
+    @JvmStatic private external fun nativeToggleCache(trackJson: String): String
+    @JvmStatic private external fun nativeListOffline(): String
+    @JvmStatic private external fun nativeRemoveOffline(trackId: String): String
+    @JvmStatic private external fun nativeClearCache(): String
+
+    private inline fun <reified T> decode(raw: String): Result<T> {
+        return try {
+            val env = json.decodeFromString<ApiEnvelope<T>>(raw)
+            if (env.ok && env.data != null) {
+                Result.success(env.data)
+            } else {
+                Result.failure(IllegalStateException(env.error ?: "Kesalahan Rust Core"))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun decodeNullableString(raw: String): String? {
+        return try {
+            val env = json.decodeFromString<ApiEnvelope<String?>>(raw)
+            if (env.ok) env.data else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun init(context: Context): Result<InitPayload> =
+        decode(nativeInit(context.applicationContext, context.filesDir.absolutePath))
+
+    fun login(server: String, user: String, pass: String): Result<SavedAccount> =
+        decode(nativeLogin(server, user, pass))
+
+    fun loginToken(server: String, token: String): Result<SavedAccount> =
+        decode(nativeLoginToken(server, token))
+
+    fun logout(): Result<Boolean> = decode(nativeLogout())
+
+    fun vaultQuota(): Result<VaultQuota> = decode(nativeVaultQuota())
+
+    fun loadLibrary(scope: String, query: String): Result<LibraryPayload> =
+        decode(nativeLoadLibrary(scope, query))
+
+    fun loadAlbumDetail(artist: String, album: String, scope: String): Result<List<PlayerTrack>> =
+        decode(nativeLoadAlbumDetail(artist, album, scope))
+
+    fun loadArtistTracks(artist: String, scope: String): Result<List<PlayerTrack>> =
+        decode(nativeLoadArtistTracks(artist, scope))
+
+    fun scanLocalMusic(mode: String, customFolders: String, minSecs: Int): Result<List<PlayerTrack>> =
+        decode(nativeScanLocalMusic(mode, customFolders, minSecs))
+
+    fun fetchCoverPath(coverHash: String): String? =
+        decodeNullableString(nativeFetchCoverPath(coverHash))
+
+    fun fetchLyrics(trackId: String): Result<LyricsPayload> =
+        decode(nativeFetchLyrics(trackId))
+
+    fun playQueue(tracks: List<PlayerTrack>, index: Int, startPosMs: Long = 0L): Result<PlayerStatePayload> {
+        val raw = json.encodeToString(ListSerializer(PlayerTrack.serializer()), tracks)
+        return decode(nativePlayQueue(raw, index, startPosMs))
+    }
+
+    fun playQueueIndex(index: Int): Result<PlayerStatePayload> = decode(nativePlayQueueIndex(index))
+    fun togglePlay(): Result<PlayerStatePayload> = decode(nativeTogglePlay())
+    fun pause(): Result<PlayerStatePayload> = decode(nativePause())
+    fun resume(): Result<PlayerStatePayload> = decode(nativeResume())
+    fun stopAndRelease(): Result<PlayerStatePayload> = decode(nativeStopAndRelease())
+    fun focusLossRelease(): Result<PlayerStatePayload> = decode(nativeFocusLossRelease())
+    fun next(): Result<PlayerStatePayload> = decode(nativeNext())
+    fun prev(): Result<PlayerStatePayload> = decode(nativePrev())
+    fun seekMs(ms: Long): Result<PlayerStatePayload> = decode(nativeSeekMs(ms))
+
+    fun setVolume(vol: Float): Result<Float> = decode(nativeSetVolume(vol))
+    fun setMuted(muted: Boolean): Result<Boolean> = decode(nativeSetMuted(muted))
+    fun setShuffle(on: Boolean): Result<Boolean> = decode(nativeSetShuffle(on))
+    fun setRepeat(on: Boolean): Result<Boolean> = decode(nativeSetRepeat(on))
+
+    fun getPlayerState(): Result<PlayerStatePayload> = decode(nativeGetPlayerState())
+    fun getSettings(): Result<AppSettings> = decode(nativeGetSettings())
+
+    fun saveSettings(settings: AppSettings): Result<AppSettings> =
+        decode(nativeSaveSettings(json.encodeToString(settings)))
+
+    fun listDacDevices(): Result<List<DacDeviceInfo>> = decode(nativeListDacDevices())
+    fun requestUsbPermission(hwId: String): Result<Boolean> = decode(nativeRequestUsbPermission(hwId))
+    fun toggleFavorite(trackId: String, favorite: Boolean): Result<Boolean> =
+        decode(nativeToggleFavorite(trackId, favorite))
+
+    fun toggleCache(track: PlayerTrack): Result<Boolean> =
+        decode(nativeToggleCache(json.encodeToString(track)))
+
+    fun listOffline(): Result<OfflinePayload> = decode(nativeListOffline())
+    fun removeOffline(trackId: String): Result<OfflinePayload> = decode(nativeRemoveOffline(trackId))
+    fun clearCache(): Result<OfflinePayload> = decode(nativeClearCache())
+}

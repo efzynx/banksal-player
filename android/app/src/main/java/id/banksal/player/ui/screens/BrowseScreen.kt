@@ -1,0 +1,843 @@
+package id.banksal.player.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import id.banksal.player.core.AlbumSummary
+import id.banksal.player.core.ArtistSummary
+import id.banksal.player.core.PlayerTrack
+import id.banksal.player.core.formatMs
+import id.banksal.player.ui.BrowseTab
+import id.banksal.player.ui.DetailSheetState
+import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.components.AnimatedEqualizerBars
+import id.banksal.player.ui.components.BanksalCard
+import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.theme.BanksalTheme
+import java.io.File
+
+@Composable
+fun BrowseScreen(
+    state: MainUiState,
+    bottomPadding: Dp,
+    onSearchChanged: (String) -> Unit,
+    onScopeChanged: (String) -> Unit,
+    onBrowseTabChanged: (BrowseTab) -> Unit,
+    onPlayTrack: (List<PlayerTrack>, Int) -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onOpenArtist: (ArtistSummary) -> Unit,
+    onCloseDetail: () -> Unit,
+    onToggleFavorite: (PlayerTrack) -> Unit,
+    onToggleCache: (PlayerTrack) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val curTrack = state.player.currentTrack
+    val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
+    var scopeMenuExpanded by remember { mutableStateOf(false) }
+
+    val scopeLabel = when (state.scope) {
+        "local" -> "Lokal"
+        "global" -> "Global"
+        "personal" -> "Vault"
+        else -> "Semua"
+    }
+    val scopeFiltered = state.scope != "all"
+    val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        // Bar Pencarian
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(c.lowest)
+                .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Search, contentDescription = null, tint = c.placeholder, modifier = Modifier.size(18.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (state.searchQuery.isEmpty()) {
+                    Text("Cari lagu, artis, atau album...", color = c.placeholder, fontSize = 13.sp)
+                }
+                BasicTextField(
+                    value = state.searchQuery,
+                    onValueChange = onSearchChanged,
+                    singleLine = true,
+                    textStyle = TextStyle(color = c.ink, fontSize = 13.sp),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (state.searchQuery.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Bersihkan pencarian",
+                    tint = c.soft,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { onSearchChanged("") },
+                )
+            }
+        }
+
+        val detail = state.detailSheet
+        if (detail != null) {
+            DetailTrackListCard(
+                detail = detail,
+                curTrackId = curTrack?.id,
+                isActivelyPlaying = isActivelyPlaying,
+                cachedIds = state.cachedTrackIds,
+                bottomPadding = bottomPadding,
+                onBack = onCloseDetail,
+                onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
+                onToggleFavorite = onToggleFavorite,
+                onToggleCache = onToggleCache,
+            )
+            return@Column
+        }
+
+        // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album] + Dropdown Filter Cakupan
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Segmented Tab Switcher
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.lowest)
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(
+                    BrowseTab.TRACKS to "Lagu",
+                    BrowseTab.ARTISTS to "Artis",
+                    BrowseTab.ALBUMS to "Album",
+                ).forEach { (tab, label) ->
+                    val selected = state.browseTab == tab
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onBrowseTabChanged(tab) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) c.surface else Color.Transparent,
+                        shadowElevation = if (selected) 1.dp else 0.dp,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) c.accent else c.soft,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact Interactive Scope Filter Dropdown
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (scopeFiltered) scopeAccent.copy(alpha = 0.14f) else c.lowest)
+                        .border(
+                            width = 1.dp,
+                            color = if (scopeFiltered) scopeAccent.copy(alpha = 0.65f) else c.borderSolid,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .clickable { scopeMenuExpanded = true }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FilterList,
+                        contentDescription = "Filter sumber",
+                        tint = if (scopeFiltered) scopeAccent else c.soft,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = scopeLabel,
+                        color = if (scopeFiltered) scopeAccent else c.ink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = if (scopeFiltered) scopeAccent else c.placeholder,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = scopeMenuExpanded,
+                    onDismissRequest = { scopeMenuExpanded = false },
+                    containerColor = c.surface,
+                ) {
+                    listOf(
+                        "all" to "Semua Sumber",
+                        "local" to "Musik Lokal",
+                        "global" to "Katalog Global",
+                        "personal" to "Vault Pribadi",
+                    ).forEach { (key, title) ->
+                        val active = state.scope == key
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = title,
+                                    color = if (active) c.accent else c.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            trailingIcon = if (active) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                scopeMenuExpanded = false
+                                onScopeChanged(key)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.libraryLoading && state.visibleTracks.isEmpty() && state.visibleAlbums.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
+            }
+            return@Column
+        }
+
+        when (state.browseTab) {
+            BrowseTab.TRACKS -> {
+                if (state.visibleTracks.isEmpty()) {
+                    EmptyBrowseMessage(
+                        if (state.scope == "local") {
+                            "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memilih folder & memindai."
+                        } else {
+                            "Belum ada lagu pada filter ini."
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        itemsIndexed(state.visibleTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                            val isActive = curTrack?.id == track.id
+                            TrackRowItem(
+                                track = track,
+                                coverPath = state.coverPaths[track.coverHash],
+                                isActive = isActive,
+                                isAnimating = isActive && isActivelyPlaying,
+                                onClick = { onPlayTrack(state.visibleTracks, idx) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            BrowseTab.ARTISTS -> {
+                if (state.visibleArtists.isEmpty()) {
+                    EmptyBrowseMessage("Belum ada artis pada filter ini.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        items(state.visibleArtists, key = { it.artist }) { artist ->
+                            val isActive = curTrack?.artist?.equals(artist.artist, ignoreCase = true) == true
+                            ArtistRowItem(
+                                artist = artist,
+                                coverPath = state.coverPaths[artist.coverHash],
+                                isActive = isActive,
+                                isAnimating = isActive && isActivelyPlaying,
+                                onClick = { onOpenArtist(artist) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            BrowseTab.ALBUMS -> {
+                if (state.visibleAlbums.isEmpty()) {
+                    EmptyBrowseMessage("Belum ada album pada filter ini.")
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = bottomPadding),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(state.visibleAlbums, key = { "${it.artist}|${it.album}|${it.scope}" }) { album ->
+                            val isActive = curTrack != null &&
+                                curTrack.album.equals(album.album, ignoreCase = true) &&
+                                curTrack.artist.equals(album.artist, ignoreCase = true)
+                            AlbumGridCard(
+                                album = album,
+                                coverPath = state.coverPaths[album.coverHash],
+                                isActive = isActive,
+                                isAnimating = isActive && isActivelyPlaying,
+                                onClick = { onOpenAlbum(album) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyBrowseMessage(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 40.dp, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = BanksalTheme.colors.placeholder,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+    }
+}
+
+@Composable
+private fun TrackRowItem(
+    track: PlayerTrack,
+    coverPath: String?,
+    isActive: Boolean,
+    isAnimating: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        radius = 14.dp,
+        backgroundColor = c.surface,
+        borderColor = if (isActive) c.accent else c.border,
+        borderWidth = if (isActive) 1.6.dp else 1.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CoverThumb(
+                coverPath = coverPath,
+                size = 44.dp,
+                cornerRadius = 10.dp,
+                isPlayingOverlay = isActive,
+                isAnimating = isAnimating,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = track.title,
+                    color = if (isActive) c.accent else c.ink,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (track.album.isNotBlank()) {
+                            append(" · ")
+                            append(track.album)
+                        }
+                    },
+                    color = c.soft,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isActive) {
+                AnimatedEqualizerBars(
+                    isPlaying = isAnimating,
+                    color = c.accent,
+                    barWidth = 2.6.dp,
+                    maxHeight = 14.dp,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = formatMs(track.durationMs),
+                    color = if (isActive) c.accent else c.placeholder,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (track.scope == "local") "Lokal · ${track.shortSpec}" else track.shortSpec,
+                    color = if (track.scope == "local") c.vault else c.placeholder,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistRowItem(
+    artist: ArtistSummary,
+    coverPath: String?,
+    isActive: Boolean,
+    isAnimating: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        radius = 14.dp,
+        backgroundColor = c.surface,
+        borderColor = if (isActive) c.accent else c.border,
+        borderWidth = if (isActive) 1.6.dp else 1.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (isActive) c.accent else c.base),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!coverPath.isNullOrBlank()) {
+                    AsyncImage(
+                        model = File(coverPath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = if (isActive) c.onPrimary else c.soft,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedEqualizerBars(
+                            isPlaying = isAnimating,
+                            color = Color.White,
+                            barWidth = 2.6.dp,
+                            maxHeight = 14.dp,
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = artist.artist,
+                    color = if (isActive) c.accent else c.ink,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${artist.albumCount.coerceAtLeast(1)} album · ${artist.trackCount} lagu",
+                    color = c.soft,
+                    fontSize = 11.sp,
+                )
+            }
+
+            if (isActive) {
+                AnimatedEqualizerBars(
+                    isPlaying = isAnimating,
+                    color = c.accent,
+                    barWidth = 2.6.dp,
+                    maxHeight = 14.dp,
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (isActive) c.accent else c.placeholder,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumGridCard(
+    album: AlbumSummary,
+    coverPath: String?,
+    isActive: Boolean,
+    isAnimating: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        radius = 16.dp,
+        backgroundColor = c.surface,
+        borderColor = if (isActive) c.accent else c.border,
+        borderWidth = if (isActive) 1.6.dp else 1.dp,
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.base),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!coverPath.isNullOrBlank()) {
+                    AsyncImage(
+                        model = File(coverPath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Album,
+                        contentDescription = null,
+                        tint = if (isActive) c.accent else c.soft,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedEqualizerBars(
+                            isPlaying = isAnimating,
+                            color = Color.White,
+                            barWidth = 2.6.dp,
+                            maxHeight = 13.dp,
+                        )
+                    }
+                }
+
+                val badge = when (album.scope) {
+                    "personal" -> "Vault"
+                    "local" -> "Lokal"
+                    else -> "${album.trackCount} lagu"
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (album.scope == "personal" || album.scope == "local") c.vault else c.accent)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(badge, color = c.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Text(
+                text = album.album,
+                color = if (isActive) c.accent else c.ink,
+                fontSize = 12.5.sp,
+                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = album.artist,
+                color = c.soft,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailTrackListCard(
+    detail: DetailSheetState,
+    curTrackId: String?,
+    isActivelyPlaying: Boolean,
+    cachedIds: Set<String>,
+    bottomPadding: Dp,
+    onBack: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onToggleFavorite: (PlayerTrack) -> Unit,
+    onToggleCache: (PlayerTrack) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 8.dp),
+        radius = 20.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RoundIconButton(
+                    icon = Icons.Rounded.ChevronLeft,
+                    contentDescription = "Kembali",
+                    onClick = onBack,
+                    size = 34.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = detail.title,
+                        color = c.ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${detail.subtitle} · ${detail.tracks.size} lagu",
+                        color = c.soft,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (detail.tracks.isNotEmpty()) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = "Putar semua",
+                        onClick = { onPlay(0) },
+                        size = 36.dp,
+                        primary = true,
+                    )
+                }
+            }
+
+            if (detail.loading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(detail.tracks, key = { i, t -> "${t.id}_$i" }) { idx, track ->
+                        val isActive = curTrackId == track.id
+                        val isLocal = track.scope == "local" || track.id.startsWith("local::")
+                        val isCached = cachedIds.contains(track.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isActive) 1.5.dp else 0.dp,
+                                    color = if (isActive) c.accent else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onPlay(idx) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (isActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(c.primary),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AnimatedEqualizerBars(
+                                        isPlaying = isActivelyPlaying,
+                                        color = c.onPrimary,
+                                        barWidth = 2.4.dp,
+                                        maxHeight = 12.dp,
+                                    )
+                                }
+                            } else {
+                                RoundIconButton(
+                                    icon = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Putar",
+                                    onClick = { onPlay(idx) },
+                                    size = 30.dp,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = if (isActive) c.accent else c.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · Lokal" else ""}",
+                                    color = c.soft,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                            if (!isLocal) {
+                                RoundIconButton(
+                                    icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "Favorit",
+                                    onClick = { onToggleFavorite(track) },
+                                    size = 30.dp,
+                                    active = track.favorite,
+                                )
+                                RoundIconButton(
+                                    icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                    contentDescription = "Simpan offline",
+                                    onClick = { onToggleCache(track) },
+                                    size = 30.dp,
+                                    active = isCached,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
