@@ -1,7 +1,9 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, HeaderValue, RANGE,
+};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -41,6 +43,7 @@ struct AuthState {
 pub struct BanksalClient {
     base_url: Url,
     http: Client,
+    download_http: Client,
     auth: Arc<RwLock<AuthState>>,
 }
 
@@ -57,12 +60,23 @@ impl BanksalClient {
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
-            .user_agent("BANKSAL-Player/0.1")
+            .user_agent("BANKSAL-Player/0.2")
+            .build()?;
+
+        // Klien khusus unduhan file besar (Hi-Res FLAC): tanpa batas total timeout,
+        // hanya connect_timeout + read_timeout per chunk agar unduhan besar tidak terputus.
+        let download_http = Client::builder()
+            .cookie_store(true)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
+            .tcp_keepalive(Duration::from_secs(20))
+            .user_agent("BANKSAL-Player/0.2")
             .build()?;
 
         Ok(Self {
             base_url: parsed,
             http,
+            download_http,
             auth: Arc::new(RwLock::new(AuthState {
                 bearer_token: bearer_token.filter(|t| !t.trim().is_empty()),
                 csrf_token: None,
@@ -535,20 +549,111 @@ impl BanksalClient {
             .await
     }
 
-    /// Membuka klien sinkron atau mengunduh byte audio penuh untuk cache offline.
+    /// Mengunduh byte audio penuh untuk penyimpanan offline dengan streaming chunk + otomatis resume via HTTP Range.
     pub async fn download_stream_bytes(&self, stream: &StreamResponse) -> Result<Vec<u8>, ApiError> {
         let full_url = self.resolve_asset_url(&stream.url);
         let parsed = Url::parse(&full_url).map_err(|e| ApiError::InvalidUrl(e.to_string()))?;
-        let resp = if stream.direct {
-            self.http.get(parsed).send().await?
-        } else {
-            self.send_raw::<()>(Method::GET, parsed, None).await?
-        };
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(parse_http_error(resp, status).await);
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut expected_total: Option<usize> = None;
+        const MAX_ATTEMPTS: usize = 5;
+
+        for attempt in 0..MAX_ATTEMPTS {
+            let mut headers = HeaderMap::new();
+            headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            if !stream.direct {
+                if let Some(tok) = self.bearer_token() {
+                    if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                        headers.insert(AUTHORIZATION, val);
+                    }
+                }
+            }
+            if !buf.is_empty() {
+                if let Ok(val) = HeaderValue::from_str(&format!("bytes={}-", buf.len())) {
+                    headers.insert(RANGE, val);
+                }
+            }
+
+            let resp_res = self
+                .download_http
+                .get(parsed.clone())
+                .headers(headers)
+                .send()
+                .await;
+            let mut resp = match resp_res {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                        continue;
+                    }
+                    return Err(ApiError::Network(e));
+                }
+            };
+
+            let status = resp.status();
+            if status == StatusCode::RANGE_NOT_SATISFIABLE && !buf.is_empty() {
+                // Sudah terunduh penuh sampai akhir
+                return Ok(buf);
+            }
+            if !status.is_success() {
+                return Err(parse_http_error(resp, status).await);
+            }
+
+            if status == StatusCode::OK {
+                // Server tidak membalas 206 Partial Content; mulai ulang buffer dari byte 0
+                buf.clear();
+                if let Some(cl) = resp.content_length().and_then(|v| usize::try_from(v).ok()) {
+                    expected_total = Some(cl);
+                    if cl <= 256 * 1024 * 1024 {
+                        buf.reserve(cl);
+                    }
+                }
+            } else if status == StatusCode::PARTIAL_CONTENT {
+                if expected_total.is_none() {
+                    if let Some(total) = resp
+                        .headers()
+                        .get(CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.rsplit('/').next())
+                        .and_then(|n| n.parse::<usize>().ok())
+                    {
+                        expected_total = Some(total);
+                    }
+                }
+            }
+
+            let mut chunk_err: Option<reqwest::Error> = None;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(e) => {
+                        chunk_err = Some(e);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(err) = chunk_err {
+                if attempt + 1 < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                    continue;
+                }
+                return Err(ApiError::Network(err));
+            }
+
+            if let Some(total) = expected_total {
+                if buf.len() < total && attempt + 1 < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                    continue;
+                }
+            }
+
+            return Ok(buf);
         }
-        Ok(resp.bytes().await?.to_vec())
+
+        Ok(buf)
     }
 }
 
@@ -690,5 +795,54 @@ mod tests {
         assert!(sess.authenticated);
         assert_eq!(tok.as_deref(), Some("bks_pat_minted_ok"));
         assert_eq!(client.bearer_token().as_deref(), Some("bks_pat_minted_ok"));
+    }
+
+    #[tokio::test]
+    async fn download_stream_resumes_after_truncated_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let full_payload = b"fLaC_PART1_AUDIO_DATA_PART2_FINISH".to_vec();
+        let split_at = 14usize;
+        let payload_clone = full_payload.clone();
+
+        tokio::spawn(async move {
+            // Attempt 1: send Content-Length = full len, but close early after split_at bytes
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut b1 = [0u8; 2048];
+            let _ = s1.read(&mut b1).await.unwrap();
+            let hdr1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_clone.len()
+            );
+            s1.write_all(hdr1.as_bytes()).await.unwrap();
+            s1.write_all(&payload_clone[..split_at]).await.unwrap();
+            drop(s1);
+
+            // Attempt 2: expect Range: bytes=14-, reply 206 Partial Content with remainder
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut b2 = [0u8; 2048];
+            let n2 = s2.read(&mut b2).await.unwrap();
+            let req2 = String::from_utf8_lossy(&b2[..n2]).to_ascii_lowercase();
+            assert!(req2.contains(&format!("range: bytes={split_at}-")));
+            let rem = &payload_clone[split_at..];
+            let hdr2 = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                split_at,
+                payload_clone.len() - 1,
+                payload_clone.len(),
+                rem.len()
+            );
+            s2.write_all(hdr2.as_bytes()).await.unwrap();
+            s2.write_all(rem).await.unwrap();
+        });
+
+        let client = BanksalClient::new(&format!("http://{addr}"), None).unwrap();
+        let stream = StreamResponse {
+            url: format!("http://{addr}/audio/style.flac"),
+            direct: true,
+            ..Default::default()
+        };
+        let got = client.download_stream_bytes(&stream).await.unwrap();
+        assert_eq!(got, full_payload);
     }
 }
