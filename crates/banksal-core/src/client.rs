@@ -483,6 +483,27 @@ impl BanksalClient {
         Ok(())
     }
 
+    pub async fn remove_track_from_playlist(
+        &self,
+        playlist_id: &str,
+        position: usize,
+    ) -> Result<(), ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            let pos_str = position.to_string();
+            segs.extend(["api", "v1", "playlists", playlist_id, "tracks", &pos_str]);
+        }
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
     pub async fn list_favorites(&self) -> Result<FavoritesResponse, ApiError> {
         let url = self.endpoint("/api/v1/favorites")?;
         self.send_json::<FavoritesResponse, ()>(Method::GET, url, None)
@@ -551,6 +572,19 @@ impl BanksalClient {
 
     /// Mengunduh byte audio penuh untuk penyimpanan offline dengan streaming chunk + otomatis resume via HTTP Range.
     pub async fn download_stream_bytes(&self, stream: &StreamResponse) -> Result<Vec<u8>, ApiError> {
+        self.download_stream_bytes_with_progress(stream, |_, _| {})
+            .await
+    }
+
+    /// Varian streaming unduhan audio yang melaporkan progres `(downloaded_bytes, total_bytes)` setiap chunk.
+    pub async fn download_stream_bytes_with_progress<F>(
+        &self,
+        stream: &StreamResponse,
+        mut on_progress: F,
+    ) -> Result<Vec<u8>, ApiError>
+    where
+        F: FnMut(u64, u64),
+    {
         let full_url = self.resolve_asset_url(&stream.url);
         let parsed = Url::parse(&full_url).map_err(|e| ApiError::InvalidUrl(e.to_string()))?;
 
@@ -594,6 +628,8 @@ impl BanksalClient {
             let status = resp.status();
             if status == StatusCode::RANGE_NOT_SATISFIABLE && !buf.is_empty() {
                 // Sudah terunduh penuh sampai akhir
+                let done = buf.len() as u64;
+                on_progress(done, expected_total.map(|t| t as u64).unwrap_or(done));
                 return Ok(buf);
             }
             if !status.is_success() {
@@ -623,10 +659,16 @@ impl BanksalClient {
                 }
             }
 
+            let total_u64 = expected_total.map(|t| t as u64).unwrap_or(0);
+            on_progress(buf.len() as u64, total_u64);
+
             let mut chunk_err: Option<reqwest::Error> = None;
             loop {
                 match resp.chunk().await {
-                    Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                    Ok(Some(chunk)) => {
+                        buf.extend_from_slice(&chunk);
+                        on_progress(buf.len() as u64, expected_total.map(|t| t as u64).unwrap_or(0));
+                    }
                     Ok(None) => break,
                     Err(e) => {
                         chunk_err = Some(e);
@@ -650,6 +692,8 @@ impl BanksalClient {
                 }
             }
 
+            let final_len = buf.len() as u64;
+            on_progress(final_len, expected_total.map(|t| t as u64).unwrap_or(final_len));
             return Ok(buf);
         }
 

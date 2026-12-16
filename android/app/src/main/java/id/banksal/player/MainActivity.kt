@@ -81,6 +81,7 @@ import id.banksal.player.ui.DownloadStage
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.MainViewModel
 import id.banksal.player.ui.SettingsSubpage
+import id.banksal.player.ui.components.AddToPlaylistDialog
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.TrackMetadataDialog
@@ -364,6 +365,13 @@ private fun BanksalRootApp(
                         onPlayAll = vm::playAllVisible,
                         onInspectTrack = vm::inspectTrack,
                         onEnqueueNext = vm::enqueueNext,
+                        onBatchDownloadOffline = vm::downloadTracksOfflineBatch,
+                        onShuffleTracks = vm::playTracksShuffled,
+                        onSelectCollectionsSubtab = vm::setCollectionsSubtab,
+                        onOpenPlaylist = vm::openPlaylist,
+                        onCreatePlaylist = vm::createPlaylist,
+                        onDeletePlaylist = vm::deletePlaylist,
+                        onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
                     )
 
                     DockTab.OFFLINE -> OfflineScreen(
@@ -375,6 +383,7 @@ private fun BanksalRootApp(
                         onInspectTrack = vm::inspectTrack,
                         onEnqueueNext = vm::enqueueNext,
                         onDismissDownload = vm::dismissDownloadTask,
+                        onCancelPendingDownloads = vm::cancelAllPendingDownloads,
                     )
 
                     DockTab.SETTINGS -> SettingsScreen(
@@ -469,6 +478,21 @@ private fun BanksalRootApp(
                 onDismiss = vm::dismissInspectTrack,
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },
+                onAddToPlaylist = if (!inspected.id.startsWith("local::")) {
+                    { vm.openAddToPlaylist(inspected) }
+                } else null,
+            )
+        }
+
+        // ── Add To Playlist Dialog ──────────────────────────────────────────
+        val playlistTarget = state.addToPlaylistTarget
+        if (playlistTarget != null) {
+            AddToPlaylistDialog(
+                track = playlistTarget,
+                playlists = state.playlists,
+                onDismiss = vm::dismissAddToPlaylist,
+                onSelectPlaylist = { pid -> vm.addTrackToPlaylist(pid, playlistTarget) },
+                onCreatePlaylist = vm::createPlaylist,
             )
         }
     }

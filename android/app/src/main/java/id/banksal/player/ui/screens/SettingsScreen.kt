@@ -661,6 +661,17 @@ private fun SettingsLocalMusicPage(
                 )
             }
 
+            SettingSwitchRow(
+                title = if (str.cancelBtn == "Cancel") "Exclude Music/banksal/ offline folder" else "Kecualikan folder offline Music/banksal/",
+                subtitle = if (str.cancelBtn == "Cancel") {
+                    "Prevent offline-downloaded tracks from appearing twice in All library"
+                } else {
+                    "Cegah lagu unduhan offline muncul ganda di filter Semua"
+                },
+                checked = s.localSkipBanksalFolder,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(localSkipBanksalFolder = v) } },
+            )
+
             Text(
                 text = state.localScanStatus,
                 color = c.soft,

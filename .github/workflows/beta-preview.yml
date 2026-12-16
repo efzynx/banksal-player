@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi aplikasi semver (contoh: 0.2.1-beta.1 atau v0.2.1)"
+        description: "Versi aplikasi semver (contoh: 0.2.2-beta.1 atau v0.2.2)"
         required: true
-        default: "0.2.1-beta.1"
+        default: "0.2.2-beta.1"
         type: string
       release_channel:
         description: "Channel / label rilis preview"

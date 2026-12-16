@@ -1,0 +1,702 @@
+package id.banksal.player.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import id.banksal.player.core.PlayerTrack
+import id.banksal.player.core.PlaylistSummary
+import id.banksal.player.core.formatMs
+import id.banksal.player.ui.CollectionsSubtab
+import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.theme.BanksalTheme
+
+/**
+ * Konten tab Koleksi (Favorit & Playlist) pada BrowseScreen Android.
+ */
+@Composable
+fun CollectionsTabContent(
+    state: MainUiState,
+    bottomPadding: Dp,
+    onSelectSubtab: (CollectionsSubtab) -> Unit,
+    onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
+    onShuffleTracks: (List<PlayerTrack>) -> Unit,
+    onBatchDownloadOffline: (List<PlayerTrack>) -> Unit,
+    onToggleFavorite: (PlayerTrack) -> Unit,
+    onToggleCache: (PlayerTrack) -> Unit,
+    onInspectTrack: (PlayerTrack) -> Unit,
+    onEnqueueNext: (PlayerTrack) -> Unit,
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onCreatePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    val isEn = str.cancelBtn == "Cancel"
+    val curTrackId = state.player.currentTrack?.id
+    val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
+
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var deleteConfirmTarget by remember { mutableStateOf<PlaylistSummary?>(null) }
+
+    val q = state.searchQuery.trim()
+    val filteredFavs = remember(state.favoriteTracks, q) {
+        if (q.isEmpty()) state.favoriteTracks
+        else state.favoriteTracks.filter {
+            it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
+        }
+    }
+    val filteredPlaylists = remember(state.playlists, q) {
+        if (q.isEmpty()) state.playlists
+        else state.playlists.filter { it.name.contains(q, true) || it.description.contains(q, true) }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Sub-tab switcher: Favorit | Playlist + Tombol Aksi Cepat
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.lowest)
+                    .border(1.dp, c.border, RoundedCornerShape(11.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                listOf(
+                    CollectionsSubtab.FAVORITES to "${if (isEn) "Favorites" else "Favorit"} (${filteredFavs.size})",
+                    CollectionsSubtab.PLAYLISTS to "Playlist (${filteredPlaylists.size})",
+                ).forEach { (tab, label) ->
+                    val active = state.collectionsSubtab == tab
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectSubtab(tab) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (active) c.surface else Color.Transparent,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (active) Modifier.border(1.dp, c.accentBorder, RoundedCornerShape(8.dp))
+                                    else Modifier,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) c.accent else c.soft,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.collectionsSubtab == CollectionsSubtab.PLAYLISTS) {
+                RoundIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = if (isEn) "Create playlist" else "Buat playlist",
+                    onClick = { showCreateDialog = true },
+                    size = 34.dp,
+                    primary = true,
+                )
+            } else if (filteredFavs.isNotEmpty()) {
+                RoundIconButton(
+                    icon = Icons.Rounded.Shuffle,
+                    contentDescription = if (isEn) "Shuffle favorites" else "Acak favorit",
+                    onClick = { onShuffleTracks(filteredFavs) },
+                    size = 34.dp,
+                )
+                RoundIconButton(
+                    icon = Icons.Rounded.Download,
+                    contentDescription = if (isEn) "Save all offline" else "Simpan semua offline",
+                    onClick = { onBatchDownloadOffline(filteredFavs) },
+                    size = 34.dp,
+                )
+                RoundIconButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = if (isEn) "Play favorites" else "Putar favorit",
+                    onClick = { onPlayTracks(filteredFavs, 0) },
+                    size = 34.dp,
+                    primary = true,
+                )
+            }
+        }
+
+        if (state.collectionsLoading && filteredFavs.isEmpty() && filteredPlaylists.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
+            }
+        } else if (state.collectionsSubtab == CollectionsSubtab.FAVORITES) {
+            if (filteredFavs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = c.placeholder,
+                            modifier = Modifier.size(34.dp),
+                        )
+                        Text(
+                            text = if (isEn) "No favorite tracks yet." else "Belum ada lagu favorit.",
+                            color = c.soft,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (isEn) "Swipe right on any track to mark it as favorite."
+                            else "Geser kanan pada baris lagu untuk menambahkan ke favorit.",
+                            color = c.placeholder,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    itemsIndexed(filteredFavs, key = { idx, t -> "fav_${t.id}_$idx" }) { idx, track ->
+                        val isActive = curTrackId == track.id
+                        val isCached = state.cachedTrackIds.contains(track.id)
+                        SwipeableTrackContainer(
+                            isLocal = false,
+                            isFavorite = true,
+                            isCached = isCached,
+                            onInspect = { onInspectTrack(track) },
+                            onEnqueueNext = { onEnqueueNext(track) },
+                            onToggleFavorite = { onToggleFavorite(track) },
+                            onToggleOffline = { onToggleCache(track) },
+                        ) {
+                            BanksalCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPlayTracks(filteredFavs, idx) },
+                                radius = 14.dp,
+                                backgroundColor = c.surface,
+                                borderColor = if (isActive) c.accent else c.border,
+                                borderWidth = if (isActive) 1.6.dp else 1.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CoverThumb(
+                                        coverPath = state.coverPaths[track.coverHash],
+                                        size = 44.dp,
+                                        cornerRadius = 10.dp,
+                                        isPlayingOverlay = isActive,
+                                        isAnimating = isActive && isActivelyPlaying,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            color = if (isActive) c.accent else c.ink,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${track.artist} · ${formatMs(track.durationMs)} · ${track.shortSpec}",
+                                            color = c.soft,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (filteredPlaylists.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = c.placeholder,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text(
+                            text = if (isEn) "No playlists yet." else "Belum ada playlist.",
+                            color = c.soft,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Button(
+                            onClick = { showCreateDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isEn) "Create playlist" else "Buat playlist", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredPlaylists, key = { it.id }) { pl ->
+                        BanksalCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPlaylist(pl) },
+                            radius = 15.dp,
+                            backgroundColor = c.surface,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(c.accentSoft)
+                                        .border(1.dp, c.accentBorder, RoundedCornerShape(11.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.name,
+                                        color = c.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(str.songsCount(pl.trackCount.toInt()))
+                                            if (pl.description.isNotBlank()) {
+                                                append(" · ")
+                                                append(pl.description)
+                                            }
+                                        },
+                                        color = c.soft,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { deleteConfirmTarget = pl },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = if (isEn) "Delete playlist" else "Hapus playlist",
+                                        tint = c.soft,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = c.placeholder,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        CreatePlaylistDialog(
+            isEnglish = isEn,
+            onDismiss = { showCreateDialog = false },
+            onCreate = { name, desc ->
+                showCreateDialog = false
+                onCreatePlaylist(name, desc)
+            },
+        )
+    }
+
+    val delPl = deleteConfirmTarget
+    if (delPl != null) {
+        AlertDialog(
+            onDismissRequest = { deleteConfirmTarget = null },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    if (isEn) "Delete playlist?" else "Hapus playlist?",
+                    color = c.ink,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    if (isEn) "Playlist \"${delPl.name}\" will be removed permanently."
+                    else "Playlist \"${delPl.name}\" akan dihapus permanen.",
+                    color = c.soft,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteConfirmTarget = null
+                        onDeletePlaylist(delPl.id)
+                    },
+                ) {
+                    Text(if (isEn) "Delete" else "Hapus", color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmTarget = null }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun CreatePlaylistDialog(
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onCreate: (String, String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    var name by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = {
+            Text(
+                if (isEnglish) "New Playlist" else "Playlist Baru",
+                color = c.ink,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (isEnglish) "Playlist name" else "Nama playlist") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedLabelColor = c.accent,
+                        unfocusedLabelColor = c.soft,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text(if (isEnglish) "Description (optional)" else "Deskripsi (opsional)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedLabelColor = c.accent,
+                        unfocusedLabelColor = c.soft,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (name.isNotBlank()) onCreate(name.trim(), desc.trim()) },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+            ) {
+                Text(if (isEnglish) "Create" else "Buat", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEnglish) "Cancel" else "Batal", color = c.soft)
+            }
+        },
+    )
+}
+
+/**
+ * Dialog pemilih playlist untuk menambahkan 1 lagu ke playlist yang ada (atau membuat playlist baru).
+ */
+@Composable
+fun AddToPlaylistDialog(
+    track: PlayerTrack,
+    playlists: List<PlaylistSummary>,
+    onDismiss: () -> Unit,
+    onSelectPlaylist: (String) -> Unit,
+    onCreatePlaylist: (String, String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    val isEn = str.cancelBtn == "Cancel"
+    var showNew by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .heightIn(max = 500.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.borderSolid),
+            shadowElevation = 16.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isEn) "Add to Playlist" else "Tambah ke Playlist",
+                            color = c.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "${track.title} · ${track.artist}",
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    RoundIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = str.closeDesc,
+                        onClick = onDismiss,
+                        size = 30.dp,
+                    )
+                }
+
+                HorizontalDivider(color = c.border)
+
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = if (isEn) "You don't have any playlists yet." else "Anda belum memiliki playlist.",
+                        color = c.soft,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(playlists, key = { it.id }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.base)
+                                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                                    .clickable { onSelectPlaylist(pl.id) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.name,
+                                        color = c.ink,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = str.songsCount(pl.trackCount.toInt()),
+                                        color = c.soft,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showNew = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.accentBorder),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (isEn) "Create new playlist" else "Buat playlist baru",
+                        color = c.accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showNew) {
+        CreatePlaylistDialog(
+            isEnglish = isEn,
+            onDismiss = { showNew = false },
+            onCreate = { name, desc ->
+                showNew = false
+                onCreatePlaylist(name, desc)
+            },
+        )
+    }
+}

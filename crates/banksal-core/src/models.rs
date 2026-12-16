@@ -386,7 +386,7 @@ pub struct PlaylistCreatedResponse {
     pub playlist: PlaylistSummary,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct PlaylistDetailResponse {
     pub playlist: PlaylistSummary,
     #[serde(default)]
@@ -490,6 +490,7 @@ pub struct AppSettings {
     pub local_music_folder: String,
     pub local_skip_short_enabled: bool,
     pub local_min_duration_secs: u32,
+    pub local_skip_banksal_folder: bool,
     pub language: String,
     pub auto_lyrics_enabled: bool,
     pub color_scheme: String,
@@ -524,6 +525,7 @@ impl Default for AppSettings {
             local_music_folder: "/storage/emulated/0/Music".to_string(),
             local_skip_short_enabled: true,
             local_min_duration_secs: 45,
+            local_skip_banksal_folder: true,
             language: "system".to_string(),
             auto_lyrics_enabled: true,
             color_scheme: "amber".to_string(),

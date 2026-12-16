@@ -59,6 +59,14 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeEnqueueNext(trackJson: String): String
     @JvmStatic private external fun nativeGetCachedTrackPath(trackId: String): String
     @JvmStatic private external fun nativeUpdateCachedTrackPath(trackId: String, newPath: String): String
+    @JvmStatic private external fun nativeGetDownloadProgress(): String
+    @JvmStatic private external fun nativeListFavorites(): String
+    @JvmStatic private external fun nativeListPlaylists(): String
+    @JvmStatic private external fun nativeGetPlaylist(id: String): String
+    @JvmStatic private external fun nativeCreatePlaylist(name: String, description: String): String
+    @JvmStatic private external fun nativeDeletePlaylist(id: String): String
+    @JvmStatic private external fun nativeAddTrackToPlaylist(playlistId: String, trackId: String): String
+    @JvmStatic private external fun nativeRemoveTrackFromPlaylist(playlistId: String, position: Int): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -164,4 +172,18 @@ object BanksalNativeBridge {
 
     fun updateCachedTrackPath(trackId: String, newPath: String): Result<Boolean> =
         decode(nativeUpdateCachedTrackPath(trackId, newPath))
+
+    fun getDownloadProgress(): Result<Map<String, DownloadProgressItem>> =
+        decode(nativeGetDownloadProgress())
+
+    fun listFavorites(): Result<List<PlayerTrack>> = decode(nativeListFavorites())
+    fun listPlaylists(): Result<List<PlaylistSummary>> = decode(nativeListPlaylists())
+    fun getPlaylist(id: String): Result<PlaylistDetailPayload> = decode(nativeGetPlaylist(id))
+    fun createPlaylist(name: String, description: String = ""): Result<PlaylistSummary> =
+        decode(nativeCreatePlaylist(name, description))
+    fun deletePlaylist(id: String): Result<Boolean> = decode(nativeDeletePlaylist(id))
+    fun addTrackToPlaylist(playlistId: String, trackId: String): Result<Boolean> =
+        decode(nativeAddTrackToPlaylist(playlistId, trackId))
+    fun removeTrackFromPlaylist(playlistId: String, position: Int): Result<Boolean> =
+        decode(nativeRemoveTrackFromPlaylist(playlistId, position))
 }

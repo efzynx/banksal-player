@@ -96,16 +96,27 @@ pub fn parse_custom_folders(raw: &str) -> Vec<PathBuf> {
 
 /// Memindai file musik lokal dari folder yang diberikan.
 /// Jika `min_duration_secs > 0`, file dengan durasi terdeteksi di bawah batas tersebut dilewati.
+/// Secara default melewati subfolder `Music/banksal/` agar tidak ganda dengan daftar Offline.
 pub fn scan_local_music(
     roots: &[PathBuf],
     min_duration_secs: u32,
+    store: Option<&LocalStore>,
+) -> Vec<PlayerTrack> {
+    scan_local_music_with_options(roots, min_duration_secs, true, store)
+}
+
+/// Memindai file musik lokal dengan opsi eksplisit pengecualian subfolder `Music/banksal/`.
+pub fn scan_local_music_with_options(
+    roots: &[PathBuf],
+    min_duration_secs: u32,
+    skip_banksal_offline: bool,
     store: Option<&LocalStore>,
 ) -> Vec<PlayerTrack> {
     let mut files = Vec::new();
     let mut seen_paths = HashSet::new();
     for root in roots {
         if root.is_dir() {
-            collect_audio_files(root, 0, &mut seen_paths, &mut files);
+            collect_audio_files(root, 0, skip_banksal_offline, &mut seen_paths, &mut files);
         }
     }
 
@@ -134,6 +145,7 @@ pub fn scan_local_music(
 fn collect_audio_files(
     dir: &Path,
     depth: usize,
+    skip_banksal_offline: bool,
     seen: &mut HashSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) {
@@ -143,6 +155,11 @@ fn collect_audio_files(
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let parent_is_music = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.eq_ignore_ascii_case("music"))
+        .unwrap_or(false);
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
@@ -155,7 +172,10 @@ fn collect_audio_files(
             if IGNORED_DIR_NAMES.iter().any(|&ig| ig == lower) {
                 continue;
             }
-            collect_audio_files(&path, depth + 1, seen, out);
+            if skip_banksal_offline && lower == "banksal" && parent_is_music {
+                continue;
+            }
+            collect_audio_files(&path, depth + 1, skip_banksal_offline, seen, out);
         } else if ft.is_file() {
             let ext = path
                 .extension()
@@ -504,5 +524,25 @@ mod tests {
         assert_eq!(lrc.len(), 2);
         assert_eq!(lrc[0].time_ms, 12_500);
         assert_eq!(lrc[1].time_ms, 65_250);
+    }
+
+    #[test]
+    fn skips_music_banksal_subfolder_by_default() {
+        let root = std::env::temp_dir().join("banksal_anti_dup_test").join("Music");
+        let banksal_sub = root.join("banksal");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+        std::fs::create_dir_all(&banksal_sub).unwrap();
+
+        write_test_wav(&root.join("my_local.wav"), 50);
+        write_test_wav(&banksal_sub.join("offline_copy.wav"), 50);
+
+        let skipped = scan_local_music_with_options(&[root.clone()], 0, true, None);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].title, "my_local");
+
+        let included = scan_local_music_with_options(&[root.clone()], 0, false, None);
+        assert_eq!(included.len(), 2);
+
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }

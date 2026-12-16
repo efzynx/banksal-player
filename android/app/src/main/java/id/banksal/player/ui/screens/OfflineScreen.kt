@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.formatBytes
+import id.banksal.player.core.formatBytesPrecise
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
@@ -65,6 +66,7 @@ fun OfflineScreen(
     onInspectTrack: (PlayerTrack) -> Unit = {},
     onEnqueueNext: (PlayerTrack) -> Unit = {},
     onDismissDownload: (String) -> Unit = {},
+    onCancelPendingDownloads: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -184,17 +186,34 @@ fun OfflineScreen(
                 if (state.offlineDownloads.isNotEmpty()) {
                     item(key = "active_downloads_header") {
                         val activeCount = state.offlineDownloads.count { it.stage != DownloadStage.FAILED }
-                        Text(
-                            text = if (str.cancelBtn == "Cancel") {
-                                if (activeCount > 0) "SAVING OFFLINE ($activeCount)" else "DOWNLOAD STATUS"
-                            } else {
-                                if (activeCount > 0) "SEDANG MENYIMPAN ($activeCount)" else "STATUS UNDUHAN"
-                            },
-                            color = c.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
+                        val queuedCount = state.offlineDownloads.count { it.stage == DownloadStage.QUEUED }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (str.cancelBtn == "Cancel") {
+                                    if (activeCount > 0) "SAVING OFFLINE ($activeCount)" else "DOWNLOAD STATUS"
+                                } else {
+                                    if (activeCount > 0) "SEDANG MENYIMPAN ($activeCount)" else "STATUS UNDUHAN"
+                                },
+                                color = c.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            if (queuedCount > 0) {
+                                Text(
+                                    text = if (str.cancelBtn == "Cancel") "Cancel queue" else "Batalkan antrean",
+                                    color = c.error,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable(onClick = onCancelPendingDownloads),
+                                )
+                            }
+                        }
                     }
                     itemsIndexed(state.offlineDownloads, key = { _, d -> "dl_${d.track.id}" }) { _, task ->
                         OfflineDownloadProgressCard(
@@ -324,8 +343,24 @@ private fun OfflineDownloadProgressCard(
 ) {
     val c = BanksalTheme.colors
     val isFailed = task.stage == DownloadStage.FAILED
+    val isQueued = task.stage == DownloadStage.QUEUED
+    val frac = task.progressFraction
+    val pct = frac?.let { (it * 100f).toInt().coerceIn(0, 100) }
+
     val stageText = when (task.stage) {
-        DownloadStage.DOWNLOADING -> if (isEnglish) "Downloading lossless audio..." else "Mengunduh audio lossless..."
+        DownloadStage.QUEUED -> if (isEnglish) "Waiting in queue..." else "Menunggu antrean..."
+        DownloadStage.DOWNLOADING -> buildString {
+            if (pct != null && task.totalBytes > 0L) {
+                append("$pct% · ${formatBytesPrecise(task.downloadedBytes)} / ${formatBytesPrecise(task.totalBytes)}")
+            } else if (task.downloadedBytes > 0L) {
+                append(formatBytesPrecise(task.downloadedBytes))
+            } else {
+                append(if (isEnglish) "Downloading lossless audio..." else "Mengunduh audio lossless...")
+            }
+            if (task.bytesPerSec > 1024L) {
+                append(" · ${formatBytesPrecise(task.bytesPerSec)}/s")
+            }
+        }
         DownloadStage.EXPORTING -> if (isEnglish) "Saving to Music/banksal/..." else "Menyimpan ke Music/banksal/..."
         DownloadStage.FAILED -> task.errorMessage?.takeIf { it.isNotBlank() }
             ?: if (isEnglish) "Download failed" else "Gagal menyimpan offline"
@@ -334,8 +369,12 @@ private fun OfflineDownloadProgressCard(
     BanksalCard(
         modifier = Modifier.fillMaxWidth(),
         radius = 15.dp,
-        borderColor = if (!isFailed) c.vaultBorder else c.error.copy(alpha = 0.5f),
-        borderWidth = 1.2.dp,
+        borderColor = when {
+            isFailed -> c.error.copy(alpha = 0.5f)
+            isQueued -> c.border
+            else -> c.vaultBorder
+        },
+        borderWidth = if (isQueued) 1.dp else 1.2.dp,
         backgroundColor = c.surface,
     ) {
         Column(
@@ -360,8 +399,13 @@ private fun OfflineDownloadProgressCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${task.track.artist} · $stageText",
-                        color = if (isFailed) c.error else c.vault,
+                        text = stageText,
+                        color = when {
+                            isFailed -> c.error
+                            isQueued -> c.soft
+                            task.stage == DownloadStage.EXPORTING -> c.accent
+                            else -> c.vault
+                        },
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -385,18 +429,40 @@ private fun OfflineDownloadProgressCard(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                } else if (isQueued) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = if (isEnglish) "Cancel" else "Batal",
+                            tint = c.soft,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
-            if (!isFailed) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = if (task.stage == DownloadStage.EXPORTING) c.accent else c.vault,
-                    trackColor = c.lowest,
-                    strokeCap = StrokeCap.Round,
-                )
+            if (!isFailed && !isQueued) {
+                if (frac != null && task.stage == DownloadStage.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { frac },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = c.vault,
+                        trackColor = c.lowest,
+                        strokeCap = StrokeCap.Round,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = if (task.stage == DownloadStage.EXPORTING) c.accent else c.vault,
+                        trackColor = c.lowest,
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }

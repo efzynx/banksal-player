@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -67,12 +68,15 @@ import coil.compose.AsyncImage
 import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.PlayerTrack
+import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.formatMs
 import id.banksal.player.ui.BrowseTab
+import id.banksal.player.ui.CollectionsSubtab
 import id.banksal.player.ui.DetailSheetState
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
+import id.banksal.player.ui.components.CollectionsTabContent
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.SwipeableTrackContainer
@@ -95,6 +99,13 @@ fun BrowseScreen(
     onPlayAll: () -> Unit = {},
     onInspectTrack: (PlayerTrack) -> Unit = {},
     onEnqueueNext: (PlayerTrack) -> Unit = {},
+    onBatchDownloadOffline: (List<PlayerTrack>) -> Unit = {},
+    onShuffleTracks: (List<PlayerTrack>) -> Unit = {},
+    onSelectCollectionsSubtab: (CollectionsSubtab) -> Unit = {},
+    onOpenPlaylist: (PlaylistSummary) -> Unit = {},
+    onCreatePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onRemoveFromPlaylist: (String, Int) -> Unit = { _, _ -> },
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -165,19 +176,24 @@ fun BrowseScreen(
                 bottomPadding = bottomPadding,
                 onBack = onCloseDetail,
                 onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
+                onBatchDownloadOffline = { onBatchDownloadOffline(detail.tracks) },
                 onToggleFavorite = onToggleFavorite,
                 onToggleCache = onToggleCache,
                 onInspectTrack = onInspectTrack,
                 onEnqueueNext = onEnqueueNext,
+                onRemoveFromPlaylist = { pos ->
+                    detail.playlistId?.let { pid -> onRemoveFromPlaylist(pid, pos) }
+                },
             )
             return@Column
         }
 
-        // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album] + Dropdown Filter Cakupan
+        // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album · Koleksi] + Dropdown Filter Cakupan
+        val isEn = str.cancelBtn == "Cancel"
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // Segmented Tab Switcher
             Row(
@@ -188,13 +204,14 @@ fun BrowseScreen(
                     .background(c.lowest)
                     .border(1.dp, c.border, RoundedCornerShape(12.dp))
                     .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 listOf(
                     BrowseTab.TRACKS to str.tabTracks,
                     BrowseTab.ARTISTS to str.tabArtists,
                     BrowseTab.ALBUMS to str.tabAlbums,
+                    BrowseTab.COLLECTIONS to (if (isEn) "Library" else "Koleksi"),
                 ).forEach { (tab, label) ->
                     val selected = state.browseTab == tab
                     Surface(
@@ -222,17 +239,19 @@ fun BrowseScreen(
                             Text(
                                 text = label,
                                 color = if (selected) c.accent else c.soft,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
 
-            // Compact Interactive Scope Filter Dropdown
-            Box {
+            if (state.browseTab != BrowseTab.COLLECTIONS) {
+                // Compact Interactive Scope Filter Dropdown
+                Box {
                 Row(
                     modifier = Modifier
                         .height(36.dp)
@@ -308,8 +327,9 @@ fun BrowseScreen(
                     }
                 }
             }
+            }
 
-            if (state.visibleTracks.isNotEmpty()) {
+            if (state.browseTab != BrowseTab.COLLECTIONS && state.visibleTracks.isNotEmpty()) {
                 RoundIconButton(
                     icon = Icons.Rounded.PlayArrow,
                     contentDescription = str.playAllDesc,
@@ -413,6 +433,23 @@ fun BrowseScreen(
                         }
                     }
                 }
+            }
+            BrowseTab.COLLECTIONS -> {
+                CollectionsTabContent(
+                    state = state,
+                    bottomPadding = bottomPadding,
+                    onSelectSubtab = onSelectCollectionsSubtab,
+                    onPlayTracks = onPlayTrack,
+                    onShuffleTracks = onShuffleTracks,
+                    onBatchDownloadOffline = onBatchDownloadOffline,
+                    onToggleFavorite = onToggleFavorite,
+                    onToggleCache = onToggleCache,
+                    onInspectTrack = onInspectTrack,
+                    onEnqueueNext = onEnqueueNext,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onDeletePlaylist = onDeletePlaylist,
+                )
             }
         }
     }
@@ -724,10 +761,12 @@ private fun DetailTrackListCard(
     bottomPadding: Dp,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
+    onBatchDownloadOffline: () -> Unit,
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
     onInspectTrack: (PlayerTrack) -> Unit,
     onEnqueueNext: (PlayerTrack) -> Unit,
+    onRemoveFromPlaylist: (Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
     BanksalCard(
@@ -769,6 +808,15 @@ private fun DetailTrackListCard(
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val hasDownloadable = detail.tracks.any { !it.id.startsWith("local::") && !cachedIds.contains(it.id) }
+                if (hasDownloadable) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "Simpan semua offline",
+                        onClick = onBatchDownloadOffline,
+                        size = 34.dp,
                     )
                 }
                 if (detail.tracks.isNotEmpty()) {
@@ -872,6 +920,14 @@ private fun DetailTrackListCard(
                                         onClick = { onToggleCache(track) },
                                         size = 30.dp,
                                         active = isCached,
+                                    )
+                                }
+                                if (detail.playlistId != null) {
+                                    RoundIconButton(
+                                        icon = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Hapus dari playlist",
+                                        onClick = { onRemoveFromPlaylist(idx) },
+                                        size = 30.dp,
                                     )
                                 }
                             }
