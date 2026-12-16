@@ -1,6 +1,7 @@
 package id.banksal.player
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -112,11 +113,18 @@ import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_NOW_PLAYING = "id.banksal.player.OPEN_NOW_PLAYING"
+    }
+
     private val vm: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
+            vm.setNowPlayingOpen(true)
+        }
         setContent {
             val state by vm.ui.collectAsState()
             BanksalPlayerTheme(
@@ -127,6 +135,14 @@ class MainActivity : ComponentActivity() {
                 SystemBarsSync()
                 BanksalRootApp(state = state, vm = vm)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) {
+            vm.setNowPlayingOpen(true)
         }
     }
 
@@ -771,7 +787,13 @@ private fun BanksalRootApp(
                 onToggleFavorite = vm::toggleFavorite,
                 onToggleCache = vm::toggleCache,
                 onPlayQueueIndex = vm::playQueueIndex,
+                onRemoveQueueIndex = vm::removeQueueIndex,
+                onMoveQueueItem = vm::moveQueueItem,
+                onClearUpcomingQueue = vm::clearUpcomingQueue,
+                onSaveQueueAsPlaylist = vm::saveQueueAsPlaylist,
                 onSwitchLyricsSource = vm::switchLyricsSource,
+                onAdjustLyricsOffset = vm::adjustLyricsOffset,
+                onResetLyricsOffset = vm::resetLyricsOffset,
                 onInspectTrack = vm::inspectTrack,
                 onAddToPlaylist = vm::openAddToPlaylist,
             )

@@ -1132,9 +1132,68 @@ pub fn open_android_usb_uac_stream(
     shared
         .uac_hw_volume_db_q88
         .store(init_db_q88, Ordering::Relaxed);
+    if let Some(ref sess) = hw_vol_sess {
+        let min_q = sess
+            .ranges_per_ch
+            .first()
+            .and_then(|rs| rs.iter().map(|r| r.min_q88).min())
+            .unwrap_or(0);
+        let max_q = sess
+            .ranges_per_ch
+            .first()
+            .and_then(|rs| rs.iter().map(|r| r.max_q88).max())
+            .unwrap_or(0)
+            .min(0);
+        let step_q = sess
+            .ranges_per_ch
+            .first()
+            .and_then(|rs| rs.first().map(|r| r.res_q88))
+            .unwrap_or(0);
+        shared.uac_hw_vol_min_q88.store(min_q as i32, Ordering::Relaxed);
+        shared.uac_hw_vol_max_q88.store(max_q as i32, Ordering::Relaxed);
+        shared.uac_hw_vol_step_q88.store(step_q as u32, Ordering::Relaxed);
+        let ch_label = if sess.feature.channels == vec![0] {
+            format!("FU#{} · Master [0]", sess.feature.unit_id)
+        } else {
+            format!("FU#{} · Stereo {:?}", sess.feature.unit_id, sess.feature.channels)
+        };
+        if let Ok(mut g) = shared.uac_hw_vol_channels.lock() {
+            *g = ch_label;
+        }
+    } else {
+        shared.uac_hw_vol_min_q88.store(0, Ordering::Relaxed);
+        shared.uac_hw_vol_max_q88.store(0, Ordering::Relaxed);
+        shared.uac_hw_vol_step_q88.store(0, Ordering::Relaxed);
+        if let Ok(mut g) = shared.uac_hw_vol_channels.lock() {
+            g.clear();
+        }
+    }
 
     let speed = usb_get_speed(fd);
     let is_high_speed = speed >= 3;
+    if let Ok(mut g) = shared.usb_bus_speed.lock() {
+        *g = match speed {
+            5 | 6 => "SuperSpeed USB 3.x".to_string(),
+            3 => "High-Speed USB 2.0 (480 Mbps)".to_string(),
+            2 => "Full-Speed USB 1.1 (12 Mbps)".to_string(),
+            _ => "USB Audio Direct".to_string(),
+        };
+    }
+    if let Ok(mut g) = shared.usb_sync_mode.lock() {
+        let sync_name = match best_alt.sync_type {
+            crate::uac_descriptors::SyncType::Async => {
+                if best_alt.feedback_ep.is_some() {
+                    "Async + Explicit Feedback EP"
+                } else {
+                    "Asynchronous Isochronous"
+                }
+            }
+            crate::uac_descriptors::SyncType::Adaptive => "Adaptive Isochronous",
+            crate::uac_descriptors::SyncType::Sync => "Synchronous Isochronous",
+            crate::uac_descriptors::SyncType::None => "Isochronous OUT",
+        };
+        *g = sync_name.to_string();
+    }
     let base_packets_per_sec: u32 = if is_high_speed { 8000 } else { 1000 };
     let interval_shift = best_alt.out_interval.saturating_sub(1).min(4);
     let packets_per_sec = (base_packets_per_sec >> interval_shift).max(1);

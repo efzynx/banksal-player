@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatHzKhz
+import id.banksal.player.core.formatMs
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.SettingsSubpage
 import id.banksal.player.ui.SleepTimerMode
@@ -472,8 +473,12 @@ private fun SettingsPipelinePage(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val isId = str.isIndonesian
     val snap = state.player.snapshot
+    val curTrack = state.player.currentTrack
+    val durMs = snap.durationMs.coerceAtLeast(curTrack?.durationMs ?: 0L)
 
+    // ── 1. Live Signal Path Header + Real-Time Telemetry ────────────────────
     BanksalCard(
         modifier = Modifier.fillMaxWidth(),
         radius = 20.dp,
@@ -483,39 +488,244 @@ private fun SettingsPipelinePage(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(str.liveDiagnosticsTitle, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    snap.isPlaying && snap.bitPerfectActive -> c.vault
+                                    snap.isPlaying -> c.accent
+                                    else -> c.placeholder
+                                }
+                            ),
+                    )
+                    Text(
+                        text = str.liveDiagnosticsTitle,
+                        color = c.ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (snap.bitPerfectActive) c.vaultSoft else c.base)
+                        .border(1.dp, if (snap.bitPerfectActive) c.vaultBorder else c.borderSolid, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = when {
+                            snap.isPlaying && snap.bitPerfectActive -> "LIVE · Bit-Perfect 1:1"
+                            snap.bitPerfectActive -> "Bit-Perfect 1:1"
+                            snap.isPlaying -> "LIVE · ${str.sharedMode}"
+                            else -> str.sharedMode
+                        },
+                        color = if (snap.bitPerfectActive) c.vault else c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
+
+            if (snap.bitPerfectReason.isNotBlank()) {
                 Text(
-                    text = if (snap.bitPerfectActive) "Bit-Perfect" else str.sharedMode,
-                    color = if (snap.bitPerfectActive) c.vault else c.soft,
+                    text = snap.bitPerfectReason,
+                    color = c.soft,
                     fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+
+            // Visual Signal Flow Nodes (Source -> DSP -> HAL -> DAC)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.lowest)
+                    .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SignalFlowStageRow(
+                    step = "1",
+                    title = if (isId) "Sumber Audio" else "Audio Source",
+                    detail = buildString {
+                        append(curTrack?.title?.ifBlank { snap.codecName } ?: snap.codecName)
+                        append("\n")
+                        append("${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels} ch")
+                        if (snap.pcmDataRateKbps > 0) append(" · ${snap.pcmDataRateKbps} kbps PCM")
+                    },
+                    active = snap.isPlaying,
+                    vaultHighlight = false,
+                )
+                SignalFlowStageRow(
+                    step = "2",
+                    title = if (isId) "Dekoder & DSP" else "Decoder & DSP",
+                    detail = buildString {
+                        append("Symphonia PCM · EQ: ${snap.eqStatus.ifBlank { "Bypassed" }}")
+                        append("\n")
+                        append(
+                            if (snap.resampling) {
+                                str.pipelineActiveResampling(formatHzKhz(snap.sampleRate), formatHzKhz(snap.outputSampleRate))
+                            } else {
+                                str.pipelineNoResampling(formatHzKhz(snap.outputSampleRate))
+                            }
+                        )
+                    },
+                    active = snap.isPlaying,
+                    vaultHighlight = snap.bitPerfectActive,
+                )
+                SignalFlowStageRow(
+                    step = "3",
+                    title = if (isId) "Output Hardware (HAL)" else "Output Hardware (HAL)",
+                    detail = "${snap.outputApi} · ${snap.outputDevice.ifBlank { "Auto" }}\n${snap.outputFormat} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputChannels} ch",
+                    active = snap.isPlaying,
+                    vaultHighlight = snap.bitPerfectActive,
+                )
+                SignalFlowStageRow(
+                    step = "4",
+                    title = if (isId) "Attenuator Volume" else "Volume Attenuator",
+                    detail = snap.volumeStatus,
+                    active = snap.isPlaying,
+                    vaultHighlight = snap.uacHwVolume,
+                )
+            }
+
+            // Live Stream Counters & Ring-Buffer Fill Meter
+            val posText = if (durMs > 0) "${formatMs(snap.positionMs)} / ${formatMs(durMs)}" else formatMs(snap.positionMs)
+            val framesText = String.format(java.util.Locale.US, "%,d frames", snap.playedFrames)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isId) "Posisi Live" else "Live Position",
+                    color = c.soft,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "$posText · $framesText",
+                    color = c.ink,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
-            if (snap.bitPerfectReason.isNotBlank()) {
-                Text(snap.bitPerfectReason, color = c.soft, fontSize = 12.sp, lineHeight = 17.sp)
-            }
-            HorizontalDivider(color = c.border)
-            PipelineSpecRow(
-                label = str.pipelineSource,
-                value = "${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels}ch",
+            BanksalMeterBar(
+                label = if (isId) "Isi Buffer PCM Live" else "Live PCM Buffer Fill",
+                valueText = "${snap.bufferFillPct}% · ${snap.bufferMs} ms (${snap.bufferFrames} fr)",
+                ratio = (snap.bufferFillPct / 100f).coerceIn(0f, 1f),
+                fillColor = if (snap.bitPerfectActive) c.vault else c.accent,
             )
-            PipelineSpecRow(
+        }
+    }
+
+    // ── 2. USB DAC Chip & Hardware Volume Telemetry (Detail Lengkap) ────────
+    if (snap.directExclusiveActive || snap.uacHwVolume || snap.usbBusSpeed.isNotBlank()) {
+        BanksalCard(
+            modifier = Modifier.fillMaxWidth(),
+            radius = 20.dp,
+            borderColor = if (snap.uacHwVolume) c.vaultBorder else c.border,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = if (isId) "Telemetri Chip USB DAC" else "USB DAC Chip Telemetry",
+                    color = c.ink,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                HorizontalDivider(color = c.border)
+                if (snap.usbBusSpeed.isNotBlank()) {
+                    DetailedPipelineSpecRow(
+                        label = if (isId) "Kecepatan Bus USB" else "USB Bus Speed",
+                        value = snap.usbBusSpeed,
+                    )
+                }
+                if (snap.usbSyncMode.isNotBlank()) {
+                    DetailedPipelineSpecRow(
+                        label = if (isId) "Sinkronisasi Clock" else "Clock Sync Mode",
+                        value = snap.usbSyncMode,
+                        highlight = true,
+                    )
+                }
+                if (snap.uacHwVolume) {
+                    val rangeText = String.format(
+                        java.util.Locale.US,
+                        "%.1f dB .. %.1f dB (Step %.2f dB)",
+                        snap.uacHwVolMinDb,
+                        snap.uacHwVolMaxDb,
+                        snap.uacHwVolStepDb,
+                    )
+                    val curDbText = String.format(java.util.Locale.US, "%.1f dB", snap.uacHwVolCurDb)
+                    DetailedPipelineSpecRow(
+                        label = if (isId) "Feature Unit DAC" else "DAC Feature Unit",
+                        value = snap.uacHwVolChannels.ifBlank { "UAC2 Hardware Attenuator" },
+                        highlight = true,
+                    )
+                    DetailedPipelineSpecRow(
+                        label = if (isId) "Rentang dB Chip" else "Chip dB Range",
+                        value = rangeText,
+                    )
+                    val span = (snap.uacHwVolMaxDb - snap.uacHwVolMinDb).coerceAtLeast(1f)
+                    val ratio = ((snap.uacHwVolCurDb - snap.uacHwVolMinDb) / span).coerceIn(0f, 1f)
+                    BanksalMeterBar(
+                        label = if (isId) "Level Hardware DAC Live" else "Live DAC Hardware Level",
+                        valueText = "$curDbText (GET_CUR Verified)",
+                        ratio = ratio,
+                        fillColor = c.vault,
+                    )
+                }
+            }
+        }
+    }
+
+    // ── 3. Spesifikasi Lengkap Tanpa Terpotong ──────────────────────────────
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (isId) "Spesifikasi Jalur Sinyal Lengkap" else "Full Signal Path Specifications",
+                color = c.ink,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            HorizontalDivider(color = c.border)
+            DetailedPipelineSpecRow(
+                label = str.pipelineSource,
+                value = "${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels} ch",
+            )
+            DetailedPipelineSpecRow(
                 label = str.pipelineBitrate,
                 value = if (snap.pcmDataRateKbps > 0) "${snap.pcmDataRateKbps} kbps (PCM Uncompressed)" else "—",
             )
-            PipelineSpecRow(
+            DetailedPipelineSpecRow(
                 label = str.pipelineOutputHal,
                 value = "${snap.outputApi} · ${snap.outputDevice.ifBlank { "Auto" }} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputFormat}",
                 highlight = snap.bitPerfectActive,
             )
-            PipelineSpecRow(
+            DetailedPipelineSpecRow(
                 label = str.pipelineResampling,
                 value = if (snap.resampling) {
                     str.pipelineActiveResampling(formatHzKhz(snap.sampleRate), formatHzKhz(snap.outputSampleRate))
@@ -524,19 +734,38 @@ private fun SettingsPipelinePage(
                 },
                 highlight = !snap.resampling && snap.outputSampleRate > 0,
             )
-            PipelineSpecRow(str.pipelineOsMixer, snap.osMixerStatus, highlight = snap.bitPerfectActive)
-            PipelineSpecRow(str.pipelineVolume, snap.volumeStatus, highlight = snap.uacHwVolume)
-            PipelineSpecRow("DSP Equalizer", snap.eqStatus.ifBlank { "Bypassed" }, highlight = snap.bitPerfectActive)
-            PipelineSpecRow(
-                "Gapless Pre-Buffer",
-                if (snap.gaplessReady) {
-                    if (str.isIndonesian) "Siap (Transisi 0 ms)" else "Ready (0 ms Transition)"
+            DetailedPipelineSpecRow(
+                label = str.pipelineOsMixer,
+                value = snap.osMixerStatus,
+                highlight = snap.bitPerfectActive,
+            )
+            DetailedPipelineSpecRow(
+                label = str.pipelineVolume,
+                value = snap.volumeStatus,
+                highlight = snap.uacHwVolume,
+            )
+            DetailedPipelineSpecRow(
+                label = if (isId) "Mode Kanal" else "Channel Routing",
+                value = "${snap.channelMode} (${snap.channels}ch → ${snap.outputChannels}ch)",
+            )
+            DetailedPipelineSpecRow(
+                label = "DSP Equalizer",
+                value = snap.eqStatus.ifBlank { "Bypassed" },
+                highlight = snap.bitPerfectActive,
+            )
+            DetailedPipelineSpecRow(
+                label = "Gapless Pre-Buffer",
+                value = if (snap.gaplessReady) {
+                    if (isId) "Siap · Dekoder lagu berikutnya terisi (Transisi 0 ms)" else "Ready · Next track decoder preloaded (0 ms transition)"
                 } else {
-                    if (str.isIndonesian) "Standby" else "Standby"
+                    if (isId) "Standby (otomatis aktif 15 detik sebelum akhir lagu)" else "Standby (engages automatically 15s before track end)"
                 },
                 highlight = snap.gaplessReady,
             )
-            PipelineSpecRow(str.pipelineBuffer, "${snap.bufferMs} ms (${snap.bufferFrames} frames)")
+            DetailedPipelineSpecRow(
+                label = str.pipelineBuffer,
+                value = "${snap.bufferMs} ms target · ${snap.bufferFrames} hardware frames · ${snap.bufferFillPct}% terisi",
+            )
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onOpenAudio,
@@ -549,6 +778,95 @@ private fun SettingsPipelinePage(
                 Text(str.openAudioDacSettingsBtn, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+private fun SignalFlowStageRow(
+    step: String,
+    title: String,
+    detail: String,
+    active: Boolean,
+    vaultHighlight: Boolean,
+) {
+    val c = BanksalTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        vaultHighlight -> c.vaultSoft
+                        active -> c.accentSoft
+                        else -> c.base
+                    }
+                )
+                .border(
+                    1.dp,
+                    when {
+                        vaultHighlight -> c.vaultBorder
+                        active -> c.accentBorder
+                        else -> c.borderSolid
+                    },
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = step,
+                color = if (vaultHighlight) c.vault else if (active) c.accent else c.soft,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = c.soft,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = detail,
+                color = if (vaultHighlight) c.vault else c.ink,
+                fontSize = 12.sp,
+                lineHeight = 16.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailedPipelineSpecRow(
+    label: String,
+    value: String,
+    highlight: Boolean = false,
+) {
+    val c = BanksalTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            color = c.soft,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = value,
+            color = if (highlight) c.vault else c.ink,
+            fontSize = 12.5.sp,
+            lineHeight = 17.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 

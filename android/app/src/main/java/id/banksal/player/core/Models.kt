@@ -69,7 +69,7 @@ data class AppSettings(
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.4.0",
+    val version: String = "0.5.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -272,6 +272,15 @@ data class AudioSnapshot(
     @SerialName("eq_status") val eqStatus: String = "Nonaktif",
     @SerialName("uac_hw_volume") val uacHwVolume: Boolean = false,
     @SerialName("gapless_ready") val gaplessReady: Boolean = false,
+    @SerialName("buffer_fill_pct") val bufferFillPct: Int = 0,
+    @SerialName("played_frames") val playedFrames: Long = 0,
+    @SerialName("uac_hw_vol_min_db") val uacHwVolMinDb: Float = 0f,
+    @SerialName("uac_hw_vol_max_db") val uacHwVolMaxDb: Float = 0f,
+    @SerialName("uac_hw_vol_step_db") val uacHwVolStepDb: Float = 0f,
+    @SerialName("uac_hw_vol_cur_db") val uacHwVolCurDb: Float = 0f,
+    @SerialName("uac_hw_vol_channels") val uacHwVolChannels: String = "",
+    @SerialName("usb_sync_mode") val usbSyncMode: String = "",
+    @SerialName("usb_bus_speed") val usbBusSpeed: String = "",
     @SerialName("output_device") val outputDevice: String = "",
     @SerialName("last_error") val lastError: String? = null,
 ) {

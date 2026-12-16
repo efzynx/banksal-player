@@ -73,6 +73,11 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeGetProfileStats(): String
     @JvmStatic private external fun nativeUploadVaultFile(localPath: String, filename: String): String
     @JvmStatic private external fun nativeGetUploadProgress(): String
+    @JvmStatic private external fun nativeRemoveQueueIndex(index: Int): String
+    @JvmStatic private external fun nativeMoveQueueItem(from: Int, to: Int): String
+    @JvmStatic private external fun nativeClearUpcomingQueue(): String
+    @JvmStatic private external fun nativeGetLyricOffset(trackId: String): String
+    @JvmStatic private external fun nativeSetLyricOffset(trackId: String, offsetMs: Long): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -207,4 +212,10 @@ object BanksalNativeBridge {
             null
         }
     }
+
+    fun removeQueueIndex(index: Int): Result<PlayerStatePayload> = decode(nativeRemoveQueueIndex(index))
+    fun moveQueueItem(from: Int, to: Int): Result<PlayerStatePayload> = decode(nativeMoveQueueItem(from, to))
+    fun clearUpcomingQueue(): Result<PlayerStatePayload> = decode(nativeClearUpcomingQueue())
+    fun getLyricOffset(trackId: String): Result<Long> = decode(nativeGetLyricOffset(trackId))
+    fun setLyricOffset(trackId: String, offsetMs: Long): Result<Long> = decode(nativeSetLyricOffset(trackId, offsetMs))
 }

@@ -1873,6 +1873,166 @@ pub fn op_enqueue_next(track_json: &str) -> String {
     ok_json(build_player_state(&core))
 }
 
+pub fn op_remove_queue_index(index: i32) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let idx = index.max(0) as usize;
+    let changed = {
+        let mut guard = core.playback.lock().unwrap();
+        let pb = &mut *guard;
+        let ok = remove_queue_index_in_place(&mut pb.queue, &mut pb.queue_index, idx);
+        if ok {
+            if pb.shuffle_on {
+                let len = pb.queue.len();
+                let cur = pb.queue_index.unwrap_or(0);
+                pb.shuffle_order = build_shuffle_order(len, cur, current_seed());
+            }
+            pb.preloaded_for_gen = None;
+            pb.preloaded_next_idx = None;
+        }
+        ok
+    };
+    if changed {
+        core.audio.clear_next();
+    }
+    ok_json(build_player_state(&core))
+}
+
+pub fn op_move_queue_item(from: i32, to: i32) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let f = from.max(0) as usize;
+    let t = to.max(0) as usize;
+    let changed = {
+        let mut guard = core.playback.lock().unwrap();
+        let pb = &mut *guard;
+        let ok = move_queue_item_in_place(&mut pb.queue, &mut pb.queue_index, f, t);
+        if ok {
+            if pb.shuffle_on {
+                let len = pb.queue.len();
+                let cur = pb.queue_index.unwrap_or(0);
+                pb.shuffle_order = build_shuffle_order(len, cur, current_seed());
+            }
+            pb.preloaded_for_gen = None;
+            pb.preloaded_next_idx = None;
+        }
+        ok
+    };
+    if changed {
+        core.audio.clear_next();
+    }
+    ok_json(build_player_state(&core))
+}
+
+pub fn op_clear_upcoming_queue() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let changed = {
+        let mut guard = core.playback.lock().unwrap();
+        let pb = &mut *guard;
+        let ok = clear_upcoming_queue_in_place(&mut pb.queue, &mut pb.queue_index);
+        if ok {
+            pb.shuffle_order.clear();
+            pb.preloaded_for_gen = None;
+            pb.preloaded_next_idx = None;
+        }
+        ok
+    };
+    if changed {
+        core.audio.clear_next();
+    }
+    ok_json(build_player_state(&core))
+}
+
+pub fn op_get_lyric_offset(track_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core.store.get_lyric_offset_ms(track_id) {
+        Ok(ms) => ok_json(ms),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_set_lyric_offset(track_id: &str, offset_ms: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core.store.set_lyric_offset_ms(track_id, offset_ms) {
+        Ok(ms) => ok_json(ms),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+fn remove_queue_index_in_place<T>(
+    queue: &mut Vec<T>,
+    queue_index: &mut Option<usize>,
+    idx: usize,
+) -> bool {
+    if idx >= queue.len() || Some(idx) == *queue_index {
+        return false;
+    }
+    queue.remove(idx);
+    if let Some(cur) = *queue_index {
+        if idx < cur {
+            *queue_index = Some(cur - 1);
+        }
+    }
+    true
+}
+
+fn move_queue_item_in_place<T>(
+    queue: &mut Vec<T>,
+    queue_index: &mut Option<usize>,
+    from: usize,
+    to: usize,
+) -> bool {
+    let len = queue.len();
+    if from >= len || to >= len || from == to {
+        return false;
+    }
+    let item = queue.remove(from);
+    queue.insert(to, item);
+    if let Some(cur) = *queue_index {
+        *queue_index = Some(if cur == from {
+            to
+        } else if from < cur && cur <= to {
+            cur - 1
+        } else if to <= cur && cur < from {
+            cur + 1
+        } else {
+            cur
+        });
+    }
+    true
+}
+
+fn clear_upcoming_queue_in_place<T>(queue: &mut Vec<T>, queue_index: &mut Option<usize>) -> bool {
+    let Some(cur) = *queue_index else {
+        if queue.is_empty() {
+            return false;
+        }
+        queue.clear();
+        return true;
+    };
+    if cur >= queue.len() || queue.len() <= 1 {
+        return false;
+    }
+    let keep = queue.remove(cur);
+    queue.clear();
+    queue.push(keep);
+    *queue_index = Some(0);
+    true
+}
+
 pub fn op_get_cached_track_path(track_id: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -2502,6 +2662,54 @@ mod android_jni {
     ) -> jstring {
         ret_str(&env, op_get_upload_progress())
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRemoveQueueIndex(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        index: jint,
+    ) -> jstring {
+        ret_str(&env, op_remove_queue_index(index))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeMoveQueueItem(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        from: jint,
+        to: jint,
+    ) -> jstring {
+        ret_str(&env, op_move_queue_item(from, to))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeClearUpcomingQueue(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_clear_upcoming_queue())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetLyricOffset(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_get_lyric_offset(&tid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetLyricOffset(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+        offset_ms: jlong,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_set_lyric_offset(&tid, offset_ms))
+    }
 }
 
 #[cfg(test)]
@@ -2554,5 +2762,36 @@ mod tests {
             resolve_next_queue_index(8, order[2], -1, true, false, &order),
             Some(order[1])
         );
+    }
+
+    #[test]
+    fn queue_editor_preserves_currently_playing_track() {
+        let mut q = vec!["a", "b", "c", "d"];
+        let mut cur = Some(1usize); // "b" sedang diputar
+
+        // Tidak boleh menghapus lagu yang sedang diputar
+        assert!(!remove_queue_index_in_place(&mut q, &mut cur, 1));
+        assert_eq!(q, vec!["a", "b", "c", "d"]);
+        assert_eq!(cur, Some(1));
+
+        // Hapus index 0 ("a") -> cur geser dari 1 ke 0 ("b")
+        assert!(remove_queue_index_in_place(&mut q, &mut cur, 0));
+        assert_eq!(q, vec!["b", "c", "d"]);
+        assert_eq!(cur, Some(0));
+
+        // Pindah index 2 ("d") ke index 1 -> ["b", "d", "c"], cur tetap 0 ("b")
+        assert!(move_queue_item_in_place(&mut q, &mut cur, 2, 1));
+        assert_eq!(q, vec!["b", "d", "c"]);
+        assert_eq!(cur, Some(0));
+
+        // Pindah index 1 ("d") ke index 0 -> ["d", "b", "c"], cur geser ke 1 ("b")
+        assert!(move_queue_item_in_place(&mut q, &mut cur, 1, 0));
+        assert_eq!(q, vec!["d", "b", "c"]);
+        assert_eq!(cur, Some(1));
+
+        // Kosongkan antrean selain yang sedang diputar -> tinggal ["b"], cur = 0
+        assert!(clear_upcoming_queue_in_place(&mut q, &mut cur));
+        assert_eq!(q, vec!["b"]);
+        assert_eq!(cur, Some(0));
     }
 }

@@ -1,5 +1,6 @@
 package id.banksal.player.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Equalizer
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
@@ -60,15 +63,19 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +86,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -132,7 +140,13 @@ fun NowPlayingSheet(
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
+    onRemoveQueueIndex: (Int) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onClearUpcomingQueue: () -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
     onSwitchLyricsSource: (String) -> Unit = {},
+    onAdjustLyricsOffset: (Long) -> Unit = {},
+    onResetLyricsOffset: () -> Unit = {},
     onInspectTrack: (PlayerTrack) -> Unit = {},
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
 ) {
@@ -592,6 +606,10 @@ fun NowPlayingSheet(
                         modifier = Modifier.weight(1f),
                         state = state,
                         onPlayQueueIndex = onPlayQueueIndex,
+                        onRemoveQueueIndex = onRemoveQueueIndex,
+                        onMoveQueueItem = onMoveQueueItem,
+                        onClearUpcomingQueue = onClearUpcomingQueue,
+                        onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
                         onBackToWheel = { panel = NowPlayingPanel.WHEEL },
                         onSwitchToLyrics = { panel = NowPlayingPanel.LYRICS },
                         onTogglePlay = onTogglePlay,
@@ -611,6 +629,8 @@ fun NowPlayingSheet(
                         onBackToWheel = { panel = NowPlayingPanel.WHEEL },
                         onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
                         onSwitchLyricsSource = onSwitchLyricsSource,
+                        onAdjustLyricsOffset = onAdjustLyricsOffset,
+                        onResetLyricsOffset = onResetLyricsOffset,
                         onTogglePlay = onTogglePlay,
                         onNext = onNext,
                         onPrev = onPrev,
@@ -890,6 +910,10 @@ private fun QueuePanel(
     modifier: Modifier,
     state: MainUiState,
     onPlayQueueIndex: (Int) -> Unit,
+    onRemoveQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onClearUpcomingQueue: () -> Unit,
+    onSaveQueueAsPlaylist: (String) -> Unit,
     onBackToWheel: () -> Unit,
     onSwitchToLyrics: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -898,8 +922,61 @@ private fun QueuePanel(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val isId = str.isIndonesian
     val queue = state.player.queue
     val activeIdx = state.player.queueIndex
+    var saveDialogOpen by remember { mutableStateOf(false) }
+    var playlistNameDraft by remember { mutableStateOf("") }
+
+    if (saveDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { saveDialogOpen = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = if (isId) "Simpan Antrean sebagai Playlist" else "Save Queue as Playlist",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = playlistNameDraft,
+                    onValueChange = { playlistNameDraft = it },
+                    label = { Text(if (isId) "Nama playlist" else "Playlist name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val nm = playlistNameDraft.trim()
+                        if (nm.isNotEmpty()) {
+                            onSaveQueueAsPlaylist(nm)
+                            playlistNameDraft = ""
+                            saveDialogOpen = false
+                        }
+                    },
+                ) {
+                    Text(if (isId) "Simpan" else "Save", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { saveDialogOpen = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -907,22 +984,38 @@ private fun QueuePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(str.playbackQueueTitle, color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 Text(str.tracksInQueue(queue.size), color = c.soft, fontSize = 12.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (queue.any { !it.id.startsWith("local::") }) {
+                    RoundIconButton(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = if (isId) "Simpan antrean ke playlist" else "Save queue as playlist",
+                        onClick = { saveDialogOpen = true },
+                        size = 34.dp,
+                    )
+                }
+                if (queue.size > 1) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.DeleteSweep,
+                        contentDescription = if (isId) "Kosongkan antrean berikutnya" else "Clear upcoming queue",
+                        onClick = onClearUpcomingQueue,
+                        size = 34.dp,
+                    )
+                }
                 RoundIconButton(
                     icon = Icons.Rounded.Lyrics,
                     contentDescription = str.lyricsTitle,
                     onClick = onSwitchToLyrics,
-                    size = 36.dp,
+                    size = 34.dp,
                 )
                 RoundIconButton(
                     icon = Icons.Rounded.Close,
                     contentDescription = str.closeDesc,
                     onClick = onBackToWheel,
-                    size = 36.dp,
+                    size = 34.dp,
                 )
             }
         }
@@ -959,11 +1052,11 @@ private fun QueuePanel(
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             CoverThumb(
                                 coverPath = state.coverPaths[track.coverHash],
-                                size = 42.dp,
+                                size = 40.dp,
                                 cornerRadius = 10.dp,
                                 isPlayingOverlay = isCurrent,
                                 isAnimating = isAnimating,
@@ -972,7 +1065,7 @@ private fun QueuePanel(
                                 Text(
                                     text = track.title,
                                     color = if (isCurrent) c.accent else c.ink,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -980,7 +1073,7 @@ private fun QueuePanel(
                                 Text(
                                     text = "${track.artist} · ${track.shortSpec}",
                                     color = c.soft,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -993,11 +1086,57 @@ private fun QueuePanel(
                                     maxHeight = 14.dp,
                                 )
                             } else {
-                                Text(
-                                    text = formatMs(track.durationMs),
-                                    color = c.placeholder,
-                                    fontSize = 11.sp,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onMoveQueueItem(idx, idx - 1) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = if (isId) "Naikkan" else "Move up",
+                                                tint = c.soft,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (idx < queue.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onMoveQueueItem(idx, idx + 1) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = if (isId) "Turunkan" else "Move down",
+                                                tint = c.soft,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onRemoveQueueIndex(idx) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = if (isId) "Hapus dari antrean" else "Remove from queue",
+                                            tint = c.placeholder,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1025,6 +1164,8 @@ private fun LyricsPanel(
     onBackToWheel: () -> Unit,
     onSwitchToQueue: () -> Unit,
     onSwitchLyricsSource: (String) -> Unit,
+    onAdjustLyricsOffset: (Long) -> Unit,
+    onResetLyricsOffset: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1034,10 +1175,12 @@ private fun LyricsPanel(
     val track = state.player.currentTrack
     val lines = state.lyrics
     val plain = state.plainLyrics
+    val offsetMs = state.lyricsOffsetMs
+    val effectivePosMs = (posMs + offsetMs).coerceAtLeast(0L)
 
-    val activeIdx = remember(lines, posMs) {
+    val activeIdx = remember(lines, effectivePosMs) {
         if (lines.isEmpty()) -1
-        else lines.indexOfLast { it.timeMs <= posMs + 160L }
+        else lines.indexOfLast { it.timeMs <= effectivePosMs + 160L }
     }
     val listState = rememberLazyListState()
     LaunchedEffect(activeIdx) {
@@ -1146,6 +1289,65 @@ private fun LyricsPanel(
             }
         }
 
+        // Kontrol Offset Lirik Cepat (±0.2s) untuk lirik tersinkronisasi
+        if (lines.isNotEmpty()) {
+            val offsetSecLabel = String.format(java.util.Locale.US, "%+.1fs", offsetMs / 1000.0)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (str.isIndonesian) "Offset:" else "Offset:",
+                    color = c.soft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.borderSolid),
+                    modifier = Modifier.clickable { onAdjustLyricsOffset(-200L) },
+                ) {
+                    Text(
+                        text = "-0.2s",
+                        color = c.ink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = if (offsetMs != 0L) c.accentSoft else c.lowest,
+                    border = BorderStroke(1.dp, if (offsetMs != 0L) c.accentBorder else c.border),
+                    modifier = Modifier.clickable(enabled = offsetMs != 0L) { onResetLyricsOffset() },
+                ) {
+                    Text(
+                        text = if (offsetMs == 0L) "0.0s" else "$offsetSecLabel · Reset",
+                        color = if (offsetMs != 0L) c.accent else c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.borderSolid),
+                    modifier = Modifier.clickable { onAdjustLyricsOffset(200L) },
+                ) {
+                    Text(
+                        text = "+0.2s",
+                        color = c.ink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
         // Apple Music Style Synced Lyrics View
         Box(
             modifier = Modifier
@@ -1166,20 +1368,33 @@ private fun LyricsPanel(
                         itemsIndexed(lines, key = { i, l -> "${i}_${l.timeMs}" }) { idx, line ->
                             val isActive = idx == activeIdx
                             val isPast = activeIdx >= 0 && idx < activeIdx
+                            val distance = if (activeIdx >= 0) kotlin.math.abs(idx - activeIdx) else 0
                             val textColor by animateColorAsState(
                                 targetValue = when {
                                     isActive -> c.ink
-                                    isPast -> c.placeholder.copy(alpha = 0.55f)
-                                    else -> c.soft.copy(alpha = 0.82f)
+                                    isPast -> c.placeholder.copy(alpha = 0.48f)
+                                    distance == 1 -> c.soft.copy(alpha = 0.80f)
+                                    else -> c.soft.copy(alpha = 0.56f)
                                 },
                                 animationSpec = tween(220),
                                 label = "lyricColor",
                             )
+                            val blurMod = if (
+                                !isActive &&
+                                distance >= 2 &&
+                                !state.settings.reduceMotion &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                            ) {
+                                Modifier.blur(1.4.dp)
+                            } else {
+                                Modifier
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSeekMs(line.timeMs) }
+                                    .clickable { onSeekMs((line.timeMs - offsetMs).coerceAtLeast(0L)) }
+                                    .then(blurMod)
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
