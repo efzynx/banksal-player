@@ -110,6 +110,7 @@ export component BrowseView inherits HorizontalLayout {
     callback play-track-in-list(string, int);
     callback toggle-favorite(string);
     callback toggle-cache(string);
+    callback inspect-track(string);
     callback clear-offline-cache();
     callback refresh-clicked();
     callback select-playlist(string);
@@ -217,12 +218,22 @@ export component BrowseView inherits HorizontalLayout {
                         active: collections-tab == "playlists";
                         clicked => { collections-tab = "playlists"; }
                     }
+                    if collection-tracks.length > 0 : PrimaryButton {
+                        icon: "play";
+                        label: Theme.is-english ? "Play" : "Putar";
+                        clicked => { root.play-track-in-list("collections", 0); }
+                    }
                 }
 
                 if active-route == "offline" : HorizontalLayout {
                     horizontal-stretch: 0;
                     spacing: 10px;
                     Text { text: offline-summary; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                    if offline-tracks.length > 0 : PrimaryButton {
+                        icon: "play";
+                        label: Theme.is-english ? "Play" : "Putar";
+                        clicked => { root.play-track-in-list("offline", 0); }
+                    }
                     SecondaryButton {
                         icon: "delete";
                         label: Theme.is-english ? "Clear all" : "Hapus semua";
@@ -392,6 +403,7 @@ export component BrowseView inherits HorizontalLayout {
                                 play-clicked => { root.play-track-in-list("detail", idx); }
                                 fav-clicked => { root.toggle-favorite(trk.id); }
                                 cache-clicked => { root.toggle-cache(trk.id); }
+                                inspect-clicked => { root.inspect-track(trk.id); }
                             }
                         }
                     }
@@ -469,6 +481,7 @@ export component BrowseView inherits HorizontalLayout {
                             play-clicked => { root.play-track-in-list("collections", idx); }
                             fav-clicked => { root.toggle-favorite(trk.id); }
                             cache-clicked => { root.toggle-cache(trk.id); }
+                            inspect-clicked => { root.inspect-track(trk.id); }
                         }
                     }
                 }
@@ -492,6 +505,7 @@ export component BrowseView inherits HorizontalLayout {
                         play-clicked => { root.play-track-in-list("offline", idx); }
                         fav-clicked => { root.toggle-favorite(trk.id); }
                         cache-clicked => { root.toggle-cache(trk.id); }
+                        inspect-clicked => { root.inspect-track(trk.id); }
                     }
                 }
             }

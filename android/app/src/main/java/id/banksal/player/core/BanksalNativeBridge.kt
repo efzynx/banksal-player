@@ -56,6 +56,9 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeListOffline(): String
     @JvmStatic private external fun nativeRemoveOffline(trackId: String): String
     @JvmStatic private external fun nativeClearCache(): String
+    @JvmStatic private external fun nativeEnqueueNext(trackJson: String): String
+    @JvmStatic private external fun nativeGetCachedTrackPath(trackId: String): String
+    @JvmStatic private external fun nativeUpdateCachedTrackPath(trackId: String, newPath: String): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -150,4 +153,15 @@ object BanksalNativeBridge {
     fun listOffline(): Result<OfflinePayload> = decode(nativeListOffline())
     fun removeOffline(trackId: String): Result<OfflinePayload> = decode(nativeRemoveOffline(trackId))
     fun clearCache(): Result<OfflinePayload> = decode(nativeClearCache())
+
+    fun enqueueNext(track: PlayerTrack): Result<PlayerStatePayload> {
+        val raw = json.encodeToString(PlayerTrack.serializer(), track)
+        return decode(nativeEnqueueNext(raw))
+    }
+
+    fun getCachedTrackPath(trackId: String): String? =
+        decodeNullableString(nativeGetCachedTrackPath(trackId))
+
+    fun updateCachedTrackPath(trackId: String, newPath: String): Result<Boolean> =
+        decode(nativeUpdateCachedTrackPath(trackId, newPath))
 }

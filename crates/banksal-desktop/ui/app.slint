@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
-import { SpatialRail, CapsuleBar } from "components.slint";
+import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
 import { TurntableView } from "views/turntable.slint";
@@ -116,6 +116,7 @@ export component MainWindow inherits Window {
     in-out property <bool> show-inspector: true;
     in-out property <bool> background-playback: true;
     in-out property <string> theme-mode: "dark";
+    in-out property <string> color-scheme: "amber";
     in-out property <string> language-mode: "system";
     in-out property <bool> auto-lyrics-enabled: true;
     in-out property <int> ui-scale-pct: 100;
@@ -140,6 +141,27 @@ export component MainWindow inherits Window {
     in-out property <string> stat-top-album-sub: "Belum ada data";
     in-out property <[TopArtistRowData]> top-artists: [];
     in-out property <[TopSongRowData]> top-songs: [];
+
+    // Track Metadata Inspector Modal state
+    in-out property <bool> inspect-modal-open: false;
+    in-out property <string> inspect-title: "";
+    in-out property <string> inspect-artist: "";
+    in-out property <string> inspect-album: "";
+    in-out property <string> inspect-album-artist: "";
+    in-out property <string> inspect-track-disc: "";
+    in-out property <string> inspect-year: "";
+    in-out property <string> inspect-duration: "";
+    in-out property <string> inspect-quality: "";
+    in-out property <string> inspect-codec: "";
+    in-out property <string> inspect-sample: "";
+    in-out property <string> inspect-bitrate: "";
+    in-out property <string> inspect-channels: "";
+    in-out property <string> inspect-size: "";
+    in-out property <string> inspect-source: "";
+    in-out property <string> inspect-lyrics: "";
+    in-out property <string> inspect-isrc: "";
+    in-out property <string> inspect-path: "";
+    in-out property <string> inspect-id: "";
 
     // Callbacks
     callback login-credentials(string, string, string);
@@ -185,7 +207,10 @@ export component MainWindow inherits Window {
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
+    callback color-scheme-selected(string);
     callback language-selected(string);
+    callback inspect-track(string);
+    callback inspect-current-track();
     callback auto-lyrics-changed(bool);
     callback ui-scale-changed(int);
     callback logout();
@@ -268,6 +293,7 @@ export component MainWindow inherits Window {
                 play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
                 toggle-cache(id) => { root.toggle-cache(id); }
+                inspect-track(id) => { root.inspect-track(id); }
                 clear-offline-cache => { root.clear-offline-cache(); }
                 select-playlist(id) => { root.select-playlist(id); }
                 create-playlist(name) => { root.create-playlist(name); }
@@ -300,6 +326,7 @@ export component MainWindow inherits Window {
                 show-inspector <=> root.show-inspector;
                 background-playback <=> root.background-playback;
                 theme-mode <=> root.theme-mode;
+                color-scheme <=> root.color-scheme;
                 language-mode <=> root.language-mode;
                 auto-lyrics-enabled <=> root.auto-lyrics-enabled;
                 ui-scale-pct <=> root.ui-scale-pct;
@@ -322,6 +349,7 @@ export component MainWindow inherits Window {
                 anim-toggles-changed(sp, rm, da, ins) => { root.anim-toggles-changed(sp, rm, da, ins); }
                 background-playback-changed(bg) => { root.background-playback-changed(bg); }
                 theme-selected(t) => { root.theme-selected(t); }
+                color-scheme-selected(cs) => { root.color-scheme-selected(cs); }
                 language-selected(l) => { root.language-selected(l); }
                 auto-lyrics-changed(v) => { root.auto-lyrics-changed(v); }
                 ui-scale-changed(pct) => { root.ui-scale-changed(pct); }
@@ -442,5 +470,124 @@ export component MainWindow inherits Window {
         play-queue-index(i) => { root.play-queue-index(i); }
         seek-ms(ms) => { root.seek-ms(ms); }
         switch-lyrics-source(src) => { root.switch-lyrics-source(src); }
+        inspect-track(id) => { root.inspect-track(id); }
+        inspect-current-track => { root.inspect-current-track(); }
+    }
+
+    // Track Metadata Inspector Modal Overlay (Desktop)
+    if inspect-modal-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: #00000088;
+
+        TouchArea {
+            clicked => { root.inspect-modal-open = false; }
+        }
+
+        SurfaceCard {
+            width: min(560px, parent.width - 64px);
+            height: min(640px, parent.height - 64px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            // Prevent backdrop clicks inside the card
+            TouchArea { }
+
+            VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding: 22px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: Theme.is-english ? "Track Metadata Inspector" : "Inspeksi Metadata Lagu";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: root.inspect-title;
+                            color: Theme.ink;
+                            font-size: 18px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.inspect-artist + (root.inspect-album != "" ? " · " + root.inspect-album : "");
+                            color: Theme.soft;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                    }
+                    TactileRound {
+                        btn-size: 32px;
+                        subtle: true;
+                        icon: "close";
+                        clicked => { root.inspect-modal-open = false; }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: insp-col.preferred-height;
+                    insp-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 8px;
+
+                        for row in [
+                            { k: Theme.is-english ? "Title" : "Judul", v: root.inspect-title },
+                            { k: Theme.is-english ? "Artist" : "Artis", v: root.inspect-artist },
+                            { k: "Album", v: root.inspect-album },
+                            { k: Theme.is-english ? "Album Artist" : "Artis Album", v: root.inspect-album-artist },
+                            { k: Theme.is-english ? "Track / Disc" : "Nomor Trek / Disk", v: root.inspect-track-disc },
+                            { k: Theme.is-english ? "Year" : "Tahun", v: root.inspect-year },
+                            { k: Theme.is-english ? "Duration" : "Durasi", v: root.inspect-duration },
+                            { k: Theme.is-english ? "Quality" : "Kualitas", v: root.inspect-quality },
+                            { k: "Codec / Format", v: root.inspect-codec },
+                            { k: Theme.is-english ? "Sample Rate & Depth" : "Sample Rate & Bit Depth", v: root.inspect-sample },
+                            { k: "Bitrate", v: root.inspect-bitrate },
+                            { k: Theme.is-english ? "Channels" : "Kanal", v: root.inspect-channels },
+                            { k: Theme.is-english ? "File Size" : "Ukuran Berkas", v: root.inspect-size },
+                            { k: Theme.is-english ? "Source / Scope" : "Sumber / Cakupan", v: root.inspect-source },
+                            { k: Theme.is-english ? "Lyrics" : "Lirik", v: root.inspect-lyrics },
+                            { k: "ISRC", v: root.inspect-isrc },
+                            { k: Theme.is-english ? "Offline / Local Path" : "Lokasi Berkas Offline", v: root.inspect-path },
+                            { k: "Track ID", v: root.inspect-id },
+                        ] : HorizontalLayout {
+                            spacing: 12px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            Text {
+                                width: 170px;
+                                horizontal-stretch: 0;
+                                text: row.k;
+                                color: Theme.soft;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: row.v != "" ? row.v : "—";
+                                color: Theme.ink;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

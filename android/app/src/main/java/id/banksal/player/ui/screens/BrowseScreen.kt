@@ -75,6 +75,7 @@ import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.SwipeableTrackContainer
 import id.banksal.player.ui.theme.BanksalTheme
 import java.io.File
 
@@ -91,6 +92,9 @@ fun BrowseScreen(
     onCloseDetail: () -> Unit,
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
+    onPlayAll: () -> Unit = {},
+    onInspectTrack: (PlayerTrack) -> Unit = {},
+    onEnqueueNext: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -163,6 +167,8 @@ fun BrowseScreen(
                 onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
                 onToggleFavorite = onToggleFavorite,
                 onToggleCache = onToggleCache,
+                onInspectTrack = onInspectTrack,
+                onEnqueueNext = onEnqueueNext,
             )
             return@Column
         }
@@ -302,6 +308,16 @@ fun BrowseScreen(
                     }
                 }
             }
+
+            if (state.visibleTracks.isNotEmpty()) {
+                RoundIconButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = str.playAllDesc,
+                    onClick = onPlayAll,
+                    size = 36.dp,
+                    primary = true,
+                )
+            }
         }
 
         if (state.libraryLoading && state.visibleTracks.isEmpty() && state.visibleAlbums.isEmpty()) {
@@ -325,13 +341,25 @@ fun BrowseScreen(
                     ) {
                         itemsIndexed(state.visibleTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                             val isActive = curTrack?.id == track.id
-                            TrackRowItem(
-                                track = track,
-                                coverPath = state.coverPaths[track.coverHash],
-                                isActive = isActive,
-                                isAnimating = isActive && isActivelyPlaying,
-                                onClick = { onPlayTrack(state.visibleTracks, idx) },
-                            )
+                            val isLocal = track.scope == "local" || track.id.startsWith("local::")
+                            val isCached = state.cachedTrackIds.contains(track.id)
+                            SwipeableTrackContainer(
+                                isLocal = isLocal,
+                                isFavorite = track.favorite,
+                                isCached = isCached,
+                                onInspect = { onInspectTrack(track) },
+                                onEnqueueNext = { onEnqueueNext(track) },
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onToggleOffline = { onToggleCache(track) },
+                            ) {
+                                TrackRowItem(
+                                    track = track,
+                                    coverPath = state.coverPaths[track.coverHash],
+                                    isActive = isActive,
+                                    isAnimating = isActive && isActivelyPlaying,
+                                    onClick = { onPlayTrack(state.visibleTracks, idx) },
+                                )
+                            }
                         }
                     }
                 }
@@ -698,6 +726,8 @@ private fun DetailTrackListCard(
     onPlay: (Int) -> Unit,
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
+    onInspectTrack: (PlayerTrack) -> Unit,
+    onEnqueueNext: (PlayerTrack) -> Unit,
 ) {
     val c = BanksalTheme.colors
     BanksalCard(
@@ -766,73 +796,84 @@ private fun DetailTrackListCard(
                         val isActive = curTrackId == track.id
                         val isLocal = track.scope == "local" || track.id.startsWith("local::")
                         val isCached = cachedIds.contains(track.id)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (isActive) 1.5.dp else 0.dp,
-                                    color = if (isActive) c.accent else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .clickable { onPlay(idx) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        SwipeableTrackContainer(
+                            isLocal = isLocal,
+                            isFavorite = track.favorite,
+                            isCached = isCached,
+                            onInspect = { onInspectTrack(track) },
+                            onEnqueueNext = { onEnqueueNext(track) },
+                            onToggleFavorite = { onToggleFavorite(track) },
+                            onToggleOffline = { onToggleCache(track) },
                         ) {
-                            if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(c.primary),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AnimatedEqualizerBars(
-                                        isPlaying = isActivelyPlaying,
-                                        color = c.onPrimary,
-                                        barWidth = 2.4.dp,
-                                        maxHeight = 12.dp,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.surface)
+                                    .border(
+                                        width = if (isActive) 1.5.dp else 0.dp,
+                                        color = if (isActive) c.accent else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable { onPlay(idx) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (isActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(c.primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AnimatedEqualizerBars(
+                                            isPlaying = isActivelyPlaying,
+                                            color = c.onPrimary,
+                                            barWidth = 2.4.dp,
+                                            maxHeight = 12.dp,
+                                        )
+                                    }
+                                } else {
+                                    RoundIconButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Putar",
+                                        onClick = { onPlay(idx) },
+                                        size = 30.dp,
                                     )
                                 }
-                            } else {
-                                RoundIconButton(
-                                    icon = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Putar",
-                                    onClick = { onPlay(idx) },
-                                    size = 30.dp,
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = if (isActive) c.accent else c.ink,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · Lokal" else ""}",
-                                    color = c.soft,
-                                    fontSize = 10.5.sp,
-                                )
-                            }
-                            if (!isLocal) {
-                                RoundIconButton(
-                                    icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = "Favorit",
-                                    onClick = { onToggleFavorite(track) },
-                                    size = 30.dp,
-                                    active = track.favorite,
-                                )
-                                RoundIconButton(
-                                    icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                                    contentDescription = "Simpan offline",
-                                    onClick = { onToggleCache(track) },
-                                    size = 30.dp,
-                                    active = isCached,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        color = if (isActive) c.accent else c.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · Lokal" else ""}",
+                                        color = c.soft,
+                                        fontSize = 10.5.sp,
+                                    )
+                                }
+                                if (!isLocal) {
+                                    RoundIconButton(
+                                        icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "Favorit",
+                                        onClick = { onToggleFavorite(track) },
+                                        size = 30.dp,
+                                        active = track.favorite,
+                                    )
+                                    RoundIconButton(
+                                        icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                        contentDescription = "Simpan offline",
+                                        onClick = { onToggleCache(track) },
+                                        size = 30.dp,
+                                        active = isCached,
+                                    )
+                                }
                             }
                         }
                     }

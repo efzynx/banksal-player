@@ -67,6 +67,8 @@ export component TurntableView inherits Rectangle {
     callback play-queue-index(int);
     callback seek-ms(int);
     callback switch-lyrics-source(string);
+    callback inspect-track(string);
+    callback inspect-current-track();
 
     function scroll-active-lyric() {
         if (root.right-tab == "lyrics" && root.active-lyric-index >= 0 && root.lyric-lines.length > 0 && lyr-flick.height > 0px) {
@@ -440,6 +442,11 @@ export component TurntableView inherits Rectangle {
                         }
                         TactileRound {
                             btn-size: 36px;
+                            icon: "info";
+                            clicked => { root.inspect-current-track(); }
+                        }
+                        TactileRound {
+                            btn-size: 36px;
                             icon: Theme.is-dark ? "light_mode" : "dark_mode";
                             clicked => { root.toggle-theme(); }
                         }
@@ -625,6 +632,7 @@ export component TurntableView inherits Rectangle {
                                     item: trk;
                                     play-clicked => { root.play-queue-index(idx); }
                                     fav-clicked => { root.toggle-favorite(); }
+                                    inspect-clicked => { root.inspect-track(trk.id); }
                                 }
                             }
                         }

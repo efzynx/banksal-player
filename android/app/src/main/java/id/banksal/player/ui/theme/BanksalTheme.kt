@@ -12,7 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /**
- * Token warna BANKSAL sesuai desain Hi-Fi Dark & Retro Sage (theme.slint).
+ * Token warna BANKSAL: mendukung 2 tema (Dark / Light / Auto) × 5 skema warna audiophile.
  */
 @Immutable
 data class BanksalColors(
@@ -44,6 +44,24 @@ data class BanksalColors(
     val error: Color,
     val errorBg: Color,
     val onError: Color,
+)
+
+@Immutable
+data class ColorSchemeMeta(
+    val id: String,
+    val labelId: String,
+    val labelEn: String,
+    val swatchDark: Color,
+    val swatchLight: Color,
+    val secondarySwatch: Color,
+)
+
+val AvailableColorSchemes = listOf(
+    ColorSchemeMeta("amber", "Amber", "Amber", Color(0xFFE0A75E), Color(0xFFA16622), Color(0xFF7CD4B7)),
+    ColorSchemeMeta("emerald", "Emerald", "Emerald", Color(0xFF34D399), Color(0xFF0F766E), Color(0xFF6EE7B7)),
+    ColorSchemeMeta("cobalt", "Cobalt", "Cobalt", Color(0xFF60A5FA), Color(0xFF1D4ED8), Color(0xFF38BDF8)),
+    ColorSchemeMeta("rose", "Rose", "Rose", Color(0xFFFB7185), Color(0xFFBE123C), Color(0xFFFDA4AF)),
+    ColorSchemeMeta("monochrome", "Mono", "Mono", Color(0xFFE4E4E7), Color(0xFF27272A), Color(0xFFA1A1AA)),
 )
 
 val HiFiDarkColors = BanksalColors(
@@ -108,6 +126,206 @@ val RetroSageColors = BanksalColors(
     onError = Color(0xFF6C1622),
 )
 
+fun resolveBanksalPalette(useDark: Boolean, scheme: String): BanksalColors {
+    val norm = scheme.trim().lowercase()
+    return if (useDark) {
+        when (norm) {
+            "emerald" -> HiFiDarkColors.copy(
+                canvas = Color(0xFF09100E),
+                surface = Color(0xFF101916),
+                glassStrong = Color(0xDB121D1A),
+                floatingGlass = Color(0xD913201C),
+                lowest = Color(0xFF0C1412),
+                low = Color(0xFF131E1B),
+                base = Color(0xFF192622),
+                high = Color(0xFF21312C),
+                highest = Color(0xFF2A3D37),
+                ink = Color(0xFFEBF7F2),
+                soft = Color(0xFF95B0A6),
+                placeholder = Color(0xFF698078),
+                accent = Color(0xFF34D399),
+                primary = Color(0xFF10B981),
+                onPrimary = Color(0xFF051A12),
+                accentSoft = Color(0x2834D399),
+                accentBorder = Color(0x7334D399),
+                vault = Color(0xFF6EE7B7),
+                vaultSoft = Color(0x246EE7B7),
+                vaultBorder = Color(0x526EE7B7),
+                border = Color(0x18D1FAE5),
+                borderSolid = Color(0xFF23352F),
+            )
+            "cobalt" -> HiFiDarkColors.copy(
+                canvas = Color(0xFF0A0D14),
+                surface = Color(0xFF111622),
+                glassStrong = Color(0xDB141A29),
+                floatingGlass = Color(0xD9151C2B),
+                lowest = Color(0xFF0D111B),
+                low = Color(0xFF141B29),
+                base = Color(0xFF1B2336),
+                high = Color(0xFF222D45),
+                highest = Color(0xFF2C3957),
+                ink = Color(0xFFEEF3FC),
+                soft = Color(0xFF98A7C2),
+                placeholder = Color(0xFF6C7A94),
+                accent = Color(0xFF60A5FA),
+                primary = Color(0xFF3B82F6),
+                onPrimary = Color(0xFF081426),
+                accentSoft = Color(0x2860A5FA),
+                accentBorder = Color(0x7360A5FA),
+                vault = Color(0xFF38BDF8),
+                vaultSoft = Color(0x2438BDF8),
+                vaultBorder = Color(0x5238BDF8),
+                border = Color(0x18DBEAFE),
+                borderSolid = Color(0xFF24304A),
+            )
+            "rose" -> HiFiDarkColors.copy(
+                canvas = Color(0xFF110B0E),
+                surface = Color(0xFF1A1216),
+                glassStrong = Color(0xDB20151A),
+                floatingGlass = Color(0xD921161C),
+                lowest = Color(0xFF150E12),
+                low = Color(0xFF1E1419),
+                base = Color(0xFF271B21),
+                high = Color(0xFF32222A),
+                highest = Color(0xFF3E2B34),
+                ink = Color(0xFFFBF0F3),
+                soft = Color(0xFFB89DA5),
+                placeholder = Color(0xFF876F76),
+                accent = Color(0xFFFB7185),
+                primary = Color(0xFFF43F5E),
+                onPrimary = Color(0xFF1F080E),
+                accentSoft = Color(0x28FB7185),
+                accentBorder = Color(0x73FB7185),
+                vault = Color(0xFFFDA4AF),
+                vaultSoft = Color(0x24FDA4AF),
+                vaultBorder = Color(0x52FDA4AF),
+                border = Color(0x18FFE4E6),
+                borderSolid = Color(0xFF38242D),
+            )
+            "monochrome" -> HiFiDarkColors.copy(
+                canvas = Color(0xFF09090B),
+                surface = Color(0xFF121215),
+                glassStrong = Color(0xDB17171B),
+                floatingGlass = Color(0xD918181C),
+                lowest = Color(0xFF0E0E11),
+                low = Color(0xFF16161A),
+                base = Color(0xFF1E1E24),
+                high = Color(0xFF27272F),
+                highest = Color(0xFF32323C),
+                ink = Color(0xFFFAFAFA),
+                soft = Color(0xFFA1A1AA),
+                placeholder = Color(0xFF71717A),
+                accent = Color(0xFFE4E4E7),
+                primary = Color(0xFFD4D4D8),
+                onPrimary = Color(0xFF09090B),
+                accentSoft = Color(0x26E4E4E7),
+                accentBorder = Color(0x66E4E4E7),
+                vault = Color(0xFF7CD4B7),
+                vaultSoft = Color(0x247CD4B7),
+                vaultBorder = Color(0x527CD4B7),
+                border = Color(0x18FFFFFF),
+                borderSolid = Color(0xFF27272A),
+            )
+            else -> HiFiDarkColors
+        }
+    } else {
+        when (norm) {
+            "emerald" -> RetroSageColors.copy(
+                canvas = Color(0xFFD5E5DF),
+                surface = Color(0xFFDFECE7),
+                glassStrong = Color(0xE0E2EFEA),
+                floatingGlass = Color(0xDDE4F0EC),
+                lowest = Color(0xFFCADCD6),
+                low = Color(0xFFD7E6E0),
+                base = Color(0xFFE1EEE9),
+                high = Color(0xFFEBF5F1),
+                highest = Color(0xFFF4FAF8),
+                accent = Color(0xFF0F766E),
+                primary = Color(0xFF0D6861),
+                onPrimary = Color(0xFFF4FDFA),
+                accentSoft = Color(0x220F766E),
+                accentBorder = Color(0x660F766E),
+                vault = Color(0xFF047857),
+                vaultSoft = Color(0x22047857),
+                vaultBorder = Color(0x4D047857),
+            )
+            "cobalt" -> RetroSageColors.copy(
+                canvas = Color(0xFFDCE4F0),
+                surface = Color(0xFFE5ECF6),
+                glassStrong = Color(0xE0E7EEF7),
+                floatingGlass = Color(0xDDEAF0F9),
+                lowest = Color(0xFFD1DCEA),
+                low = Color(0xFFDDE5F2),
+                base = Color(0xFFE6EDF8),
+                high = Color(0xFFEEF3FB),
+                highest = Color(0xFFF6F9FE),
+                ink = Color(0xFF1C2433),
+                soft = Color(0xFF4B5970),
+                placeholder = Color(0xFF66758C),
+                accent = Color(0xFF1D4ED8),
+                primary = Color(0xFF1E40AF),
+                onPrimary = Color(0xFFF8FAFF),
+                accentSoft = Color(0x221D4ED8),
+                accentBorder = Color(0x661D4ED8),
+                vault = Color(0xFF0369A1),
+                vaultSoft = Color(0x220369A1),
+                vaultBorder = Color(0x4D0369A1),
+                border = Color(0x1C1C2433),
+                borderSolid = Color(0xFFBAC6D9),
+            )
+            "rose" -> RetroSageColors.copy(
+                canvas = Color(0xFFECDCE0),
+                surface = Color(0xFFF3E6E9),
+                glassStrong = Color(0xE0F5E9EC),
+                floatingGlass = Color(0xDDF7ECEF),
+                lowest = Color(0xFFE4D1D6),
+                low = Color(0xFFEDDDE1),
+                base = Color(0xFFF4E7EA),
+                high = Color(0xFFF9EFF1),
+                highest = Color(0xFFFDF7F8),
+                ink = Color(0xFF2E1E23),
+                soft = Color(0xFF664D54),
+                placeholder = Color(0xFF826870),
+                accent = Color(0xFFBE123C),
+                primary = Color(0xFF9F1239),
+                onPrimary = Color(0xFFFFF5F7),
+                accentSoft = Color(0x22BE123C),
+                accentBorder = Color(0x66BE123C),
+                vault = Color(0xFF0F766E),
+                vaultSoft = Color(0x220F766E),
+                vaultBorder = Color(0x4D0F766E),
+                border = Color(0x1C2E1E23),
+                borderSolid = Color(0xFFD6BDC4),
+            )
+            "monochrome" -> RetroSageColors.copy(
+                canvas = Color(0xFFE4E4E7),
+                surface = Color(0xFFECECEF),
+                glassStrong = Color(0xE0F0F0F2),
+                floatingGlass = Color(0xDDF2F2F5),
+                lowest = Color(0xFFD9D9DE),
+                low = Color(0xFFE5E5E9),
+                base = Color(0xFFEEEEF1),
+                high = Color(0xFFF4F4F6),
+                highest = Color(0xFFFAFAFC),
+                ink = Color(0xFF18181B),
+                soft = Color(0xFF52525B),
+                placeholder = Color(0xFF71717A),
+                accent = Color(0xFF27272A),
+                primary = Color(0xFF18181B),
+                onPrimary = Color(0xFFFAFAFA),
+                accentSoft = Color(0x2027272A),
+                accentBorder = Color(0x6627272A),
+                vault = Color(0xFF1D7A5E),
+                vaultSoft = Color(0x221D7A5E),
+                vaultBorder = Color(0x4D1D7A5E),
+                border = Color(0x1C18181B),
+                borderSolid = Color(0xFFC4C4CC),
+            )
+            else -> RetroSageColors
+        }
+    }
+}
+
 val LocalBanksalColors = staticCompositionLocalOf { HiFiDarkColors }
 
 object BanksalTheme {
@@ -120,6 +338,7 @@ object BanksalTheme {
 @Composable
 fun BanksalPlayerTheme(
     themeMode: String,
+    colorScheme: String = "amber",
     languageMode: String = "system",
     content: @Composable () -> Unit,
 ) {
@@ -128,7 +347,7 @@ fun BanksalPlayerTheme(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val palette = if (useDark) HiFiDarkColors else RetroSageColors
+    val palette = resolveBanksalPalette(useDark, colorScheme)
     val m3Scheme = if (useDark) {
         darkColorScheme(
             primary = palette.primary,

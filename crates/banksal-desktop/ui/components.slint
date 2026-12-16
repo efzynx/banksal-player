@@ -189,6 +189,7 @@ export component TrackRow inherits Rectangle {
     callback play-clicked();
     callback fav-clicked();
     callback cache-clicked();
+    callback inspect-clicked();
 
     height: 56px;
     border-radius: 14px;
@@ -266,6 +267,15 @@ export component TrackRow inherits Rectangle {
             active: item.cached;
             icon: item.cached ? "offline_pin" : "download";
             clicked => { root.cache-clicked(); }
+        }
+
+        TactileRound {
+            y: (parent.height - self.height) / 2;
+            btn-size: 30px;
+            horizontal-stretch: 0;
+            subtle: true;
+            icon: "info";
+            clicked => { root.inspect-clicked(); }
         }
 
         Text {

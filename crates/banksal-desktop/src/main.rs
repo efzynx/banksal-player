@@ -808,6 +808,48 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
+        ui.on_color_scheme_selected(move |scheme| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let norm = match scheme.as_str() {
+                "emerald" | "cobalt" | "rose" | "monochrome" | "amber" => scheme.to_string(),
+                _ => "amber".to_string(),
+            };
+            Theme::get(&u).set_color_scheme(norm.clone().into());
+            u.set_color_scheme(norm.clone().into());
+            let mut s = st.borrow_mut();
+            s.settings.color_scheme = norm;
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_inspect_track(move |track_id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let id_s = track_id.to_string();
+            let s = st.borrow();
+            if let Some(trk) = find_track_by_id(&s, &id_s) {
+                open_track_inspector(&u, &s, &trk);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_inspect_current_track(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let s = st.borrow();
+            if let Some(trk) = s.current_track().cloned() {
+                open_track_inspector(&u, &s, &trk);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
         ui.on_language_selected(move |lang| {
             let Some(u) = ui_w.upgrade() else { return };
             let lang_s = match lang.as_str() {
@@ -2426,6 +2468,12 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     };
     ui.set_theme_mode(theme_str.into());
     Theme::get(ui).set_is_dark(state.settings.theme != ThemeMode::Light);
+    let scheme_str = match state.settings.color_scheme.as_str() {
+        "emerald" | "cobalt" | "rose" | "monochrome" | "amber" => state.settings.color_scheme.as_str(),
+        _ => "amber",
+    };
+    ui.set_color_scheme(scheme_str.into());
+    Theme::get(ui).set_color_scheme(scheme_str.into());
     let lang_str = if state.settings.language.trim().is_empty() {
         "system".to_string()
     } else {
@@ -2698,6 +2746,110 @@ fn format_listen_duration(total_ms: i64) -> String {
     } else {
         format!("{mins}m")
     }
+}
+
+fn find_track_by_id(state: &AppState, track_id: &str) -> Option<PlayerTrack> {
+    state
+        .detail_tracks
+        .iter()
+        .chain(state.queue.iter())
+        .chain(state.collection_tracks.iter())
+        .chain(state.top_song_tracks.iter())
+        .find(|t| t.id == track_id)
+        .cloned()
+        .or_else(|| {
+            state
+                .store
+                .list_cached_tracks()
+                .ok()
+                .and_then(|list| list.into_iter().find(|c| c.track.id == track_id).map(|c| c.track))
+        })
+}
+
+fn open_track_inspector(ui: &MainWindow, state: &AppState, trk: &PlayerTrack) {
+    let is_en = resolve_is_english(&state.settings.language);
+    let dur_ms = if trk.duration_ms > 0 {
+        trk.duration_ms as u64
+    } else {
+        (trk.duration.max(0) as u64) * 1000
+    };
+    let track_disc = match (trk.track_no > 0, trk.disc_no > 0) {
+        (true, true) => format!("#{} · Disc {}", trk.track_no, trk.disc_no),
+        (true, false) => format!("#{}", trk.track_no),
+        (false, true) => format!("Disc {}", trk.disc_no),
+        (false, false) => "—".to_string(),
+    };
+    let codec_container = match (trk.codec.trim().is_empty(), trk.container.trim().is_empty()) {
+        (false, false) => format!("{} ({})", trk.codec.to_uppercase(), trk.container.to_uppercase()),
+        (false, true) => trk.codec.to_uppercase(),
+        (true, false) => trk.container.to_uppercase(),
+        (true, true) => "FLAC".to_string(),
+    };
+    let sample_str = if trk.sample_rate > 0 && trk.bit_depth > 0 {
+        format!("{} · {}-bit", format_hz_khz(trk.sample_rate as u32), trk.bit_depth)
+    } else if trk.sample_rate > 0 {
+        format_hz_khz(trk.sample_rate as u32)
+    } else {
+        "—".to_string()
+    };
+    let bitrate_str = if trk.bitrate > 0 {
+        let kbps = if trk.bitrate > 10_000 { trk.bitrate / 1000 } else { trk.bitrate };
+        format!("{kbps} kbps")
+    } else {
+        "—".to_string()
+    };
+    let channels_str = match trk.channels {
+        1 => "1 ch (Mono)".to_string(),
+        2 => "2 ch (Stereo)".to_string(),
+        c if c > 2 => format!("{c} ch"),
+        _ => "—".to_string(),
+    };
+    let size_str = if trk.size_bytes > 0 {
+        format!("{:.2} MB ({} B)", (trk.size_bytes as f64) / (1024.0 * 1024.0), trk.size_bytes)
+    } else {
+        "—".to_string()
+    };
+    let source_str = match trk.scope.as_str() {
+        "personal" => if is_en { "Personal Vault" } else { "Vault Pribadi" }.to_string(),
+        "local" => if is_en { "Local Storage" } else { "Penyimpanan Lokal" }.to_string(),
+        _ => if is_en { "Global Library" } else { "Pustaka Global" }.to_string(),
+    };
+    let lyrics_str = if trk.lyrics_synced {
+        if is_en { "Synced (LRC)" } else { "Tersinkron (LRC)" }
+    } else if trk.has_lyrics {
+        if is_en { "Plain text" } else { "Teks biasa" }
+    } else {
+        if is_en { "Not embedded" } else { "Tidak tertanam" }
+    };
+    let offline_path = state
+        .store
+        .get_cached_track_path(&trk.id)
+        .ok()
+        .flatten()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| if is_en { "Not saved offline" } else { "Belum disimpan offline" }.to_string());
+
+    ui.set_inspect_title(trk.title.clone().into());
+    ui.set_inspect_artist(trk.artist.clone().into());
+    ui.set_inspect_album(trk.album.clone().into());
+    ui.set_inspect_album_artist(
+        if trk.album_artist.trim().is_empty() { trk.artist.clone() } else { trk.album_artist.clone() }.into(),
+    );
+    ui.set_inspect_track_disc(track_disc.into());
+    ui.set_inspect_year(if trk.year > 0 { trk.year.to_string() } else { "—".to_string() }.into());
+    ui.set_inspect_duration(format_ms(dur_ms).into());
+    ui.set_inspect_quality(trk.quality_label().into());
+    ui.set_inspect_codec(codec_container.into());
+    ui.set_inspect_sample(sample_str.into());
+    ui.set_inspect_bitrate(bitrate_str.into());
+    ui.set_inspect_channels(channels_str.into());
+    ui.set_inspect_size(size_str.into());
+    ui.set_inspect_source(source_str.into());
+    ui.set_inspect_lyrics(lyrics_str.into());
+    ui.set_inspect_isrc(if trk.isrc.trim().is_empty() { "—".to_string() } else { trk.isrc.clone() }.into());
+    ui.set_inspect_path(offline_path.into());
+    ui.set_inspect_id(trk.id.clone().into());
+    ui.set_inspect_modal_open(true);
 }
 
 struct ListeningStats {

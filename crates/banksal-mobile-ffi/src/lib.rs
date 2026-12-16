@@ -135,7 +135,11 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
         existing.clone()
     } else {
         let rt = Arc::new(tokio::runtime::Runtime::new().context("tokio runtime")?);
-        let store = Arc::new(LocalStore::open_in(&data_dir).context("buka SQLite lokal")?);
+        let public_music_banksal = PathBuf::from("/storage/emulated/0/Music/banksal");
+        let store = Arc::new(
+            LocalStore::open_in_with_audio_dir(&data_dir, &public_music_banksal)
+                .context("buka SQLite lokal")?,
+        );
         let settings = store.load_settings().unwrap_or_default();
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
         audio.set_temp_dir(tmp_dir);
@@ -1210,6 +1214,87 @@ pub fn op_toggle_cache(track_json: &str) -> String {
     }
 }
 
+pub fn op_enqueue_next(track_json: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let track: PlayerTrack = match serde_json::from_str(track_json) {
+        Ok(t) => t,
+        Err(e) => return err_json(format!("JSON track tidak valid: {e}")),
+    };
+    let should_start = {
+        let mut pb = core.playback.lock().unwrap();
+        if pb.queue.is_empty() {
+            pb.queue.push(track.clone());
+            pb.queue_index = Some(0);
+            pb.generation = pb.generation.wrapping_add(1);
+            pb.last_ended_gen = None;
+            Some((track.clone(), pb.generation))
+        } else {
+            let insert_at = pb
+                .queue_index
+                .map(|i| (i + 1).min(pb.queue.len()))
+                .unwrap_or(pb.queue.len());
+            // Hindari duplikasi ID tepat di sebelah posisi sekarang
+            if let Some(existing) = pb.queue.iter().position(|t| t.id == track.id) {
+                if Some(existing) != pb.queue_index {
+                    let removed = pb.queue.remove(existing);
+                    if let Some(cur) = pb.queue_index {
+                        if existing < cur {
+                            pb.queue_index = Some(cur - 1);
+                        }
+                    }
+                    let new_pos = pb
+                        .queue_index
+                        .map(|i| (i + 1).min(pb.queue.len()))
+                        .unwrap_or(pb.queue.len());
+                    pb.queue.insert(new_pos, removed);
+                }
+            } else {
+                pb.queue.insert(insert_at, track);
+            }
+            if pb.shuffle_on {
+                let len = pb.queue.len();
+                let cur = pb.queue_index.unwrap_or(0);
+                pb.shuffle_order = build_shuffle_order(len, cur, current_seed());
+            }
+            None
+        }
+    };
+    if let Some((trk, gen)) = should_start {
+        if let Err(e) = start_track_on_engine(&core, &trk, 0, gen) {
+            return err_json(e.to_string());
+        }
+    }
+    ok_json(build_player_state(&core))
+}
+
+pub fn op_get_cached_track_path(track_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let p = core
+        .store
+        .get_cached_track_path(track_id)
+        .ok()
+        .flatten()
+        .map(|pb| pb.display().to_string());
+    ok_json(p)
+}
+
+pub fn op_update_cached_track_path(track_id: &str, new_path: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core.store.update_cached_track_path(track_id, new_path) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
 pub fn op_list_offline() -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -1633,6 +1718,38 @@ mod android_jni {
     ) -> jstring {
         let tid = jstr(&mut env, track_id);
         ret_str(&env, op_remove_offline(&tid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeEnqueueNext(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_json: JString<'_>,
+    ) -> jstring {
+        let tj = jstr(&mut env, track_json);
+        ret_str(&env, op_enqueue_next(&tj))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetCachedTrackPath(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_get_cached_track_path(&tid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateCachedTrackPath(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+        new_path: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        let np = jstr(&mut env, new_path);
+        ret_str(&env, op_update_cached_track_path(&tid, &np))
     }
 
     #[unsafe(no_mangle)]

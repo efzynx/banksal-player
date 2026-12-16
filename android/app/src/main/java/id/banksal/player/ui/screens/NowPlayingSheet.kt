@@ -69,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +94,7 @@ import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.CoverColorExtractor
 import kotlin.math.roundToInt
 
 private enum class NowPlayingPanel { WHEEL, QUEUE, LYRICS }
@@ -115,6 +117,7 @@ fun NowPlayingSheet(
     onToggleCache: (PlayerTrack) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onSwitchLyricsSource: (String) -> Unit = {},
+    onInspectTrack: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -172,6 +175,18 @@ fun NowPlayingSheet(
     } else {
         Color.Transparent
     }
+    val rawCoverColor by produceState(initialValue = c.accent, key1 = coverPath, key2 = state.settings.coverGlowEnabled) {
+        value = if (state.settings.coverGlowEnabled && !coverPath.isNullOrBlank()) {
+            CoverColorExtractor.extractDominantColor(coverPath, c.accent)
+        } else {
+            Color.Transparent
+        }
+    }
+    val animatedCoverGlow by animateColorAsState(
+        targetValue = if (state.settings.coverGlowEnabled) rawCoverColor else Color.Transparent,
+        animationSpec = tween(durationMillis = if (state.settings.reduceMotion) 0 else 520),
+        label = "coverGlowColor",
+    )
 
     Box(
         modifier = Modifier
@@ -264,7 +279,7 @@ fun NowPlayingSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Cover Art
+                        // Cover Art + Dynamic Cover Color Ambient Glow underneath
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -272,13 +287,38 @@ fun NowPlayingSheet(
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (state.settings.coverGlowEnabled && animatedCoverGlow.alpha > 0.01f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.95f)
+                                        .height(128.dp)
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.radialGradient(
+                                                colors = listOf(
+                                                    animatedCoverGlow.copy(alpha = if (c.isDark) 0.36f else 0.24f),
+                                                    animatedCoverGlow.copy(alpha = if (c.isDark) 0.13f else 0.08f),
+                                                    Color.Transparent,
+                                                ),
+                                            ),
+                                        ),
+                                )
+                            }
                             Surface(
                                 modifier = Modifier
                                     .widthIn(max = 280.dp)
-                                    .aspectRatio(1f, matchHeightConstraintsFirst = true),
+                                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                                    .clickable(enabled = track != null) { track?.let(onInspectTrack) },
                                 shape = RoundedCornerShape(26.dp),
                                 color = c.base,
-                                border = BorderStroke(1.dp, c.border),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.settings.coverGlowEnabled && animatedCoverGlow.alpha > 0.01f) {
+                                        animatedCoverGlow.copy(alpha = 0.45f)
+                                    } else {
+                                        c.border
+                                    },
+                                ),
                                 shadowElevation = 12.dp,
                             ) {
                                 CoverThumb(
@@ -290,11 +330,13 @@ fun NowPlayingSheet(
                             }
                         }
 
-                        // Title & Artist
+                        // Title & Artist (tap untuk inspeksi metadata lengkap)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp),
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = track != null) { track?.let(onInspectTrack) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::{AppSettings, CachedTrackEntry, LyricLine, PlayerTrack, SavedAccount};
@@ -17,19 +17,34 @@ pub struct LocalStore {
 }
 
 impl LocalStore {
-    /// Membuka SQLite di direktori data OS standar (`~/.local/share/banksal-player` di Linux).
+    /// Membuka SQLite di direktori data OS standar dan menyimpan audio offline langsung di `~/Music/banksal/`.
     pub fn open_default() -> Result<Self> {
         let base = ProjectDirs::from("id", "banksal", "banksal-player")
             .map(|d| d.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".banksal-player"));
-        Self::open_in(&base)
+        let music_dir = UserDirs::new()
+            .and_then(|u| u.audio_dir().map(|p| p.join("banksal")))
+            .unwrap_or_else(|| base.join("Music").join("banksal"));
+        Self::open_in_with_audio_dir(&base, &music_dir)
     }
 
     /// Membuka store pada direktori tertentu (berguna untuk pengujian unit dan mode portabel).
     pub fn open_in(base_dir: &Path) -> Result<Self> {
-        let audio_dir = base_dir.join("cache").join("audio");
+        let audio_dir = base_dir.join("Music").join("banksal");
+        Self::open_in_with_audio_dir(base_dir, &audio_dir)
+    }
+
+    /// Membuka store dengan direktori musik offline khusus (mis. `/storage/emulated/0/Music/banksal` atau `~/Music/banksal`).
+    pub fn open_in_with_audio_dir(base_dir: &Path, preferred_audio_dir: &Path) -> Result<Self> {
+        let fallback_audio_dir = base_dir.join("Music").join("banksal");
+        let audio_dir = if fs::create_dir_all(preferred_audio_dir).is_ok() {
+            preferred_audio_dir.to_path_buf()
+        } else {
+            fs::create_dir_all(&fallback_audio_dir)
+                .context("gagal membuat folder musik offline")?;
+            fallback_audio_dir
+        };
         let cover_dir = base_dir.join("cache").join("covers");
-        fs::create_dir_all(&audio_dir).context("gagal membuat folder cache audio")?;
         fs::create_dir_all(&cover_dir).context("gagal membuat folder cache sampul")?;
 
         let db_path = base_dir.join("player.db");
@@ -74,11 +89,7 @@ impl LocalStore {
     }
 
     pub fn cache_dir_display(&self) -> String {
-        self.cache_audio_dir
-            .parent()
-            .unwrap_or(&self.cache_audio_dir)
-            .display()
-            .to_string()
+        self.cache_audio_dir.display().to_string()
     }
 
     pub fn load_settings(&self) -> Result<AppSettings> {
@@ -180,16 +191,13 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Menyimpan file audio FLAC/ALAC ke disk secara atomik dan mencatatnya di SQLite.
+    /// Menyimpan file audio FLAC/ALAC ke folder `Music/banksal/` secara atomik dan mencatatnya di SQLite.
     pub fn store_cached_audio(&self, track: &PlayerTrack, bytes: &[u8]) -> Result<CachedTrackEntry> {
         let ext = safe_audio_ext(&track.codec);
-        let safe_id: String = track
-            .id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        let target = self.cache_audio_dir.join(format!("{safe_id}.{ext}"));
-        let tmp = self.cache_audio_dir.join(format!("{safe_id}.{ext}.part"));
+        let file_stem = build_friendly_audio_stem(track);
+        let _ = fs::create_dir_all(&self.cache_audio_dir);
+        let target = self.cache_audio_dir.join(format!("{file_stem}.{ext}"));
+        let tmp = self.cache_audio_dir.join(format!(".{file_stem}.{ext}.part"));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &target)?;
 
@@ -212,6 +220,16 @@ impl LocalStore {
             params![track.id, track_json, entry.local_path, entry.size_bytes, entry.cached_at],
         )?;
         Ok(entry)
+    }
+
+    /// Memperbarui path lokal berkas offline (mis. setelah Android MediaStore memindahkannya ke `Music/banksal/`).
+    pub fn update_cached_track_path(&self, track_id: &str, new_path: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE cached_tracks SET local_path = ?1 WHERE track_id = ?2",
+            params![new_path, track_id],
+        )?;
+        Ok(())
     }
 
     pub fn get_cached_track_path(&self, track_id: &str) -> Result<Option<PathBuf>> {
@@ -269,12 +287,18 @@ impl LocalStore {
 
     pub fn clear_audio_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("lock store");
+        let paths: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT local_path FROM cached_tracks")?;
+            let rows: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
         conn.execute("DELETE FROM cached_tracks", [])?;
         drop(conn);
-        if let Ok(entries) = fs::read_dir(&self.cache_audio_dir) {
-            for entry in entries.flatten() {
-                let _ = fs::remove_file(entry.path());
-            }
+        for p in paths {
+            let _ = fs::remove_file(p);
         }
         Ok(())
     }
@@ -348,6 +372,47 @@ impl LocalStore {
             params![track_key, source, lines_json, plain_text, now],
         )?;
         Ok(())
+    }
+}
+
+fn sanitize_filename_segment(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r' | '\t' => ' ',
+            _ if c.is_control() => ' ',
+            _ => c,
+        })
+        .collect();
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(72)
+        .collect()
+}
+
+fn build_friendly_audio_stem(track: &PlayerTrack) -> String {
+    let artist = sanitize_filename_segment(&track.artist);
+    let title = sanitize_filename_segment(&track.title);
+    let short_id: String = track
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect();
+    let base = match (artist.is_empty(), title.is_empty()) {
+        (false, false) => format!("{artist} - {title}"),
+        (true, false) => title,
+        (false, true) => artist,
+        (true, true) => "track".to_string(),
+    };
+    if short_id.is_empty() {
+        base
+    } else {
+        format!("{base} [{short_id}]")
     }
 }
 
