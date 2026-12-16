@@ -6,6 +6,8 @@
 .DS_Store
 .cache/
 .gradle/
-crates/banksal-android/app/build/
-crates/banksal-android/app/src/main/jniLibs/
-crates/banksal-android/build/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties

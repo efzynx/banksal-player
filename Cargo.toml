@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/banksal-core",
     "crates/banksal-desktop",
-    "crates/banksal-android",
+    "crates/banksal-mobile-ffi",
 ]
 default-members = [
     "crates/banksal-core",
@@ -11,7 +11,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

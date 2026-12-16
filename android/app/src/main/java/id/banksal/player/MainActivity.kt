@@ -1,0 +1,592 @@
+package id.banksal.player
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import id.banksal.player.ui.DockTab
+import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.MainViewModel
+import id.banksal.player.ui.SettingsSubpage
+import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.screens.BrowseScreen
+import id.banksal.player.ui.screens.LoginScreen
+import id.banksal.player.ui.screens.NowPlayingSheet
+import id.banksal.player.ui.screens.OfflineScreen
+import id.banksal.player.ui.screens.SettingsScreen
+import id.banksal.player.ui.theme.BanksalPlayerTheme
+import id.banksal.player.ui.theme.BanksalTheme
+
+class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val state by vm.ui.collectAsState()
+            BanksalPlayerTheme(themeMode = state.settings.theme) {
+                SystemBarsSync()
+                BanksalRootApp(state = state, vm = vm)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemBarsSync() {
+    val view = LocalView.current
+    val isDark = BanksalTheme.colors.isDark
+    SideEffect {
+        val window = (view.context as? ComponentActivity)?.window ?: return@SideEffect
+        val ctrl = WindowInsetsControllerCompat(window, view)
+        ctrl.isAppearanceLightStatusBars = !isDark
+        ctrl.isAppearanceLightNavigationBars = !isDark
+    }
+}
+
+@Composable
+private fun BanksalRootApp(
+    state: MainUiState,
+    vm: MainViewModel,
+) {
+    val c = BanksalTheme.colors
+    val ctx = LocalContext.current
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) vm.onFolderPickedFromSaf(uri)
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) vm.scanLocalMusic()
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    LaunchedEffect(state.loggedIn) {
+        if (state.loggedIn && Build.VERSION.SDK_INT >= 33) {
+            val hasNotif = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasNotif) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun requestAudioPermAndScan() {
+        val perm = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED) {
+            vm.scanLocalMusic()
+        } else {
+            audioPermLauncher.launch(perm)
+        }
+    }
+
+    fun toggleThemeQuick() {
+        val currentlyDark = c.isDark
+        vm.updateSettings { it.copy(theme = if (currentlyDark) "light" else "dark") }
+    }
+
+    BackHandler(
+        enabled = state.nowPlayingOpen ||
+            state.detailSheet != null ||
+            (state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT),
+    ) {
+        when {
+            state.nowPlayingOpen -> vm.setNowPlayingOpen(false)
+            state.detailSheet != null -> vm.closeDetailSheet()
+            state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT ->
+                vm.setSettingsSubpage(SettingsSubpage.ROOT)
+        }
+    }
+
+    if (!state.initialized) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
+        }
+        return
+    }
+
+    if (!state.loggedIn) {
+        LoginScreen(
+            busy = state.busy,
+            statusMessage = state.statusMessage,
+            onLogin = vm::login,
+            onLoginToken = vm::loginToken,
+        )
+        return
+    }
+
+    val headerTitle = when (state.dockTab) {
+        DockTab.BROWSE -> "Jelajah"
+        DockTab.OFFLINE -> "Offline"
+        DockTab.SETTINGS -> when (state.settingsSubpage) {
+            SettingsSubpage.ROOT -> "Setelan"
+            SettingsSubpage.AUDIO -> "Audio & USB DAC"
+            SettingsSubpage.PIPELINE -> "Audio Pipeline"
+            SettingsSubpage.LOCAL -> "Musik Lokal"
+            SettingsSubpage.APPEARANCE -> "Tampilan & Tema"
+            SettingsSubpage.PLAYBACK -> "Pemutaran & Cache"
+            SettingsSubpage.ABOUT -> "Tentang BANKSAL"
+        }
+    }
+    val headerSubtitle = when (state.dockTab) {
+        DockTab.BROWSE -> "${state.visibleTracks.size} lagu · ${state.visibleAlbums.size} album"
+        DockTab.OFFLINE -> "${state.offlineEntries.size} lagu tersimpan"
+        DockTab.SETTINGS -> "v${state.appVersion} · ${state.account?.tier.orEmpty()}"
+    }
+    val showBackInHeader = state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            // ── Top Bar ─────────────────────────────────────────────────────
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (showBackInHeader) {
+                    RoundIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        onClick = { vm.setSettingsSubpage(SettingsSubpage.ROOT) },
+                        size = 38.dp,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerTitle,
+                        color = c.ink,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = headerSubtitle,
+                        color = c.soft,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                RoundIconButton(
+                    icon = if (c.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = "Ganti tema",
+                    onClick = ::toggleThemeQuick,
+                    size = 38.dp,
+                )
+                RoundIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Muat ulang",
+                    onClick = {
+                        when (state.dockTab) {
+                            DockTab.BROWSE -> vm.refreshLibrary()
+                            DockTab.OFFLINE -> vm.refreshOffline()
+                            DockTab.SETTINGS -> vm.refreshDacDevices()
+                        }
+                    },
+                    size = 38.dp,
+                )
+            }
+
+            // ── Status Message Toast Banner ─────────────────────────────────
+            AnimatedVisibility(visible = !state.statusMessage.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    color = c.base,
+                    border = BorderStroke(1.dp, c.accentBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = state.statusMessage.orEmpty(),
+                            color = c.ink,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Tutup pesan",
+                            tint = c.soft,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { vm.clearStatus() },
+                        )
+                    }
+                }
+            }
+
+            // ── Active Tab Content ──────────────────────────────────────────
+            Box(modifier = Modifier.weight(1f)) {
+                when (state.dockTab) {
+                    DockTab.BROWSE -> BrowseScreen(
+                        state = state,
+                        bottomPadding = if (state.player.currentTrack != null) 168.dp else 96.dp,
+                        onSearchChanged = vm::onSearchQueryChanged,
+                        onScopeChanged = vm::setScope,
+                        onBrowseTabChanged = vm::setBrowseTab,
+                        onPlayTrack = vm::playTracks,
+                        onOpenAlbum = vm::openAlbum,
+                        onOpenArtist = vm::openArtist,
+                        onCloseDetail = vm::closeDetailSheet,
+                        onToggleFavorite = vm::toggleFavorite,
+                        onToggleCache = vm::toggleCache,
+                    )
+
+                    DockTab.OFFLINE -> OfflineScreen(
+                        state = state,
+                        onPlayOfflineList = vm::playTracks,
+                        onToggleCacheCurrent = vm::toggleCache,
+                        onRemoveOffline = vm::removeOffline,
+                        onClearCache = vm::clearCache,
+                    )
+
+                    DockTab.SETTINGS -> SettingsScreen(
+                        state = state,
+                        onNavigateSubpage = vm::setSettingsSubpage,
+                        onUpdateSettings = vm::updateSettings,
+                        onSelectDac = vm::selectDacDevice,
+                        onRefreshDac = vm::refreshDacDevices,
+                        onPickLocalFolder = { folderPicker.launch(null) },
+                        onScanLocalMusic = ::requestAudioPermAndScan,
+                        onTogglePlay = vm::togglePlay,
+                        onStopPlayback = vm::stopPlayback,
+                        onClearCache = vm::clearCache,
+                        onLogout = vm::logout,
+                    )
+                }
+            }
+        }
+
+        // ── Floating Mini Player + Floating Keycap Bottom Dock ──────────────
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val curTrack = state.player.currentTrack
+            if (curTrack != null) {
+                FloatingMiniPlayer(
+                    state = state,
+                    onOpenNowPlaying = { vm.setNowPlayingOpen(true) },
+                    onTogglePlay = vm::togglePlay,
+                    onNext = vm::nextTrack,
+                )
+            }
+            FloatingBottomDock(
+                activeTab = state.dockTab,
+                onSelect = vm::setDockTab,
+            )
+        }
+
+        // ── Full-screen Now Playing Overlay ─────────────────────────────────
+        AnimatedVisibility(
+            visible = state.nowPlayingOpen,
+            enter = slideInVertically(tween(240)) { it / 3 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it / 3 } + fadeOut(tween(180)),
+        ) {
+            NowPlayingSheet(
+                state = state,
+                onClose = { vm.setNowPlayingOpen(false) },
+                onToggleTheme = ::toggleThemeQuick,
+                onOpenAudioSettings = {
+                    vm.setNowPlayingOpen(false)
+                    vm.setDockTab(DockTab.SETTINGS)
+                    vm.setSettingsSubpage(SettingsSubpage.AUDIO)
+                },
+                onTogglePlay = vm::togglePlay,
+                onNext = vm::nextTrack,
+                onPrev = vm::prevTrack,
+                onSeekMs = vm::seekMs,
+                onSetVolume = vm::setVolume,
+                onToggleMute = vm::toggleMute,
+                onToggleShuffle = vm::toggleShuffle,
+                onToggleRepeat = vm::toggleRepeat,
+                onToggleFavorite = vm::toggleFavorite,
+                onToggleCache = vm::toggleCache,
+                onPlayQueueIndex = vm::playQueueIndex,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingMiniPlayer(
+    state: MainUiState,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val player = state.player
+    val track = player.currentTrack ?: return
+    val snap = player.snapshot
+    val dur = snap.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val ratio = (snap.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val coverPath = state.coverPaths[track.coverHash] ?: player.currentCoverPath
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenNowPlaying),
+        shape = RoundedCornerShape(18.dp),
+        color = c.floatingGlass,
+        border = BorderStroke(1.dp, if (snap.bitPerfectActive) c.vaultBorder else c.borderSolid),
+        shadowElevation = 10.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CoverThumb(
+                    coverPath = coverPath,
+                    size = 42.dp,
+                    cornerRadius = 10.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = c.ink,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            append(track.artist)
+                            if (snap.bitPerfectActive) append(" · Bit-Perfect")
+                        },
+                        color = if (snap.bitPerfectActive) c.vault else c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = if (snap.bitPerfectActive) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                RoundIconButton(
+                    icon = if (snap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (snap.isPlaying) "Jeda" else "Putar",
+                    onClick = onTogglePlay,
+                    size = 38.dp,
+                    primary = true,
+                )
+                RoundIconButton(
+                    icon = Icons.Rounded.SkipNext,
+                    contentDescription = "Berikutnya",
+                    onClick = onNext,
+                    size = 34.dp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(c.lowest),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio)
+                        .height(2.5.dp)
+                        .background(if (snap.bitPerfectActive) c.vault else c.accent),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomDock(
+    activeTab: DockTab,
+    onSelect: (DockTab) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = c.floatingGlass,
+        border = BorderStroke(1.dp, c.borderSolid),
+        shadowElevation = 12.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DockKeycapItem(
+                icon = Icons.Rounded.LibraryMusic,
+                label = "Jelajah",
+                active = activeTab == DockTab.BROWSE,
+                onClick = { onSelect(DockTab.BROWSE) },
+                modifier = Modifier.weight(1f),
+            )
+            DockKeycapItem(
+                icon = Icons.Rounded.OfflinePin,
+                label = "Offline",
+                active = activeTab == DockTab.OFFLINE,
+                onClick = { onSelect(DockTab.OFFLINE) },
+                modifier = Modifier.weight(1f),
+            )
+            DockKeycapItem(
+                icon = Icons.Rounded.Tune,
+                label = "Setelan",
+                active = activeTab == DockTab.SETTINGS,
+                onClick = { onSelect(DockTab.SETTINGS) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DockKeycapItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = BanksalTheme.colors
+    Surface(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(15.dp),
+        color = if (active) c.accentSoft else Color.Transparent,
+        border = if (active) BorderStroke(1.dp, c.accentBorder) else null,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) c.accent else c.soft,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = if (active) c.accent else c.soft,
+                fontSize = 12.5.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
+}

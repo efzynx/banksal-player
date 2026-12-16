@@ -10,7 +10,7 @@ on:
 
 jobs:
   core-test:
-    name: Core Unit Tests (Linux)
+    name: Core & FFI Unit Tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,9 +19,7 @@ jobs:
       - name: Install system audio & font libraries
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev
       - run: cargo test -p banksal-core
-      # Mengompilasi `ui/mobile.slint` + logika Android di host, sehingga
-      # regresi UI mobile atau kode non-JNI tertangkap di setiap PR.
-      - run: cargo check -p banksal-android
+      - run: cargo test -p banksal-mobile-ffi
 
   desktop-build:
     name: Desktop Build (${{ matrix.os }})
@@ -57,8 +55,8 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/
 
-  android-ndk:
-    name: Android ARM64 APK Build (Pure Rust cargo-apk2)
+  android-apk:
+    name: Android ARM64 APK Build (Kotlin Compose + Rust Core)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +67,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Android NDK & cargo-apk2
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android NDK 27, SDK 35 & cargo-ndk
         run: |
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
@@ -77,29 +76,31 @@ jobs:
           "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_PLATFORM=android-35" >> "$GITHUB_ENV"
-          echo "ANDROID_JAR=$SDK/platforms/android-35/android.jar" >> "$GITHUB_ENV"
-          echo "ANDROID_BUILD_TOOLS_VERSION=35.0.0" >> "$GITHUB_ENV"
-          cargo install cargo-apk2 --locked
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
       - uses: Swatinem/rust-cache@v2
-      - name: Build Pure Rust APK (arm64-v8a)
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
-          CARGO_APK_RELEASE_KEYSTORE: /tmp/banksal-ci.keystore
-          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: banksalbeta
+      - name: Compile Rust Core FFI (.so arm64-v8a)
         run: |
+          cargo ndk -P 26 -t arm64-v8a -o android/app/src/main/jniLibs build --release -p banksal-mobile-ffi
+      - name: Test & Build Android Release APK
+        run: |
+          EPHEMERAL_KS_PASS="$(openssl rand -hex 16)"
+          export BANKSAL_KEYSTORE_PATH="/tmp/banksal-ci.keystore"
+          export BANKSAL_KEYSTORE_PASSWORD="${EPHEMERAL_KS_PASS}"
+          export BANKSAL_KEY_ALIAS="banksal"
           keytool -genkeypair -noprompt \
-            -keystore "${CARGO_APK_RELEASE_KEYSTORE}" \
-            -storepass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
-            -keypass "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD}" \
-            -alias banksal \
+            -keystore "${BANKSAL_KEYSTORE_PATH}" \
+            -storepass "${BANKSAL_KEYSTORE_PASSWORD}" \
+            -keypass "${BANKSAL_KEYSTORE_PASSWORD}" \
+            -alias "${BANKSAL_KEY_ALIAS}" \
             -keyalg RSA \
             -keysize 2048 \
             -validity 365 \
             -dname "CN=BANKSAL CI, O=BANKSAL, C=ID"
-          cargo apk2 build --release -p banksal-android
+          cd android
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-android-apk
-          path: target/release/apk/*.apk
+          path: android/app/build/outputs/apk/release/*.apk

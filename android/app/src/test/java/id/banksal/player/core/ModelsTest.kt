@@ -1,0 +1,63 @@
+package id.banksal.player.core
+
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelsTest {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    @Test
+    fun formatHelpersWorkCorrectly() {
+        assertEquals("00:00", formatMs(0))
+        assertEquals("03:45", formatMs(225_000))
+        assertEquals("512 B", formatBytes(512))
+        assertEquals("10 MB", formatBytes(10L * 1024L * 1024L))
+        assertEquals("1.5 GB", formatBytes((1.5 * 1024 * 1024 * 1024).toLong()))
+        assertEquals("44.1 kHz", formatHzKhz(44100))
+        assertEquals("96 kHz", formatHzKhz(96000))
+    }
+
+    @Test
+    fun decodesAudioSnapshotFromRustSnakeCase() {
+        val raw = """
+            {
+              "status": "playing",
+              "position_ms": 12500,
+              "duration_ms": 210000,
+              "codec_name": "FLAC",
+              "sample_rate": 96000,
+              "source_bit_depth": 24,
+              "channels": 2,
+              "pcm_data_rate_kbps": 4608,
+              "output_sample_rate": 96000,
+              "output_bit_depth": 24,
+              "output_channels": 2,
+              "output_format": "I24_3LE",
+              "output_api": "USB Direct UAC2",
+              "bit_perfect_active": true,
+              "direct_exclusive_active": true,
+              "resampling": false,
+              "output_device": "JadeAudio JA11"
+            }
+        """.trimIndent()
+        val snap = json.decodeFromString(AudioSnapshot.serializer(), raw)
+        assertTrue(snap.isPlaying)
+        assertTrue(snap.bitPerfectActive)
+        assertTrue(snap.directExclusiveActive)
+        assertEquals(96000, snap.outputSampleRate)
+        assertEquals("USB Direct UAC2", snap.outputApi)
+    }
+
+    @Test
+    fun trackShortSpecFormatsBitDepthAndRate() {
+        val t1 = PlayerTrack(bitDepth = 24, sampleRate = 96000)
+        val t2 = PlayerTrack(bitDepth = 16, sampleRate = 44100)
+        assertEquals("24/96", t1.shortSpec)
+        assertEquals("16/44.1", t2.shortSpec)
+    }
+}
