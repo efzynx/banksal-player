@@ -73,8 +73,8 @@ export component ProfileView inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 12px;
-                Text { horizontal-stretch: 1; text: "Profil & Statistik"; color: Theme.ink; font-size: 28px; font-weight: 700; vertical-alignment: center; }
-                SecondaryButton { label: "Muat ulang"; clicked => { root.refresh-stats(); } }
+                Text { horizontal-stretch: 1; text: Theme.is-english ? "Profile & Stats" : "Profil & Statistik"; color: Theme.ink; font-size: 28px; font-weight: 700; vertical-alignment: center; }
+                SecondaryButton { label: Theme.is-english ? "Refresh" : "Muat ulang"; clicked => { root.refresh-stats(); } }
             }
 
             HorizontalLayout {
@@ -114,14 +114,14 @@ export component ProfileView inherits Rectangle {
                                 }
                                 SecondaryButton {
                                     icon: "logout";
-                                    label: "Keluar";
+                                    label: Theme.is-english ? "Sign out" : "Keluar";
                                     destructive: true;
                                     clicked => { root.logout(); }
                                 }
                             }
                             Rectangle { height: 1px; background: Theme.border; }
                             MeterBar {
-                                label: "Kuota Vault";
+                                label: Theme.is-english ? "Vault Quota" : "Kuota Vault";
                                 value-text: vault-quota-text;
                                 ratio: vault-quota-ratio;
                                 fill-color: Theme.vault;
@@ -134,7 +134,7 @@ export component ProfileView inherits Rectangle {
                         sw-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 12px;
-                            Text { text: "Ganti akun"; color: Theme.ink; font-size: 17px; font-weight: 700; }
+                            Text { text: Theme.is-english ? "Switch account" : "Ganti akun"; color: Theme.ink; font-size: 17px; font-weight: 700; }
 
                             for acct in accounts : Rectangle {
                                 height: 54px;
@@ -167,7 +167,7 @@ export component ProfileView inherits Rectangle {
                                     }
                                     if !acct.active : HorizontalLayout {
                                         spacing: 6px;
-                                        SecondaryButton { y: (parent.height - self.height) / 2; label: "Pakai"; clicked => { root.switch-account(acct.id); } }
+                                        SecondaryButton { y: (parent.height - self.height) / 2; label: Theme.is-english ? "Use" : "Pakai"; clicked => { root.switch-account(acct.id); } }
                                         TactileRound { y: (parent.height - self.height) / 2; btn-size: 32px; subtle: true; icon: "delete"; clicked => { root.remove-account(acct.id); } }
                                     }
                                 }
@@ -175,7 +175,7 @@ export component ProfileView inherits Rectangle {
 
                             SecondaryButton {
                                 icon: "add";
-                                label: "Tambah akun";
+                                label: Theme.is-english ? "Add account" : "Tambah akun";
                                 clicked => { root.add-account(); }
                             }
                         }
@@ -190,9 +190,9 @@ export component ProfileView inherits Rectangle {
                     // 4 KPI Summary Cards
                     HorizontalLayout {
                         spacing: 12px;
-                        KpiTile { label: "Total Putar"; value: stat-total-plays; sub: stat-total-sub; value-color: Theme.ink; }
-                        KpiTile { label: "Waktu Dengar"; value: stat-listen-time; sub: stat-listen-sub; value-color: Theme.accent; }
-                        KpiTile { label: "Dominasi"; value: stat-hires-pct; sub: stat-hires-sub; value-color: Theme.vault; }
+                        KpiTile { label: Theme.is-english ? "Total Plays" : "Total Putar"; value: stat-total-plays; sub: stat-total-sub; value-color: Theme.ink; }
+                        KpiTile { label: Theme.is-english ? "Listen Time" : "Waktu Dengar"; value: stat-listen-time; sub: stat-listen-sub; value-color: Theme.accent; }
+                        KpiTile { label: Theme.is-english ? "Dominance" : "Dominasi"; value: stat-hires-pct; sub: stat-hires-sub; value-color: Theme.vault; }
                         KpiTile { label: "Top Album"; value: stat-top-album; sub: stat-top-album-sub; value-color: Theme.ink; }
                     }
 
@@ -208,13 +208,13 @@ export component ProfileView inherits Rectangle {
                                 padding: 20px; spacing: 12px;
 
                                 HorizontalLayout {
-                                    Text { horizontal-stretch: 1; text: "Top artis"; color: Theme.ink; font-size: 17px; font-weight: 700; }
-                                    Text { text: "Jumlah putar"; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: Theme.is-english ? "Top artists" : "Top artis"; color: Theme.ink; font-size: 17px; font-weight: 700; }
+                                    Text { text: Theme.is-english ? "Plays" : "Jumlah putar"; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
                                 }
                                 Rectangle { height: 1px; background: Theme.border; }
 
                                 if top-artists.length == 0 : Text {
-                                    text: "Belum ada data pemutaran.";
+                                    text: Theme.is-english ? "No playback data yet." : "Belum ada data pemutaran.";
                                     color: Theme.soft;
                                     font-size: 12.5px;
                                 }
@@ -272,13 +272,13 @@ export component ProfileView inherits Rectangle {
 
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { horizontal-stretch: 1; text: "Top lagu"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
-                                    SecondaryButton { icon: "play"; label: "Putar Top"; clicked => { root.play-all-top-songs(); } }
+                                    Text { horizontal-stretch: 1; text: Theme.is-english ? "Top tracks" : "Top lagu"; color: Theme.ink; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                                    SecondaryButton { icon: "play"; label: Theme.is-english ? "Play Top" : "Putar Top"; clicked => { root.play-all-top-songs(); } }
                                 }
                                 Rectangle { height: 1px; background: Theme.border; }
 
                                 if top-songs.length == 0 : Text {
-                                    text: "Belum ada data pemutaran.";
+                                    text: Theme.is-english ? "No playback data yet." : "Belum ada data pemutaran.";
                                     color: Theme.soft;
                                     font-size: 12.5px;
                                 }

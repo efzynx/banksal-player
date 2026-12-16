@@ -79,6 +79,7 @@ export component MainWindow inherits Window {
     in-out property <float> disc-angle-deg: 0.0;
     in-out property <[LyricRowData]> lyric-lines: [];
     in-out property <string> plain-lyrics: "";
+    in-out property <string> lyrics-source: "";
 
     // Settings state
     in-out property <[string]> audio-devices: ["Default Output"];
@@ -114,6 +115,8 @@ export component MainWindow inherits Window {
     in-out property <bool> show-inspector: true;
     in-out property <bool> background-playback: true;
     in-out property <string> theme-mode: "dark";
+    in-out property <string> language-mode: "system";
+    in-out property <bool> auto-lyrics-enabled: true;
     in-out property <int> ui-scale-pct: 100;
     in-out property <string> cache-path: "";
     in-out property <string> cache-usage-text: "0 MB";
@@ -180,6 +183,8 @@ export component MainWindow inherits Window {
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
+    callback language-selected(string);
+    callback auto-lyrics-changed(bool);
     callback ui-scale-changed(int);
     callback logout();
     callback switch-account(string);
@@ -293,6 +298,8 @@ export component MainWindow inherits Window {
                 show-inspector <=> root.show-inspector;
                 background-playback <=> root.background-playback;
                 theme-mode <=> root.theme-mode;
+                language-mode <=> root.language-mode;
+                auto-lyrics-enabled <=> root.auto-lyrics-enabled;
                 ui-scale-pct <=> root.ui-scale-pct;
                 active-account-label: root.profile-username;
                 cache-path: root.cache-path;
@@ -313,6 +320,8 @@ export component MainWindow inherits Window {
                 anim-toggles-changed(sp, rm, da, ins) => { root.anim-toggles-changed(sp, rm, da, ins); }
                 background-playback-changed(bg) => { root.background-playback-changed(bg); }
                 theme-selected(t) => { root.theme-selected(t); }
+                language-selected(l) => { root.language-selected(l); }
+                auto-lyrics-changed(v) => { root.auto-lyrics-changed(v); }
                 ui-scale-changed(pct) => { root.ui-scale-changed(pct); }
                 clear-cache => { root.clear-offline-cache(); }
                 logout => { root.logout(); }
@@ -415,6 +424,7 @@ export component MainWindow inherits Window {
         queue-tracks: root.queue-tracks;
         lyric-lines: root.lyric-lines;
         plain-lyrics: root.plain-lyrics;
+        lyrics-source: root.lyrics-source;
         close-player => { root.now-open = false; }
         toggle-play => { root.toggle-play(); }
         prev => { root.prev-track(); }

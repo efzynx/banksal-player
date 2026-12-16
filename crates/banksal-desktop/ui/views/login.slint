@@ -51,7 +51,7 @@ export component LoginView inherits Rectangle {
                     Text { text: "Native Lossless · Desktop"; color: Theme.soft; font-size: 12px; }
                 }
                 if can-cancel : SecondaryButton {
-                    label: "Tutup";
+                    label: Theme.is-english ? "Close" : "Tutup";
                     clicked => { root.cancel(); }
                 }
             }
@@ -127,7 +127,7 @@ export component LoginView inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 6px;
-                    Text { text: "Kata sandi"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                    Text { text: Theme.is-english ? "Password" : "Kata sandi"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                     Rectangle {
                         height: 40px;
                         border-radius: 12px;
@@ -153,7 +153,7 @@ export component LoginView inherits Rectangle {
 
             if use-token-mode : VerticalLayout {
                 spacing: 6px;
-                Text { text: "Token API Native (bks_pat_...)"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                Text { text: Theme.is-english ? "Native API Token (bks_pat_...)" : "Token API Native (bks_pat_...)"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                 Rectangle {
                     height: 40px;
                     border-radius: 12px;
@@ -177,7 +177,9 @@ export component LoginView inherits Rectangle {
             }
 
             PrimaryButton {
-                label: busy ? "Menghubungkan..." : "Masuk";
+                label: busy
+                    ? (Theme.is-english ? "Connecting..." : "Menghubungkan...")
+                    : (Theme.is-english ? "Sign in" : "Masuk");
                 enabled: !busy;
                 clicked => {
                     if use-token-mode {
@@ -189,7 +191,9 @@ export component LoginView inherits Rectangle {
             }
 
             SecondaryButton {
-                label: use-token-mode ? "Masuk pakai username & sandi" : "Masuk pakai token bks_pat_";
+                label: use-token-mode
+                    ? (Theme.is-english ? "Sign in with username & password" : "Masuk pakai username & sandi")
+                    : (Theme.is-english ? "Sign in with bks_pat_ token" : "Masuk pakai token bks_pat_");
                 clicked => { use-token-mode = !use-token-mode; }
             }
         }

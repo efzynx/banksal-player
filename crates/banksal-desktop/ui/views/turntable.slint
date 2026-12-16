@@ -48,6 +48,7 @@ export component TurntableView inherits Rectangle {
     in property <[TrackRowData]> queue-tracks;
     in property <[LyricRowData]> lyric-lines;
     in property <string> plain-lyrics: "";
+    in property <string> lyrics-source: "";
     in-out property <string> right-tab: "queue";
 
     callback close-player();
@@ -406,7 +407,7 @@ export component TurntableView inherits Rectangle {
                                 clicked => { root.close-player(); }
                             }
                             Text {
-                                text: "Pustaka";
+                                text: Theme.is-english ? "Library" : "Pustaka";
                                 color: Theme.soft;
                                 font-size: 13px;
                                 font-weight: 600;
@@ -495,7 +496,7 @@ export component TurntableView inherits Rectangle {
                             TouchArea {
                                 clicked => { right-tab = "queue"; }
                                 Text {
-                                    text: "ANTREAN (" + queue-tracks.length + ")";
+                                    text: (Theme.is-english ? "QUEUE (" : "ANTREAN (") + queue-tracks.length + ")";
                                     color: right-tab == "queue" ? Theme.accent : Theme.soft;
                                     font-size: 12px;
                                     font-weight: 700;
@@ -513,7 +514,7 @@ export component TurntableView inherits Rectangle {
                             TouchArea {
                                 clicked => { right-tab = "lyrics"; }
                                 Text {
-                                    text: "LIRIK";
+                                    text: Theme.is-english ? "LYRICS" : "LIRIK";
                                     color: right-tab == "lyrics" ? Theme.accent : Theme.soft;
                                     font-size: 12px;
                                     font-weight: 700;
@@ -522,6 +523,23 @@ export component TurntableView inherits Rectangle {
                             Rectangle {
                                 height: 2px;
                                 background: right-tab == "lyrics" ? Theme.accent : transparent;
+                            }
+                        }
+                        if right-tab == "lyrics" && lyrics-source != "" : Rectangle {
+                            height: 22px;
+                            width: lsrc-txt.preferred-width + 16px;
+                            horizontal-stretch: 0;
+                            border-radius: 7px;
+                            background: Theme.vault-soft;
+                            border-width: 1px;
+                            border-color: Theme.vault-border;
+                            lsrc-txt := Text {
+                                x: 8px;
+                                y: (parent.height - self.height) / 2;
+                                text: lyrics-source;
+                                color: Theme.vault;
+                                font-size: 10px;
+                                font-weight: 700;
                             }
                         }
                     }
@@ -581,7 +599,7 @@ export component TurntableView inherits Rectangle {
                                     }
                                 }
                                 if lyric-lines.length == 0 : Text {
-                                    text: plain-lyrics != "" ? plain-lyrics : "Tidak ada lirik tersimpan untuk lagu ini.";
+                                    text: plain-lyrics != "" ? plain-lyrics : (Theme.is-english ? "No lyrics found for this track." : "Tidak ada lirik tersimpan untuk lagu ini.");
                                     color: Theme.soft;
                                     font-size: 14px;
                                     wrap: word-wrap;
@@ -719,7 +737,9 @@ export component TurntableView inherits Rectangle {
                             mbp-txt := Text {
                                 x: 11px;
                                 y: (parent.height - self.height) / 2;
-                                text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "SHARED MIXER OS";
+                                text: bit-perfect-active
+                                    ? (Theme.is-english ? "● BIT-PERFECT ACTIVE" : "● BIT-PERFECT AKTIF")
+                                    : (Theme.is-english ? "SHARED OS MIXER" : "SHARED MIXER OS");
                                 color: bit-perfect-active ? Theme.vault : Theme.soft;
                                 font-size: 11px;
                                 font-weight: 800;
@@ -753,7 +773,7 @@ export component TurntableView inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 2px;
-                        Text { text: "Audio Pipeline Langsung"; color: Theme.ink; font-size: 17px; font-weight: 800; }
+                        Text { text: Theme.is-english ? "Live Audio Pipeline" : "Audio Pipeline Langsung"; color: Theme.ink; font-size: 17px; font-weight: 800; }
                         Text { text: track-title + " — " + artist-headline; color: Theme.soft; font-size: 12px; overflow: elide; }
                         Text { text: bp-reason-text; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 11.5px; font-weight: 600; wrap: word-wrap; }
                     }
@@ -763,17 +783,17 @@ export component TurntableView inherits Rectangle {
                     // Stage 1: Sumber & Decoder
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "1 · SUMBER & DECODER"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        Text { text: Theme.is-english ? "1 · SOURCE & DECODER" : "1 · SUMBER & DECODER"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
                         HorizontalLayout {
                             Text { text: "Format / Codec"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: detail-codec; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
-                            Text { text: "Frekuensi & Bit Sumber"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Source Rate & Bit Depth" : "Frekuensi & Bit Sumber"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: pipe-src-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
-                            Text { text: "Bitrate / Laju PCM"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Bitrate / PCM Rate" : "Bitrate / Laju PCM"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: detail-bitrate + " · PCM " + pipe-pcm-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                     }
@@ -783,9 +803,9 @@ export component TurntableView inherits Rectangle {
                     // Stage 2: Resampler & Kanal
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "2 · RESAMPLER & KANAL"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        Text { text: Theme.is-english ? "2 · RESAMPLER & CHANNELS" : "2 · RESAMPLER & KANAL"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
                         HorizontalLayout {
-                            Text { text: "Laju Sampel (I/O)"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Sample Rate (I/O)" : "Laju Sampel (I/O)"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: pipe-src-rate + " → " + pipe-out-rate; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
@@ -793,7 +813,7 @@ export component TurntableView inherits Rectangle {
                             Text { text: pipe-resampler; color: bit-perfect-active ? Theme.vault : Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
-                            Text { text: "Kanal Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Output Channels" : "Kanal Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: pipe-out-channels; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                     }
@@ -805,7 +825,7 @@ export component TurntableView inherits Rectangle {
                         spacing: 6px;
                         Text { text: "3 · DSP & VOLUME"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
                         HorizontalLayout {
-                            Text { text: "Format PCM Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Output PCM Format" : "Format PCM Output"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: pipe-out-format; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
@@ -823,9 +843,9 @@ export component TurntableView inherits Rectangle {
                     // Stage 4: Output Device & OS Mixer
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "4 · PERANGKAT OUTPUT & DAC"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
+                        Text { text: Theme.is-english ? "4 · OUTPUT DEVICE & DAC" : "4 · PERANGKAT OUTPUT & DAC"; color: Theme.accent; font-size: 10.5px; font-weight: 800; }
                         HorizontalLayout {
-                            Text { text: "Perangkat"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "Device" : "Perangkat"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: dac-pill; color: bit-perfect-active ? Theme.vault : Theme.ink; font-size: 12px; font-weight: 700; overflow: elide; }
                         }
                         HorizontalLayout {
@@ -833,7 +853,7 @@ export component TurntableView inherits Rectangle {
                             Text { text: pipe-api; color: Theme.ink; font-size: 12px; font-weight: 700; }
                         }
                         HorizontalLayout {
-                            Text { text: "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: Theme.is-english ? "OS Mixer & Volume Keys" : "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                             Text { text: pipe-os-mixer; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 12px; font-weight: 700; }
                         }
                     }
