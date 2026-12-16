@@ -172,10 +172,11 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
     let mut ac_interface: Option<u8> = None;
     let mut ac_version: Option<UacVersion> = None;
 
-    // UAC2 clock & topology tracking
+    // UAC2/UAC1 clock & topology tracking
     let mut clock_sources: Vec<(u8, u8)> = Vec::new(); // (bClockID, bmControls)
     let mut clock_selectors: Vec<(u8, Vec<u8>)> = Vec::new(); // (bClockID, input_ids)
     let mut usb_in_terminals: Vec<(u8, u8)> = Vec::new(); // (bTerminalID, bCSourceID)
+    let mut playback_out_terminals: Vec<(u8, u8)> = Vec::new(); // (bTerminalID, bSourceID) untuk Headphone/Speaker
     let mut feature_units: Vec<(u8, u8)> = Vec::new(); // (bUnitID, bSourceID)
 
     let mut playback_alts: Vec<UacStreamAlt> = Vec::new();
@@ -248,6 +249,16 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
                                     usb_in_terminals.push((term_id, csource_id));
                                 }
                             }
+                            // UAC2 OUTPUT_TERMINAL (len >= 12)
+                            0x03 if len >= 8 => {
+                                let term_id = desc[3];
+                                let term_type = u16::from_le_bytes([desc[4], desc[5]]);
+                                let source_id = desc[7];
+                                // 0x0300..=0x03FF adalah output audio (Speaker / Headphones / Headset)
+                                if (0x0300..=0x03FF).contains(&term_type) {
+                                    playback_out_terminals.push((term_id, source_id));
+                                }
+                            }
                             // UAC2 FEATURE_UNIT
                             0x06 if len >= 5 => {
                                 feature_units.push((desc[3], desc[4]));
@@ -267,6 +278,14 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
                                 }
                             }
                             _ => {}
+                        }
+                    } else if subtype == 0x03 && len >= 8 {
+                        // UAC1 OUTPUT_TERMINAL
+                        let term_id = desc[3];
+                        let term_type = u16::from_le_bytes([desc[4], desc[5]]);
+                        let source_id = desc[7];
+                        if (0x0300..=0x03FF).contains(&term_type) {
+                            playback_out_terminals.push((term_id, source_id));
                         }
                     } else if subtype == 0x06 && len >= 5 {
                         // UAC1 FEATURE_UNIT
@@ -409,11 +428,17 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
             .map(|&(cid, _)| cid);
     }
 
-    // Feature Unit yang terhubung ke playback input terminal (untuk unmute aman)
+    // Feature Unit khusus jalur PLAYBACK (Headphone/Speaker), JANGAN pernah salah pilih Feature Unit Mikrofon!
+    // Prioritas 1: Feature Unit yang sumbernya adalah USB Streaming Input Terminal playback_term_id.
+    // Prioritas 2: Feature Unit yang output-nya terhubung langsung ke Output Terminal Headphone/Speaker (0x03xx).
     let feature_unit_id = feature_units
         .iter()
         .find(|&&(_, src)| src == playback_term_id)
-        .or_else(|| feature_units.first())
+        .or_else(|| {
+            playback_out_terminals.iter().find_map(|&(_, out_src)| {
+                feature_units.iter().find(|&&(uid, _)| uid == out_src)
+            })
+        })
         .map(|&(uid, _)| uid);
 
     Some(UacDeviceConfig {
@@ -647,6 +672,26 @@ pub fn volume_linear_to_uac_q88(vol: f32, range: UacVolumeRange) -> i16 {
     snapped.clamp(range.min_q88 as i32, range.min_q88 as i32 + span_q88) as i16
 }
 
+/// Konversi slider volume linier (`0.0..=1.0`) menjadi gain PCM software perseptual (taper logaritmik ~48 dB)
+/// agar volume `20%–50%` terasa nyaman untuk IEM sensitif dan `100%` tetap tepat `1.0` (0 dB).
+pub fn perceptual_software_gain(vol: f32) -> f32 {
+    let v = vol.clamp(0.0, 1.0);
+    if v <= 0.001 {
+        return 0.0;
+    }
+    if v >= 0.999 {
+        return 1.0;
+    }
+    // 48 dB dynamic taper + ramp halus di bawah 5% menuju 0.0
+    let db = (v - 1.0) * 48.0;
+    let raw = 10.0_f32.powf(db / 20.0);
+    if v < 0.05 {
+        raw * (v / 0.05)
+    } else {
+        raw
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,5 +811,37 @@ mod tests {
         let mid = volume_linear_to_uac_q88(0.5, range);
         assert!(mid > -16384 && mid < 0);
         assert_eq!((mid - range.min_q88).rem_euclid(128), 0);
+
+        // Pastikan kurva software perseptual lembut di midrange (50% ~= -24 dB) dan tepat 0..1 di ujung
+        assert_eq!(perceptual_software_gain(0.0), 0.0);
+        assert_eq!(perceptual_software_gain(1.0), 1.0);
+        let sw_mid = perceptual_software_gain(0.5);
+        assert!(sw_mid > 0.05 && sw_mid < 0.08, "50% gain harus ~-24dB (~0.063), dapat {sw_mid}");
+        assert!(perceptual_software_gain(0.25) < sw_mid);
+        assert!(sw_mid < perceptual_software_gain(0.75));
+    }
+
+    #[test]
+    fn skips_microphone_feature_unit_and_picks_headphone_feature_unit() {
+        let mut raw = Vec::new();
+        // AC Interface 0 (UAC2)
+        raw.extend_from_slice(&[9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0]);
+        // Clock Source ID=41
+        raw.extend_from_slice(&[8, 0x24, 0x0A, 41, 0x01, 0x03, 0, 0]);
+        // Mic Input Terminal ID=4 (0x0201) + Mic Feature Unit ID=5 (source=4) -- muncul LEBIH DULU!
+        raw.extend_from_slice(&[17, 0x24, 0x02, 4, 0x01, 0x02, 0, 41, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[10, 0x24, 0x06, 5, 4, 0x0F, 0, 0, 0, 0]);
+        // Playback USB Input Terminal ID=1 (0x0101) -> Mixer ID=8 -> Headphone FU ID=9 -> Headphone Out ID=3 (0x0302)
+        raw.extend_from_slice(&[17, 0x24, 0x02, 1, 0x01, 0x01, 0, 41, 2, 3, 0, 0, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[18, 0x24, 0x06, 9, 8, 0x0F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[12, 0x24, 0x03, 3, 0x02, 0x03, 0, 9, 41, 0, 0, 0]);
+        // AS Interface 1 Alt 1: 24-bit 2ch PCM
+        raw.extend_from_slice(&[9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0]);
+        raw.extend_from_slice(&[16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 3, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[6, 0x24, 0x02, 1, 3, 24]);
+        raw.extend_from_slice(&[7, 0x05, 0x01, 0x05, 200, 0, 1]);
+
+        let cfg = parse_uac_descriptors(&raw).unwrap();
+        assert_eq!(cfg.feature_unit_id, Some(9), "harus pilih Feature Unit Headphone (9), bukan Mic (5)!");
     }
 }

@@ -22,8 +22,10 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import androidx.media.VolumeProviderCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
+import kotlin.math.roundToInt
 import id.banksal.player.MainActivity
 import id.banksal.player.R
 import id.banksal.player.core.BanksalNativeBridge
@@ -114,6 +116,10 @@ class BanksalPlaybackService : Service() {
 
     private var lastCoverPath: String? = null
     private var cachedCoverBitmap: Bitmap? = null
+    private var usingRemoteUsbVolume = false
+    private var usbVolumeProvider: VolumeProviderCompat? = null
+    @Volatile
+    private var lastKnownVolumePct = 50
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -405,6 +411,8 @@ class BanksalPlaybackService : Service() {
             .build()
         mediaSession.setPlaybackState(pb)
 
+        syncUsbRemoteVolumeProvider(state)
+
         val notif = buildNotification(
             title = track.title.ifBlank { "BANKSAL Player" },
             artist = track.artist,
@@ -424,6 +432,54 @@ class BanksalPlaybackService : Service() {
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.notify(NOTIFICATION_ID, notif)
+        }
+    }
+
+    private fun syncUsbRemoteVolumeProvider(state: PlayerStatePayload) {
+        val snap = state.snapshot
+        val volumeLocked = snap.volumeStatus.contains("Terkunci 100%", ignoreCase = true) ||
+            snap.volumeStatus.contains("Fixed 100%", ignoreCase = true)
+        val shouldUseRemote = snap.directExclusiveActive && !volumeLocked
+        val curPct = (if (state.muted) 0f else state.volume).coerceIn(0f, 1f).let { (it * 100f).roundToInt() }
+        lastKnownVolumePct = curPct
+
+        if (shouldUseRemote) {
+            if (!usingRemoteUsbVolume || usbVolumeProvider == null) {
+                val provider = object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, curPct) {
+                    override fun onAdjustVolume(direction: Int) {
+                        val delta = when {
+                            direction > 0 -> 5
+                            direction < 0 -> -5
+                            else -> 0
+                        }
+                        if (delta == 0) return
+                        val nextPct = (lastKnownVolumePct + delta).coerceIn(0, 100)
+                        lastKnownVolumePct = nextPct
+                        currentVolume = nextPct
+                        scope.launch(Dispatchers.IO) {
+                            BanksalNativeBridge.setVolume(nextPct / 100f)
+                        }
+                    }
+
+                    override fun onSetVolumeTo(volume: Int) {
+                        val nextPct = volume.coerceIn(0, 100)
+                        lastKnownVolumePct = nextPct
+                        currentVolume = nextPct
+                        scope.launch(Dispatchers.IO) {
+                            BanksalNativeBridge.setVolume(nextPct / 100f)
+                        }
+                    }
+                }
+                usbVolumeProvider = provider
+                mediaSession.setPlaybackToRemote(provider)
+                usingRemoteUsbVolume = true
+            } else {
+                usbVolumeProvider?.currentVolume = curPct
+            }
+        } else if (usingRemoteUsbVolume) {
+            mediaSession.setPlaybackToLocal(AudioManager.STREAM_MUSIC)
+            usbVolumeProvider = null
+            usingRemoteUsbVolume = false
         }
     }
 

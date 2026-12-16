@@ -213,6 +213,7 @@ pub(crate) struct SharedState {
     exclusive_active: AtomicBool,
     direct_exclusive_active: AtomicBool,
     pub(crate) bit_perfect_app_volume: AtomicBool,
+    pub(crate) bit_perfect_volume_mode: Mutex<String>,
     pub(crate) uac_hw_volume_active: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
@@ -264,7 +265,8 @@ impl SharedState {
             channel_mode: AtomicU32::new(ChannelMode::Auto as u32),
             exclusive_active: AtomicBool::new(false),
             direct_exclusive_active: AtomicBool::new(false),
-            bit_perfect_app_volume: AtomicBool::new(false),
+            bit_perfect_app_volume: AtomicBool::new(cfg!(target_os = "android")),
+            bit_perfect_volume_mode: Mutex::new("auto".to_string()),
             uac_hw_volume_active: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
@@ -513,6 +515,12 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
+    pub fn set_bit_perfect_volume_mode(&self, mode: &str) {
+        if let Ok(mut guard) = self.shared.bit_perfect_volume_mode.lock() {
+            *guard = mode.trim().to_ascii_lowercase();
+        }
+    }
+
     pub fn play(
         &self,
         input: AudioInput,
@@ -659,11 +667,11 @@ impl AudioEngine {
             "Dibisukan (Muted)".to_string()
         } else if direct_exclusive {
             if app_vol && uac_hw_vol {
-                format!("USB DAC Hardware ({vol_pct}% · UAC2 FU Bit-Exact)")
+                format!("USB DAC Hardware ({vol_pct}% · UAC2 Bit-Exact)")
             } else if app_vol {
-                format!("Dalam Aplikasi ({vol_pct}%) · Mixer OS nonaktif")
+                format!("Aplikasi & Tombol HP ({vol_pct}% · Software 32-bit)")
             } else {
-                "Bypassed · Fixed 100% (0 dB)".to_string()
+                "Terkunci 100% (0 dB · DAC Knob Eksternal)".to_string()
             }
         } else {
             format!("Software Mixer ({vol_pct}%)")

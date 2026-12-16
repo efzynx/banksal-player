@@ -268,11 +268,37 @@ private fun SettingsAudioPage(
                 accentVault = true,
             )
             SettingSwitchRow(
-                title = str.appVolumeTitle,
-                subtitle = str.appVolumeSub,
+                title = if (str.isIndonesian) "Kontrol Volume Aplikasi & Tombol HP" else "In-App & Phone Volume Keys",
+                subtitle = if (str.isIndonesian) {
+                    "Aktifkan untuk USB DAC tanpa knob volume fisik agar slider & tombol fisik HP bisa menurunkan suara."
+                } else {
+                    "Enable for USB DACs without a physical volume knob so the in-app slider & phone volume buttons work."
+                },
                 checked = s.bitPerfectAppVolume,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(bitPerfectAppVolume = v) } },
             )
+            if (s.bitPerfectAppVolume) {
+                ChipSettingGroup(
+                    label = if (str.isIndonesian) "Mode Volume Bit-Perfect" else "Bit-Perfect Volume Mode",
+                    options = listOf(
+                        "auto" to "Auto",
+                        "software" to "Software 32-bit",
+                        "hardware" to "Hardware DAC",
+                    ),
+                    selected = s.bitPerfectVolumeMode.ifBlank { "auto" },
+                    onSelect = { v -> onUpdateSettings { it.copy(bitPerfectVolumeMode = v) } },
+                )
+                Text(
+                    text = if (str.isIndonesian) {
+                        "Auto memakai Hardware UAC2 DAC bila terverifikasi lalu fallback otomatis ke Software 32-bit. Pilih Software 32-bit bila dongle tidak merespons volume hardware."
+                    } else {
+                        "Auto uses verified UAC2 hardware DAC volume and falls back to 32-bit software. Pick Software 32-bit if your dongle ignores hardware volume."
+                    },
+                    color = c.soft,
+                    fontSize = 11.sp,
+                    lineHeight = 15.5.sp,
+                )
+            }
             SettingSwitchRow(
                 title = str.gaplessTitle,
                 subtitle = str.gaplessSub,

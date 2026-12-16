@@ -237,6 +237,7 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
     audio.set_android_perf_mode(&s.android_perf_mode);
     audio.set_channel_mode(&s.channel_mode);
     audio.set_bit_perfect_app_volume(s.bit_perfect_app_volume);
+    audio.set_bit_perfect_volume_mode(&s.bit_perfect_volume_mode);
     audio.set_buffer_ms(s.buffer_ms);
     audio.set_replay_gain_mode(&s.replay_gain_mode);
     audio.set_eq_config(banksal_core::eq::EqConfig {
@@ -1329,7 +1330,8 @@ pub fn op_save_settings(settings_json: &str) -> String {
             || guard.direct_dac_device != new_s.direct_dac_device
             || guard.android_pcm_format != new_s.android_pcm_format
             || guard.android_perf_mode != new_s.android_perf_mode
-            || guard.channel_mode != new_s.channel_mode;
+            || guard.channel_mode != new_s.channel_mode
+            || guard.bit_perfect_volume_mode != new_s.bit_perfect_volume_mode;
         *guard = new_s.clone();
         let _ = core.store.save_settings(&guard);
         changed
