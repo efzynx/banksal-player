@@ -29,6 +29,8 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> show-inspector: true;
     in-out property <bool> background-playback: true;
     in-out property <string> theme-mode: "dark";
+    in-out property <string> language-mode: "system";
+    in-out property <bool> auto-lyrics-enabled: true;
     in-out property <int> ui-scale-pct: 100;
     in property <string> active-account-label: "owner";
     in property <string> cache-path: "";
@@ -47,6 +49,8 @@ export component SettingsView inherits Rectangle {
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
+    callback language-selected(string);
+    callback auto-lyrics-changed(bool);
     callback ui-scale-changed(int);
     callback clear-cache();
     callback logout();
@@ -71,7 +75,7 @@ export component SettingsView inherits Rectangle {
             HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: "Setelan";
+                    text: Theme.is-english ? "Settings" : "Setelan";
                     color: Theme.ink;
                     font-size: 28px;
                     font-weight: 700;
@@ -90,7 +94,9 @@ export component SettingsView inherits Rectangle {
                     hdr-st-txt := Text {
                         x: 11px;
                         y: (parent.height - self.height) / 2;
-                        text: bit-perfect-active ? "● BIT-PERFECT AKTIF" : "● SHARED MIXER OS";
+                        text: bit-perfect-active
+                            ? (Theme.is-english ? "● BIT-PERFECT ACTIVE" : "● BIT-PERFECT AKTIF")
+                            : (Theme.is-english ? "● SHARED OS MIXER" : "● SHARED MIXER OS");
                         color: bit-perfect-active ? Theme.vault : Theme.soft;
                         font-size: 11px;
                         font-weight: 800;
@@ -121,7 +127,9 @@ export component SettingsView inherits Rectangle {
                                     horizontal-stretch: 1; spacing: 2px;
                                     Text { text: "Exclusive Bit-Perfect"; color: Theme.ink; font-size: 14px; font-weight: 700; }
                                     Text {
-                                        text: "ALSA Direct hw:X,Y · bypass mixer & tombol volume laptop";
+                                        text: Theme.is-english
+                                            ? "ALSA Direct hw:X,Y · bypass OS mixer & system volume keys"
+                                            : "ALSA Direct hw:X,Y · bypass mixer & tombol volume laptop";
                                         color: Theme.soft;
                                         font-size: 11.5px;
                                         wrap: word-wrap;
@@ -142,12 +150,12 @@ export component SettingsView inherits Rectangle {
                                 spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Deteksi DAC (Direct Output)"; color: Theme.ink; font-size: 13px; font-weight: 700; }
-                                    Text { text: "Pilih perangkat DAC tujuan langsung secara manual"; color: Theme.soft; font-size: 11px; }
+                                    Text { text: Theme.is-english ? "DAC Detector (Direct Output)" : "Deteksi DAC (Direct Output)"; color: Theme.ink; font-size: 13px; font-weight: 700; }
+                                    Text { text: Theme.is-english ? "Manually select target hardware DAC" : "Pilih perangkat DAC tujuan langsung secara manual"; color: Theme.soft; font-size: 11px; }
                                 }
                                 SecondaryButton {
                                     icon: "refresh";
-                                    label: "Pindai DAC";
+                                    label: Theme.is-english ? "Scan DAC" : "Pindai DAC";
                                     clicked => { root.scan-dacs(); }
                                 }
                             }
@@ -178,8 +186,8 @@ export component SettingsView inherits Rectangle {
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1; alignment: center; spacing: 1px;
-                                        Text { text: "Otomatis (Prioritas USB DAC)"; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
-                                        Text { text: "Pilih DAC USB eksternal pertama saat Bit-Perfect aktif"; color: Theme.soft; font-size: 10.5px; overflow: elide; }
+                                        Text { text: Theme.is-english ? "Auto (USB DAC Priority)" : "Otomatis (Prioritas USB DAC)"; color: Theme.ink; font-size: 12.5px; font-weight: 700; }
+                                        Text { text: Theme.is-english ? "Auto-select first external USB DAC when Bit-Perfect is enabled" : "Pilih DAC USB eksternal pertama saat Bit-Perfect aktif"; color: Theme.soft; font-size: 10.5px; overflow: elide; }
                                     }
                                     if (selected-dac == "auto" || selected-dac == "") : Icon {
                                         y: (parent.height - self.height) / 2;
@@ -275,9 +283,9 @@ export component SettingsView inherits Rectangle {
                             // Shared OS Mixer fallback device picker
                             VerticalLayout {
                                 spacing: 6px;
-                                Text { text: "Output Shared (Saat Bit-Perfect Mati)"; color: Theme.soft; font-size: 11.5px; font-weight: 600; }
+                                Text { text: Theme.is-english ? "Shared Output (When Bit-Perfect Off)" : "Output Shared (Saat Bit-Perfect Mati)"; color: Theme.soft; font-size: 11.5px; font-weight: 600; }
                                 SecondaryButton {
-                                    label: selected-device + (device-picker-open ? " (Tutup)" : " (Ganti)");
+                                    label: selected-device + (device-picker-open ? (Theme.is-english ? " (Close)" : " (Tutup)") : (Theme.is-english ? " (Change)" : " (Ganti)"));
                                     icon: "volume_up";
                                     active: device-picker-open;
                                     clicked => { device-picker-open = !device-picker-open; }
@@ -301,9 +309,11 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Pengatur Volume Dalam Aplikasi"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "In-App Volume Control" : "Pengatur Volume Dalam Aplikasi"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
                                     Text {
-                                        text: "Untuk DAC eksternal tanpa knop volume (tombol volume laptop tetap nonaktif)";
+                                        text: Theme.is-english
+                                            ? "For external DACs without a hardware knob (OS volume keys stay bypassed)"
+                                            : "Untuk DAC eksternal tanpa knop volume (tombol volume laptop tetap nonaktif)";
                                         color: Theme.soft;
                                         font-size: 11px;
                                         wrap: word-wrap;
@@ -337,7 +347,7 @@ export component SettingsView inherits Rectangle {
                                         spacing: 6px;
                                         SecondaryButton { label: "Album"; active: replay-gain-mode == "album"; clicked => { replay-gain-mode = "album"; root.replay-gain-changed("album"); } }
                                         SecondaryButton { label: "Track"; active: replay-gain-mode == "track"; clicked => { replay-gain-mode = "track"; root.replay-gain-changed("track"); } }
-                                        SecondaryButton { label: "Mati"; active: replay-gain-mode == "off"; clicked => { replay-gain-mode = "off"; root.replay-gain-changed("off"); } }
+                                        SecondaryButton { label: Theme.is-english ? "Off" : "Mati"; active: replay-gain-mode == "off"; clicked => { replay-gain-mode = "off"; root.replay-gain-changed("off"); } }
                                     }
                                 }
                                 VerticalLayout {
@@ -362,7 +372,7 @@ export component SettingsView inherits Rectangle {
                             padding: 22px; spacing: 9px;
 
                             Text {
-                                text: "AUDIO PIPELINE LANGSUNG";
+                                text: Theme.is-english ? "LIVE AUDIO PIPELINE" : "AUDIO PIPELINE LANGSUNG";
                                 color: Theme.soft;
                                 font-size: 11px;
                                 font-weight: 800;
@@ -381,15 +391,15 @@ export component SettingsView inherits Rectangle {
                                 Text { text: root.pipe-api; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Frekuensi / Format Output"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: Theme.is-english ? "Output Rate / Format" : "Frekuensi / Format Output"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
                                 Text { text: root.pipe-out-rate + " · " + root.pipe-out-format; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: Theme.is-english ? "OS Mixer & Volume Keys" : "Mixer & Tombol Volume OS"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
                                 Text { text: root.pipe-os-mixer; color: bit-perfect-active ? Theme.vault : Theme.soft; font-size: 11.5px; font-weight: 600; }
                             }
                             HorizontalLayout {
-                                Text { text: "Pengatur Volume"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
+                                Text { text: Theme.is-english ? "Volume Control" : "Pengatur Volume"; color: Theme.soft; font-size: 11.5px; horizontal-stretch: 1; }
                                 Text { text: root.pipe-volume-mode; color: Theme.ink; font-size: 11.5px; font-weight: 600; }
                             }
                             Text {
@@ -413,20 +423,31 @@ export component SettingsView inherits Rectangle {
                         theme-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
-                            Text { text: "Tema & tampilan"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+                            Text { text: Theme.is-english ? "Theme & display" : "Tema & tampilan"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
                             HorizontalLayout {
                                 spacing: 8px;
-                                SecondaryButton { horizontal-stretch: 1; label: "Sistem"; active: theme-mode == "system"; clicked => { theme-mode = "system"; root.theme-selected("system"); } }
+                                SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "System" : "Sistem"; active: theme-mode == "system"; clicked => { theme-mode = "system"; root.theme-selected("system"); } }
                                 SecondaryButton { horizontal-stretch: 1; icon: "dark_mode"; label: "Hi-Fi Dark"; active: theme-mode == "dark"; clicked => { theme-mode = "dark"; root.theme-selected("dark"); } }
                                 SecondaryButton { horizontal-stretch: 1; icon: "light_mode"; label: "Retro Sage"; active: theme-mode == "light"; clicked => { theme-mode = "light"; root.theme-selected("light"); } }
+                            }
+
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: Theme.is-english ? "Language" : "Bahasa"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "System" : "Sistem"; active: language-mode == "system" || language-mode == ""; clicked => { language-mode = "system"; root.language-selected("system"); } }
+                                    SecondaryButton { horizontal-stretch: 1; label: "Indonesia"; active: language-mode == "id"; clicked => { language-mode = "id"; root.language-selected("id"); } }
+                                    SecondaryButton { horizontal-stretch: 1; label: "English"; active: language-mode == "en"; clicked => { language-mode = "en"; root.language-selected("en"); } }
+                                }
                             }
 
                             HorizontalLayout {
                                 spacing: 16px;
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 6px;
-                                    Text { text: "Skala teks"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Text scale" : "Skala teks"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         SecondaryButton { label: "90%"; active: ui-scale-pct == 90; clicked => { ui-scale-pct = 90; root.ui-scale-changed(90); } }
@@ -448,13 +469,27 @@ export component SettingsView inherits Rectangle {
                         anim-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
-                            Text { text: "Animasi & pemutaran"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+                            Text { text: Theme.is-english ? "Animation & playback" : "Animasi & pemutaran"; color: Theme.ink; font-size: 18px; font-weight: 700; }
 
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Rotasi piringan"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Animasi vinyl saat lagu diputar"; color: Theme.soft; font-size: 11.5px; }
+                                    Text { text: Theme.is-english ? "Auto online lyrics" : "Pencarian lirik otomatis"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Fetch synced lyrics via LRCLIB, LyricsPlus, BetterLyrics & KuGou" : "Cari lirik tersinkron otomatis dari LRCLIB, LyricsPlus, BetterLyrics & KuGou"; color: Theme.soft; font-size: 11.5px; wrap: word-wrap; }
+                                }
+                                SwitchPill {
+                                    y: 6px;
+                                    checked <=> auto-lyrics-enabled;
+                                    active-color: Theme.vault;
+                                    toggled(v) => { root.auto-lyrics-changed(v); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 2px;
+                                    Text { text: Theme.is-english ? "Vinyl rotation" : "Rotasi piringan"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Spin turntable disc during playback" : "Animasi vinyl saat lagu diputar"; color: Theme.soft; font-size: 11.5px; }
                                 }
                                 SwitchPill {
                                     y: 6px;
@@ -465,7 +500,7 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                Text { horizontal-stretch: 1; text: "Kurangi gerak (Reduce Motion)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Reduce motion" : "Kurangi gerak (Reduce Motion)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
                                     checked <=> reduce-motion;
                                     active-color: Theme.soft;
@@ -474,7 +509,7 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                Text { horizontal-stretch: 1; text: "Aura warna sampul"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Cover depth aura" : "Aura warna sampul"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
                                     checked <=> depth-aura;
                                     toggled(v) => { root.anim-toggles-changed(spin-disc, reduce-motion, v, show-inspector); }
@@ -485,7 +520,7 @@ export component SettingsView inherits Rectangle {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
                                     Text { text: "Gapless playback"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Transisi antar-lagu tanpa jeda"; color: Theme.soft; font-size: 11.5px; }
+                                    Text { text: Theme.is-english ? "Seamless track transitions without silence" : "Transisi antar-lagu tanpa jeda"; color: Theme.soft; font-size: 11.5px; }
                                 }
                                 SwitchPill {
                                     y: 6px;
@@ -496,7 +531,7 @@ export component SettingsView inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                Text { horizontal-stretch: 1; text: "Panel antrean di samping Jelajah"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Queue side panel in Browse" : "Panel antrean di samping Jelajah"; color: Theme.ink; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                 SwitchPill {
                                     checked <=> show-inspector;
                                     active-color: Theme.accent;
@@ -507,8 +542,8 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 1; spacing: 2px;
-                                    Text { text: "Putar di latar belakang (Tray)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
-                                    Text { text: "Tetap memutar musik & muncul di taskbar saat jendela ditutup"; color: Theme.soft; font-size: 11.5px; wrap: word-wrap; }
+                                    Text { text: Theme.is-english ? "Background playback (Tray)" : "Putar di latar belakang (Tray)"; color: Theme.ink; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Keep playing in system tray when window is closed" : "Tetap memutar musik & muncul di taskbar saat jendela ditutup"; color: Theme.soft; font-size: 11.5px; wrap: word-wrap; }
                                 }
                                 SwitchPill {
                                     y: 6px;
@@ -526,12 +561,12 @@ export component SettingsView inherits Rectangle {
                             x: 0; y: 0; width: parent.width;
                             padding: 22px; spacing: 14px;
                             HorizontalLayout {
-                                Text { text: "Akun & cache offline"; color: Theme.ink; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                                Text { text: Theme.is-english ? "Account & offline cache" : "Akun & cache offline"; color: Theme.ink; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
                                 Text { text: active-account-label; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                             }
                             Text { text: cache-path; color: Theme.soft; font-size: 11.5px; overflow: elide; }
                             HorizontalLayout {
-                                Text { text: "Cache lokal"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
+                                Text { text: Theme.is-english ? "Local cache" : "Cache lokal"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                                 Text { text: cache-usage-text; color: Theme.ink; font-size: 12px; font-weight: 700; }
                             }
                             Rectangle {
@@ -544,8 +579,8 @@ export component SettingsView inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: 10px;
-                                SecondaryButton { horizontal-stretch: 1; icon: "delete"; label: "Hapus cache"; clicked => { root.clear-cache(); } }
-                                SecondaryButton { horizontal-stretch: 1; destructive: true; icon: "logout"; label: "Keluar"; clicked => { root.logout(); } }
+                                SecondaryButton { horizontal-stretch: 1; icon: "delete"; label: Theme.is-english ? "Clear cache" : "Hapus cache"; clicked => { root.clear-cache(); } }
+                                SecondaryButton { horizontal-stretch: 1; destructive: true; icon: "logout"; label: Theme.is-english ? "Sign out" : "Keluar"; clicked => { root.logout(); } }
                             }
                         }
                     }

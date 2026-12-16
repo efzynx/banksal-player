@@ -385,11 +385,11 @@ export component SpatialRail inherits Rectangle {
 
             Rectangle { height: 4px; }
 
-            RailItem { x: 6px; icon: "library_music"; caption: "Jelajah"; active: active-route == "browse"; clicked => { root.navigate("browse"); } }
-            RailItem { x: 6px; icon: "favorite"; caption: "Koleksi"; active: active-route == "collections"; clicked => { root.navigate("collections"); } }
+            RailItem { x: 6px; icon: "library_music"; caption: Theme.is-english ? "Browse" : "Jelajah"; active: active-route == "browse"; clicked => { root.navigate("browse"); } }
+            RailItem { x: 6px; icon: "favorite"; caption: Theme.is-english ? "Saved" : "Koleksi"; active: active-route == "collections"; clicked => { root.navigate("collections"); } }
             RailItem { x: 6px; icon: "cloud"; caption: "Vault"; active: active-route == "vault"; clicked => { root.navigate("vault"); } }
             RailItem { x: 6px; icon: "offline_pin"; caption: "Offline"; active: active-route == "offline"; clicked => { root.navigate("offline"); } }
-            RailItem { x: 6px; icon: "tune"; caption: "Setelan"; active: active-route == "settings"; clicked => { root.navigate("settings"); } }
+            RailItem { x: 6px; icon: "tune"; caption: Theme.is-english ? "Settings" : "Setelan"; active: active-route == "settings"; clicked => { root.navigate("settings"); } }
         }
 
         VerticalLayout {
@@ -452,7 +452,7 @@ export component SpatialRail inherits Rectangle {
 }
 
 export component CapsuleBar inherits Rectangle {
-    in property <string> title: "Pilih lagu untuk diputar";
+    in property <string> title: Theme.is-english ? "Select a track to play" : "Pilih lagu untuk diputar";
     in property <string> subtitle: "BANKSAL Native Lossless";
     in property <bool> playing: false;
     in property <bool> bit-perfect-active: false;

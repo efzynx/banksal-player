@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use banksal_core::{
-    audio::format_hz_khz, AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot,
-    BanksalClient, HistoryItem, LocalStore, LyricLine, PlaybackStatus, PlayerTrack,
-    PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
+    audio::format_hz_khz, lyrics::fetch_online_lyrics, AlbumSummary, AppSettings, AudioEngine,
+    AudioInput, AudioSnapshot, BanksalClient, HistoryItem, LocalStore, LyricLine, PlaybackStatus,
+    PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode, VaultQuota,
 };
 mod media;
 mod tray;
@@ -45,6 +46,7 @@ enum UiMsg {
         track_id: String,
         lines: Vec<LyricLine>,
         text: String,
+        source: String,
     },
     FavoriteToggled {
         track_id: String,
@@ -113,13 +115,16 @@ struct AppState {
 
     lyrics: Vec<LyricLine>,
     plain_lyrics: String,
+    lyrics_source: String,
     cached_ids: HashSet<String>,
     cover_cache: HashMap<String, Image>,
     active_scope: String,
     search_query: String,
     repeat_on: bool,
     shuffle_on: bool,
-    auto_advancing: bool,
+    shuffle_order: Vec<usize>,
+    playback_gen: Arc<AtomicU64>,
+    last_ended_gen: Option<u64>,
     disc_angle: f32,
     tray: TrayController,
     media: OsMediaController,
@@ -182,13 +187,16 @@ impl AppState {
             queue_index: None,
             lyrics: Vec::new(),
             plain_lyrics: String::new(),
+            lyrics_source: String::new(),
             cached_ids,
             cover_cache: HashMap::new(),
             active_scope: "all".to_string(),
             search_query: String::new(),
             repeat_on: false,
             shuffle_on: false,
-            auto_advancing: false,
+            shuffle_order: Vec::new(),
+            playback_gen: Arc::new(AtomicU64::new(0)),
+            last_ended_gen: None,
             disc_angle: 0.0,
             tray,
             media,
@@ -404,7 +412,13 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             }
         },
         UiMsg::AlbumDetailLoaded(res) => match res {
-            Ok(tracks) => {
+            Ok(mut tracks) => {
+                tracks.sort_by(|a, b| {
+                    a.disc_no
+                        .cmp(&b.disc_no)
+                        .then_with(|| a.track_no.cmp(&b.track_no))
+                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
                 let mut s = state.borrow_mut();
                 let count = tracks.len();
                 let total_ms: u64 = tracks.iter().map(|t| t.duration_ms.max(0) as u64).sum();
@@ -415,8 +429,10 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.detail_tracks = tracks;
                 ui.set_detail_tracks(build_track_model(&s, &s.detail_tracks));
                 if count > 0 {
+                    let is_en = resolve_is_english(&s.settings.language);
+                    let unit = if is_en { "tracks" } else { "lagu" };
                     ui.set_selected_album_meta(
-                        format!("{count} lagu · {} · {spec}", format_ms(total_ms)).into(),
+                        format!("{count} {unit} · {} · {spec}", format_ms(total_ms)).into(),
                     );
                 }
                 ui.set_status_text("".into());
@@ -446,6 +462,7 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             track_id,
             lines,
             text,
+            source,
         } => {
             let mut s = state.borrow_mut();
             if s.current_track().map(|t| t.id.as_str()) != Some(track_id.as_str()) {
@@ -453,7 +470,9 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             }
             s.lyrics = lines;
             s.plain_lyrics = text;
+            s.lyrics_source = source;
             ui.set_plain_lyrics(s.plain_lyrics.clone().into());
+            ui.set_lyrics_source(s.lyrics_source.clone().into());
             ui.set_lyric_lines(build_lyric_model(&s.lyrics, 0));
         }
         UiMsg::FavoriteToggled { track_id, favorite } => {
@@ -777,6 +796,34 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_language_selected(move |lang| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let lang_s = match lang.as_str() {
+                "id" => "id".to_string(),
+                "en" => "en".to_string(),
+                _ => "system".to_string(),
+            };
+            let is_en = resolve_is_english(&lang_s);
+            Theme::get(&u).set_is_english(is_en);
+            u.set_language_mode(lang_s.clone().into());
+            let mut s = st.borrow_mut();
+            s.settings.language = lang_s;
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_auto_lyrics_changed(move |enabled| {
+            let mut s = st.borrow_mut();
+            s.settings.auto_lyrics_enabled = enabled;
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
         let st = state.clone();
         ui.on_ui_scale_changed(move |pct| {
             let mut s = st.borrow_mut();
@@ -884,24 +931,27 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_play_album_shuffled(move || {
             let Some(u) = ui_w.upgrade() else { return };
-            let mut tracks = st.borrow().detail_tracks.clone();
-            if tracks.is_empty() {
+            let tracks = st.borrow().detail_tracks.clone();
+            let len = tracks.len();
+            if len == 0 {
                 return;
             }
-            let len = tracks.len();
-            if len > 1 {
-                let seed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+            let start_idx = if len > 1 {
+                let seed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .map(|d| d.subsec_nanos() as usize)
-                    .unwrap_or(1);
-                for i in (1..len).rev() {
-                    let j = (seed.wrapping_mul(i + 7) ^ (i * 13)) % (i + 1);
-                    tracks.swap(i, j);
-                }
+                    .unwrap_or(0);
+                seed % len
+            } else {
+                0
+            };
+            {
+                let mut s = st.borrow_mut();
+                s.shuffle_on = true;
+                s.shuffle_order = build_shuffle_order(len, start_idx);
             }
-            st.borrow_mut().shuffle_on = true;
             u.set_shuffle(true);
-            start_queue_at(&u, &st, tracks, 0);
+            start_queue_at_internal(&u, &st, tracks, start_idx, 0, true);
         });
     }
 
@@ -1036,7 +1086,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_play_queue_index(move |idx| {
             let Some(u) = ui_w.upgrade() else { return };
             let q = st.borrow().queue.clone();
-            start_queue_at(&u, &st, q, idx as usize);
+            start_queue_at_internal(&u, &st, q, idx as usize, 0, true);
         });
     }
 
@@ -1086,6 +1136,13 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(u) = ui_w.upgrade() {
                 let mut s = st.borrow_mut();
                 s.shuffle_on = !s.shuffle_on;
+                if s.shuffle_on {
+                    let len = s.queue.len();
+                    let cur = s.queue_index.unwrap_or(0);
+                    s.shuffle_order = build_shuffle_order(len, cur);
+                } else {
+                    s.shuffle_order.clear();
+                }
                 u.set_shuffle(s.shuffle_on);
             }
         });
@@ -1556,7 +1613,98 @@ fn start_queue_at(
     tracks: Vec<PlayerTrack>,
     idx: usize,
 ) {
-    start_queue_at_pos(ui, state, tracks, idx, 0);
+    start_queue_at_internal(ui, state, tracks, idx, 0, false);
+}
+
+fn build_shuffle_order(len: usize, anchor_idx: usize) -> Vec<usize> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let anchor = anchor_idx.min(len - 1);
+    let mut rest: Vec<usize> = (0..len).filter(|&i| i != anchor).collect();
+    if rest.len() > 1 {
+        let mut seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        for i in (1..rest.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let j = (seed as usize) % (i + 1);
+            rest.swap(i, j);
+        }
+    }
+    let mut order = Vec::with_capacity(len);
+    order.push(anchor);
+    order.extend(rest);
+    order
+}
+
+fn resolve_next_queue_index(
+    len: usize,
+    cur_idx: usize,
+    shuffle_on: bool,
+    shuffle_order: &[usize],
+    repeat_on: bool,
+    delta: isize,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let cur = cur_idx.min(len - 1);
+    if shuffle_on && shuffle_order.len() == len {
+        let pos = shuffle_order.iter().position(|&x| x == cur).unwrap_or(0) as isize;
+        let next_pos = pos + delta;
+        if delta >= 0 {
+            if next_pos >= len as isize {
+                if repeat_on {
+                    shuffle_order.first().copied()
+                } else {
+                    None
+                }
+            } else {
+                shuffle_order.get(next_pos as usize).copied()
+            }
+        } else if next_pos < 0 {
+            if repeat_on {
+                shuffle_order.last().copied()
+            } else {
+                shuffle_order.first().copied()
+            }
+        } else {
+            shuffle_order.get(next_pos as usize).copied()
+        }
+    } else if delta >= 0 {
+        let nxt = (cur as isize) + delta;
+        if nxt >= len as isize {
+            if repeat_on { Some(0) } else { None }
+        } else {
+            Some(nxt as usize)
+        }
+    } else {
+        let prv = (cur as isize) + delta;
+        if prv < 0 {
+            if repeat_on { Some(len - 1) } else { Some(0) }
+        } else {
+            Some(prv as usize)
+        }
+    }
+}
+
+fn resolve_is_english(lang: &str) -> bool {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "en" | "english" => true,
+        "id" | "indonesian" => false,
+        _ => {
+            let env_lang = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LC_MESSAGES"))
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            env_lang.starts_with("en")
+        }
+    }
 }
 
 fn reopen_current_track_if_active(_ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
@@ -1577,25 +1725,40 @@ fn reopen_current_track_if_active(_ui: &MainWindow, state: &Rc<RefCell<AppState>
         .reconfigure_output(pref_dev, s.settings.exclusive_bit_perfect);
 }
 
-fn start_queue_at_pos(
+fn start_queue_at_internal(
     ui: &MainWindow,
     state: &Rc<RefCell<AppState>>,
     tracks: Vec<PlayerTrack>,
     idx: usize,
     start_pos_ms: u64,
+    preserve_shuffle: bool,
 ) {
     if tracks.is_empty() || idx >= tracks.len() {
         return;
     }
     let (tracks, idx) = dedup_queue_with_target(tracks, idx);
     let track = tracks[idx].clone();
-    let (cli, rt, store, audio, pref_dev, exclusive) = {
+    let (cli, rt, store, audio, pref_dev, exclusive, auto_lyrics, playback_gen, my_gen) = {
         let mut s = state.borrow_mut();
+        let queue_changed = s.queue.len() != tracks.len()
+            || s.queue.iter().zip(tracks.iter()).any(|(a, b)| a.id != b.id);
+        let len = tracks.len();
         s.queue = tracks;
         s.queue_index = Some(idx);
+        if s.shuffle_on {
+            if !preserve_shuffle || queue_changed || s.shuffle_order.len() != len {
+                s.shuffle_order = build_shuffle_order(len, idx);
+            }
+        } else {
+            s.shuffle_order.clear();
+        }
         s.lyrics.clear();
         s.plain_lyrics.clear();
-        s.auto_advancing = false;
+        s.lyrics_source.clear();
+        let next_gen = s.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        s.last_ended_gen = None;
+        // Tandai audio Loading secara sinkron agar 60ms tick timer tidak salah baca status Ended lama
+        s.audio.mark_loading();
         (
             s.client.clone(),
             s.rt.clone(),
@@ -1607,6 +1770,9 @@ fn start_queue_at_pos(
                 Some(s.settings.output_device.clone())
             },
             s.settings.exclusive_bit_perfect,
+            s.settings.auto_lyrics_enabled,
+            s.playback_gen.clone(),
+            next_gen,
         )
     };
 
@@ -1629,6 +1795,9 @@ fn start_queue_at_pos(
         ui.set_time_total(format_ms(track.duration_ms.max(0) as u64).into());
         ui.set_progress(0.0);
         ui.set_playing(true);
+        ui.set_plain_lyrics("".into());
+        ui.set_lyrics_source("".into());
+        ui.set_lyric_lines(ModelRc::new(VecModel::<LyricRowData>::default()));
         sync_current_cover(ui, &s);
         refresh_track_list_models(ui, &s);
         sync_os_media_metadata(&mut s);
@@ -1649,9 +1818,13 @@ fn start_queue_at_pos(
         let c_play = c.clone();
         let track_id = track.id.clone();
         let codec_hint = track.codec.clone();
+        let gen_ref = playback_gen.clone();
         rt.spawn(async move {
             match c_play.track_stream(&track_id).await {
                 Ok(stream) => {
+                    if gen_ref.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
                     let full_url = c_play.resolve_asset_url(&stream.url);
                     audio.play_at(
                         AudioInput::HttpUrl {
@@ -1663,23 +1836,74 @@ fn start_queue_at_pos(
                         start_pos_ms,
                     );
                 }
-                Err(err) => post_ui(UiMsg::PlaybackFailed(err.to_string())),
+                Err(err) => {
+                    if gen_ref.load(Ordering::SeqCst) == my_gen {
+                        post_ui(UiMsg::PlaybackFailed(err.to_string()));
+                    }
+                }
             }
         });
     }
 
-    if let Some(c) = cli {
+    // Ambil lirik (prioritas: Server -> SQLite Cache -> Online multi-provider) + catat riwayat
+    {
+        let cli_opt = cli.clone();
+        let store_lyr = store.clone();
         let tid = track.id.clone();
+        let title = track.title.clone();
+        let artist = track.artist.clone();
+        let album = track.album.clone();
         let dur_ms = track.duration_ms;
+        let cache_key = format!(
+            "{}::{}",
+            artist.trim().to_ascii_lowercase(),
+            title.trim().to_ascii_lowercase()
+        );
         rt.spawn(async move {
-            let lyr = c.track_lyrics(&tid).await.ok();
-            let _ = c.record_history(&tid, dur_ms).await;
-            if let Some(l) = lyr {
-                post_ui(UiMsg::LyricsLoaded {
-                    track_id: tid,
-                    lines: l.lines,
-                    text: l.text,
-                });
+            let mut server_lyr = None;
+            if let Some(c) = cli_opt {
+                server_lyr = c.track_lyrics(&tid).await.ok();
+                let _ = c.record_history(&tid, dur_ms).await;
+            }
+            if let Some(l) = server_lyr {
+                if !l.lines.is_empty() || !l.text.trim().is_empty() {
+                    post_ui(UiMsg::LyricsLoaded {
+                        track_id: tid,
+                        lines: l.lines,
+                        text: l.text,
+                        source: "Server".to_string(),
+                    });
+                    return;
+                }
+            }
+            if let Ok(Some((lines, text, source))) = store_lyr.get_cached_lyrics(&cache_key) {
+                if !lines.is_empty() || !text.trim().is_empty() {
+                    post_ui(UiMsg::LyricsLoaded {
+                        track_id: tid,
+                        lines,
+                        text,
+                        source,
+                    });
+                    return;
+                }
+            }
+            if auto_lyrics {
+                if let Some(fetched) = fetch_online_lyrics(&title, &artist, &album, dur_ms).await {
+                    if !fetched.is_empty() {
+                        let _ = store_lyr.save_cached_lyrics(
+                            &cache_key,
+                            &fetched.source,
+                            &fetched.lines,
+                            &fetched.text,
+                        );
+                        post_ui(UiMsg::LyricsLoaded {
+                            track_id: tid,
+                            lines: fetched.lines,
+                            text: fetched.text,
+                            source: fetched.source,
+                        });
+                    }
+                }
             }
         });
     }
@@ -1769,7 +1993,10 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         s.top_song_counts.clear();
         s.lyrics.clear();
         s.plain_lyrics.clear();
-        s.auto_advancing = false;
+        s.lyrics_source.clear();
+        s.shuffle_order.clear();
+        s.playback_gen.fetch_add(1, Ordering::SeqCst);
+        s.last_ended_gen = None;
         s.disc_angle = 0.0;
         s.last_tray_playing = false;
         s.last_tray_track_id.clear();
@@ -1793,6 +2020,7 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.set_time_total("00:00".into());
         ui.set_progress(0.0);
         ui.set_plain_lyrics("".into());
+        ui.set_lyrics_source("".into());
         ui.set_lyric_lines(ModelRc::new(VecModel::<LyricRowData>::default()));
         ui.set_albums(ModelRc::new(VecModel::<AlbumCardData>::default()));
         ui.set_detail_tracks(ModelRc::new(VecModel::<TrackRowData>::default()));
@@ -1833,26 +2061,28 @@ fn sync_tray(state: &AppState) {
 
 fn advance_queue(ui: &MainWindow, state: &Rc<RefCell<AppState>>, delta: isize) {
     let (tracks, next_idx) = {
-        let s = state.borrow();
+        let mut s = state.borrow_mut();
         let len = s.queue.len();
         if len == 0 {
             return;
         }
-        let cur = s.queue_index.unwrap_or(0) as isize;
-        let target = if delta >= 0 {
-            let nxt = cur + delta;
-            if nxt >= len as isize {
-                if s.repeat_on { 0 } else { return; }
-            } else {
-                nxt as usize
-            }
-        } else {
-            let prv = cur + delta;
-            if prv < 0 { 0 } else { prv as usize }
+        let cur = s.queue_index.unwrap_or(0);
+        if s.shuffle_on && s.shuffle_order.len() != len {
+            s.shuffle_order = build_shuffle_order(len, cur);
+        }
+        let Some(target) = resolve_next_queue_index(
+            len,
+            cur,
+            s.shuffle_on,
+            &s.shuffle_order,
+            s.repeat_on,
+            delta,
+        ) else {
+            return;
         };
         (s.queue.clone(), target)
     };
-    start_queue_at(ui, state, tracks, next_idx);
+    start_queue_at_internal(ui, state, tracks, next_idx, 0, true);
 }
 
 fn toggle_favorite_by_id(state: &Rc<RefCell<AppState>>, id: String) {
@@ -1953,9 +2183,10 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 s.media_pos_ticks = 0;
             }
             let sync_media = media_status_changed || (is_playing && s.media_pos_ticks % 8 == 0);
-            let ended = snap.status == PlaybackStatus::Ended && !s.auto_advancing;
+            let cur_gen = s.playback_gen.load(Ordering::SeqCst);
+            let ended = snap.status == PlaybackStatus::Ended && s.last_ended_gen != Some(cur_gen);
             if ended {
-                s.auto_advancing = true;
+                s.last_ended_gen = Some(cur_gen);
             }
             (snap, ended, dirty, sync_media)
         };
@@ -2067,6 +2298,14 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     };
     ui.set_theme_mode(theme_str.into());
     Theme::get(ui).set_is_dark(state.settings.theme != ThemeMode::Light);
+    let lang_str = if state.settings.language.trim().is_empty() {
+        "system".to_string()
+    } else {
+        state.settings.language.clone()
+    };
+    ui.set_language_mode(lang_str.clone().into());
+    ui.set_auto_lyrics_enabled(state.settings.auto_lyrics_enabled);
+    Theme::get(ui).set_is_english(resolve_is_english(&lang_str));
 }
 
 fn sync_audio_pipeline_to_ui(ui: &MainWindow, snap: &AudioSnapshot, settings: &AppSettings) {
@@ -2554,5 +2793,44 @@ mod tests {
         assert_eq!(stats.top_artists[0].1, 3);
         assert_eq!(stats.top_songs[0].0.title, "bye");
         assert_eq!(stats.top_songs[0].1, 3);
+    }
+
+    #[test]
+    fn queue_advances_sequentially_and_respects_repeat() {
+        assert_eq!(resolve_next_queue_index(5, 0, false, &[], false, 1), Some(1));
+        assert_eq!(resolve_next_queue_index(5, 1, false, &[], false, 1), Some(2));
+        assert_eq!(resolve_next_queue_index(5, 4, false, &[], false, 1), None);
+        assert_eq!(resolve_next_queue_index(5, 4, false, &[], true, 1), Some(0));
+        assert_eq!(resolve_next_queue_index(5, 0, false, &[], false, -1), Some(0));
+        assert_eq!(resolve_next_queue_index(5, 0, false, &[], true, -1), Some(4));
+    }
+
+    #[test]
+    fn shuffle_order_visits_all_tracks_once_starting_at_anchor() {
+        let order = build_shuffle_order(8, 3);
+        assert_eq!(order.len(), 8);
+        assert_eq!(order[0], 3);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..8).collect::<Vec<_>>());
+
+        let mut cur = 3;
+        let mut visited = vec![cur];
+        while let Some(nxt) = resolve_next_queue_index(8, cur, true, &order, false, 1) {
+            visited.push(nxt);
+            cur = nxt;
+        }
+        assert_eq!(visited, order);
+        // Prev returns to previous track in shuffle order
+        assert_eq!(
+            resolve_next_queue_index(8, order[2], true, &order, false, -1),
+            Some(order[1])
+        );
+    }
+
+    #[test]
+    fn language_resolution_handles_explicit_codes() {
+        assert!(resolve_is_english("en"));
+        assert!(!resolve_is_english("id"));
     }
 }

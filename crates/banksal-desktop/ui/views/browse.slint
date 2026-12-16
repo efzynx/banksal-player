@@ -140,9 +140,9 @@ export component BrowseView inherits HorizontalLayout {
             if !album-open || !is-library : HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: active-route == "collections" ? "Koleksi"
+                    text: active-route == "collections" ? (Theme.is-english ? "Collections" : "Koleksi")
                         : (active-route == "offline" ? "Offline"
-                        : (active-route == "vault" ? "Vault Pribadi" : "Pustaka"));
+                        : (active-route == "vault" ? (Theme.is-english ? "Personal Vault" : "Vault Pribadi") : (Theme.is-english ? "Library" : "Pustaka")));
                     color: Theme.ink;
                     font-size: 30px;
                     font-weight: 700;
@@ -181,7 +181,7 @@ export component BrowseView inherits HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 6px;
                         SecondaryButton {
-                            label: "Semua";
+                            label: Theme.is-english ? "All" : "Semua";
                             active: scope == "all";
                             clicked => { root.scope-changed("all"); }
                         }
@@ -199,7 +199,7 @@ export component BrowseView inherits HorizontalLayout {
 
                     PrimaryButton {
                         icon: "play";
-                        label: "Putar";
+                        label: Theme.is-english ? "Play" : "Putar";
                         clicked => { root.play-all-library(); }
                     }
                 }
@@ -208,7 +208,7 @@ export component BrowseView inherits HorizontalLayout {
                     horizontal-stretch: 0;
                     spacing: 8px;
                     SecondaryButton {
-                        label: "Favorit";
+                        label: Theme.is-english ? "Favorites" : "Favorit";
                         active: collections-tab == "favorites";
                         clicked => { collections-tab = "favorites"; }
                     }
@@ -225,7 +225,7 @@ export component BrowseView inherits HorizontalLayout {
                     Text { text: offline-summary; color: Theme.vault; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                     SecondaryButton {
                         icon: "delete";
-                        label: "Hapus semua";
+                        label: Theme.is-english ? "Clear all" : "Hapus semua";
                         destructive: true;
                         clicked => { root.clear-offline-cache(); }
                     }
@@ -258,7 +258,7 @@ export component BrowseView inherits HorizontalLayout {
 
                 if albums.length == 0 : Text {
                     x: 0; y: 12px;
-                    text: "Belum ada album ditemukan.";
+                    text: Theme.is-english ? "No albums found yet." : "Belum ada album ditemukan.";
                     color: Theme.soft;
                     font-size: 13.5px;
                 }
@@ -293,7 +293,9 @@ export component BrowseView inherits HorizontalLayout {
                             clicked => { root.close-album(); }
                         }
                         Text {
-                            text: active-route == "vault" ? "Vault Pribadi" : "Pustaka";
+                            text: active-route == "vault"
+                                ? (Theme.is-english ? "Personal Vault" : "Vault Pribadi")
+                                : (Theme.is-english ? "Library" : "Pustaka");
                             color: Theme.soft;
                             font-size: 13px;
                             font-weight: 600;
@@ -360,12 +362,12 @@ export component BrowseView inherits HorizontalLayout {
                                 spacing: 10px;
                                 PrimaryButton {
                                     icon: "play";
-                                    label: "Putar";
+                                    label: Theme.is-english ? "Play" : "Putar";
                                     clicked => { root.play-album(); }
                                 }
                                 SecondaryButton {
                                     icon: "shuffle";
-                                    label: "Acak";
+                                    label: Theme.is-english ? "Shuffle" : "Acak";
                                     clicked => { root.play-album-shuffled(); }
                                 }
                             }
@@ -381,7 +383,7 @@ export component BrowseView inherits HorizontalLayout {
                             padding: 12px;
                             spacing: 4px;
                             if detail-tracks.length == 0 : Text {
-                                text: "Memuat daftar lagu...";
+                                text: Theme.is-english ? "Loading tracks..." : "Memuat daftar lagu...";
                                 color: Theme.soft;
                                 font-size: 13px;
                             }
@@ -429,12 +431,12 @@ export component BrowseView inherits HorizontalLayout {
                         }
                         PrimaryButton {
                             icon: "add";
-                            label: "Buat playlist";
+                            label: Theme.is-english ? "Create playlist" : "Buat playlist";
                             clicked => { root.create-playlist(new-playlist-name); }
                         }
                         if selected-playlist-id != "" : SecondaryButton {
                             icon: "delete";
-                            label: "Hapus " + selected-playlist-name;
+                            label: (Theme.is-english ? "Delete " : "Hapus ") + selected-playlist-name;
                             destructive: true;
                             clicked => { root.delete-playlist(selected-playlist-id); }
                         }
@@ -458,7 +460,7 @@ export component BrowseView inherits HorizontalLayout {
                         padding-bottom: 112px;
                         spacing: 4px;
                         if collections-tab == "favorites" && collection-tracks.length == 0 : Text {
-                            text: "Belum ada lagu favorit.";
+                            text: Theme.is-english ? "No favorite tracks yet." : "Belum ada lagu favorit.";
                             color: Theme.soft;
                             font-size: 13px;
                         }
@@ -481,7 +483,7 @@ export component BrowseView inherits HorizontalLayout {
                     padding-bottom: 112px;
                     spacing: 4px;
                     if offline-tracks.length == 0 : Text {
-                        text: "Belum ada lagu tersimpan untuk pemutaran offline.";
+                        text: Theme.is-english ? "No tracks saved for offline playback yet." : "Belum ada lagu tersimpan untuk pemutaran offline.";
                         color: Theme.soft;
                         font-size: 13px;
                     }
@@ -521,7 +523,7 @@ export component BrowseView inherits HorizontalLayout {
 
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: "Antrean"; color: Theme.ink; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: Theme.is-english ? "Queue" : "Antrean"; color: Theme.ink; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                 Text { text: queue-tracks.length + ""; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
                 TactileRound {
                     btn-size: 28px;
@@ -540,7 +542,7 @@ export component BrowseView inherits HorizontalLayout {
                     width: parent.width;
                     spacing: 4px;
                     if queue-tracks.length == 0 : Text {
-                        text: "Pilih lagu atau tekan Putar untuk mengisi antrean.";
+                        text: Theme.is-english ? "Select a track or press Play to fill the queue." : "Pilih lagu atau tekan Putar untuk mengisi antrean.";
                         color: Theme.soft;
                         font-size: 12px;
                         wrap: word-wrap;
