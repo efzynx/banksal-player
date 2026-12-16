@@ -88,12 +88,21 @@ impl UacStreamAlt {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UacVolumeFeature {
+    pub unit_id: u8,
+    pub ac_interface: u8,
+    pub uac_version: UacVersion,
+    pub channels: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct UacDeviceConfig {
     pub uac_version: UacVersion,
     pub ac_interface: u8,
     pub clock_source_id: Option<u8>,
     pub feature_unit_id: Option<u8>,
+    pub volume_feature: Option<UacVolumeFeature>,
     pub playback_alts: Vec<UacStreamAlt>,
 }
 
@@ -177,7 +186,10 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
     let mut clock_selectors: Vec<(u8, Vec<u8>)> = Vec::new(); // (bClockID, input_ids)
     let mut usb_in_terminals: Vec<(u8, u8)> = Vec::new(); // (bTerminalID, bCSourceID)
     let mut playback_out_terminals: Vec<(u8, u8)> = Vec::new(); // (bTerminalID, bSourceID) untuk Headphone/Speaker
+    let mut all_out_terminals: Vec<(u8, u8)> = Vec::new(); // (bTerminalID, bSourceID)
+    let mut entity_sources: Vec<(u8, u8)> = Vec::new(); // (bUnit/TermID, bSourceID) untuk melacak rantai topologi
     let mut feature_units: Vec<(u8, u8)> = Vec::new(); // (bUnitID, bSourceID)
+    let mut volume_features: Vec<(u8, u8, UacVersion, Vec<u8>)> = Vec::new(); // (unit_id, ac_iface, ver, writable_channels)
 
     let mut playback_alts: Vec<UacStreamAlt> = Vec::new();
     let mut cur_class = 0u8;
@@ -254,14 +266,46 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
                                 let term_id = desc[3];
                                 let term_type = u16::from_le_bytes([desc[4], desc[5]]);
                                 let source_id = desc[7];
+                                entity_sources.push((term_id, source_id));
+                                all_out_terminals.push((term_id, source_id));
                                 // 0x0300..=0x03FF adalah output audio (Speaker / Headphones / Headset)
                                 if (0x0300..=0x03FF).contains(&term_type) {
                                     playback_out_terminals.push((term_id, source_id));
                                 }
                             }
-                            // UAC2 FEATURE_UNIT
+                            // UAC2 FEATURE_UNIT (len >= 10: header 5B + bmaControls 4B/ch + iFeature 1B)
                             0x06 if len >= 5 => {
-                                feature_units.push((desc[3], desc[4]));
+                                let uid = desc[3];
+                                let src = desc[4];
+                                entity_sources.push((uid, src));
+                                feature_units.push((uid, src));
+                                if len >= 10 {
+                                    let writable = |ch: usize| -> bool {
+                                        let pos = 5 + ch * 4;
+                                        if pos + 4 >= len {
+                                            return false;
+                                        }
+                                        // UAC2 bmaControls: bits 2..3 = Volume Control (0b11 = R/W)
+                                        ((desc[pos] >> 2) & 0x03) == 0x03
+                                    };
+                                    let controlled = if writable(0) {
+                                        vec![0u8]
+                                    } else if writable(1) && writable(2) {
+                                        vec![1u8, 2u8]
+                                    } else if writable(1) {
+                                        vec![1u8]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    if !controlled.is_empty() {
+                                        volume_features.push((
+                                            uid,
+                                            ac_interface.unwrap_or(0),
+                                            UacVersion::Uac2,
+                                            controlled,
+                                        ));
+                                    }
+                                }
                             }
                             // UAC2 CLOCK_SOURCE (len >= 8)
                             0x0A if len >= 6 => {
@@ -284,12 +328,47 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
                         let term_id = desc[3];
                         let term_type = u16::from_le_bytes([desc[4], desc[5]]);
                         let source_id = desc[7];
+                        entity_sources.push((term_id, source_id));
+                        all_out_terminals.push((term_id, source_id));
                         if (0x0300..=0x03FF).contains(&term_type) {
                             playback_out_terminals.push((term_id, source_id));
                         }
                     } else if subtype == 0x06 && len >= 5 {
-                        // UAC1 FEATURE_UNIT
-                        feature_units.push((desc[3], desc[4]));
+                        // UAC1 FEATURE_UNIT (desc[5] = bControlSize, bmaControls mulai offset 6)
+                        let uid = desc[3];
+                        let src = desc[4];
+                        entity_sources.push((uid, src));
+                        feature_units.push((uid, src));
+                        if len >= 7 {
+                            let csize = desc[5] as usize;
+                            if (1..=4).contains(&csize) && len >= 6 + csize + 1 {
+                                let writable = |ch: usize| -> bool {
+                                    let pos = 6 + ch * csize;
+                                    if pos + csize >= len {
+                                        return false;
+                                    }
+                                    // UAC1 bmaControls: bit 1 = Volume Control
+                                    (desc[pos] & 0x02) != 0
+                                };
+                                let controlled = if writable(0) {
+                                    vec![0u8]
+                                } else if writable(1) && writable(2) {
+                                    vec![1u8, 2u8]
+                                } else if writable(1) {
+                                    vec![1u8]
+                                } else {
+                                    Vec::new()
+                                };
+                                if !controlled.is_empty() {
+                                    volume_features.push((
+                                        uid,
+                                        ac_interface.unwrap_or(0),
+                                        UacVersion::Uac1,
+                                        controlled,
+                                    ));
+                                }
+                            }
+                        }
                     }
                 } else if cur_subclass == SUBCLASS_AS {
                     if let Some(ref mut p) = pending_alt {
@@ -429,23 +508,62 @@ pub fn parse_uac_descriptors(raw: &[u8]) -> Option<UacDeviceConfig> {
     }
 
     // Feature Unit khusus jalur PLAYBACK (Headphone/Speaker), JANGAN pernah salah pilih Feature Unit Mikrofon!
-    // Prioritas 1: Feature Unit yang sumbernya adalah USB Streaming Input Terminal playback_term_id.
-    // Prioritas 2: Feature Unit yang output-nya terhubung langsung ke Output Terminal Headphone/Speaker (0x03xx).
-    let feature_unit_id = feature_units
-        .iter()
-        .find(|&&(_, src)| src == playback_term_id)
+    // Lacak rantai topologi dari setiap Output Terminal menuju USB Streaming Input Terminal (`playback_term_id`).
+    let mut chain_fu_id: Option<u8> = None;
+    for &(out_tid, _) in playback_out_terminals.iter().chain(all_out_terminals.iter()) {
+        let mut cur = out_tid;
+        let mut visited = Vec::new();
+        let mut candidate_fu: Option<u8> = None;
+        while cur != playback_term_id && !visited.contains(&cur) {
+            visited.push(cur);
+            if candidate_fu.is_none() && feature_units.iter().any(|&(uid, _)| uid == cur) {
+                candidate_fu = Some(cur);
+            }
+            if let Some(&(_, src)) = entity_sources.iter().find(|&&(eid, _)| eid == cur) {
+                cur = src;
+            } else {
+                break;
+            }
+        }
+        if cur == playback_term_id {
+            if let Some(uid) = candidate_fu {
+                chain_fu_id = Some(uid);
+                break;
+            }
+        }
+    }
+
+    let feature_unit_id = chain_fu_id
+        .or_else(|| {
+            feature_units
+                .iter()
+                .find(|&&(_, src)| src == playback_term_id)
+                .map(|&(uid, _)| uid)
+        })
         .or_else(|| {
             playback_out_terminals.iter().find_map(|&(_, out_src)| {
-                feature_units.iter().find(|&&(uid, _)| uid == out_src)
+                feature_units.iter().find(|&&(uid, _)| uid == out_src).map(|&(uid, _)| uid)
             })
-        })
-        .map(|&(uid, _)| uid);
+        });
+
+    let volume_feature = feature_unit_id.and_then(|uid| {
+        volume_features
+            .iter()
+            .find(|(vid, _, _, _)| *vid == uid)
+            .map(|(vid, ac_if, ver, chs)| UacVolumeFeature {
+                unit_id: *vid,
+                ac_interface: *ac_if,
+                uac_version: *ver,
+                channels: chs.clone(),
+            })
+    });
 
     Some(UacDeviceConfig {
         uac_version: final_version,
         ac_interface: ac_interface.unwrap_or(0),
         clock_source_id,
         feature_unit_id,
+        volume_feature,
         playback_alts,
     })
 }
@@ -629,47 +747,86 @@ pub struct UacVolumeRange {
     pub res_q88: u16,
 }
 
-/// Mem-parse respons `RANGE` (UAC2 `bRequest = 0x02`, `FU_VOLUME_CONTROL = 0x02`) dari Feature Unit DAC.
-pub fn parse_uac2_volume_range(buf: &[u8]) -> Option<UacVolumeRange> {
-    if buf.len() < 8 {
-        return None;
+/// Mem-parse seluruh sub-rentang respons `RANGE` (UAC2 `bRequest = 0x02`, `FU_VOLUME_CONTROL = 0x02`).
+pub fn parse_uac2_volume_ranges(buf: &[u8]) -> Vec<UacVolumeRange> {
+    if buf.len() < 2 {
+        return Vec::new();
     }
     let count = u16::from_le_bytes([buf[0], buf[1]]) as usize;
-    if count == 0 {
-        return None;
+    let mut out = Vec::with_capacity(count.min(16));
+    for i in 0..count.min(16) {
+        let off = 2 + i * 6;
+        if off + 6 > buf.len() {
+            break;
+        }
+        let min_q88 = i16::from_le_bytes([buf[off], buf[off + 1]]);
+        let max_q88 = i16::from_le_bytes([buf[off + 2], buf[off + 3]]);
+        let res_q88 = u16::from_le_bytes([buf[off + 4], buf[off + 5]]).max(1);
+        if min_q88 != i16::MIN && max_q88 >= min_q88 {
+            out.push(UacVolumeRange {
+                min_q88,
+                max_q88,
+                res_q88,
+            });
+        }
     }
-    let min_q88 = i16::from_le_bytes([buf[2], buf[3]]);
-    let max_q88 = i16::from_le_bytes([buf[4], buf[5]]);
-    let res_q88 = u16::from_le_bytes([buf[6], buf[7]]).max(1);
-    if max_q88 <= min_q88 {
-        return None;
+    out
+}
+
+/// Mem-parse sub-rentang pertama respons `RANGE` UAC2.
+pub fn parse_uac2_volume_range(buf: &[u8]) -> Option<UacVolumeRange> {
+    parse_uac2_volume_ranges(buf).into_iter().next()
+}
+
+/// Membulatkan nilai Q8.8 ke bawah sesuai langkah resolusi (`res_q88`) pada daftar sub-rentang DAC.
+pub fn snap_uac_q88_to_ranges(target_q88: i16, ranges: &[UacVolumeRange]) -> Option<i16> {
+    ranges
+        .iter()
+        .filter(|r| r.min_q88 <= target_q88)
+        .map(|r| {
+            let clamped = (target_q88 as i32).clamp(r.min_q88 as i32, r.max_q88 as i32);
+            let step = (r.res_q88 as i32).max(1);
+            (r.min_q88 as i32 + ((clamped - r.min_q88 as i32) / step) * step) as i16
+        })
+        .max()
+        .or_else(|| ranges.iter().map(|r| r.min_q88).min())
+}
+
+/// Memetakan slider volume linier (`0.0..=1.0`) secara linier dalam dB (seperti BitChord/Mornye:
+/// lantai `-80 dB` s/d `min(max_db, 0 dB)`) lalu membulatkan presisi ke langkah resolusi chip DAC.
+pub fn volume_linear_to_uac_q88_multi(vol: f32, ranges: &[UacVolumeRange]) -> i16 {
+    let Some(min_q88) = ranges.iter().map(|r| r.min_q88).min() else {
+        return 0;
+    };
+    let max_q88 = ranges
+        .iter()
+        .map(|r| r.max_q88)
+        .max()
+        .unwrap_or(0)
+        .min(0);
+    let v = vol.clamp(0.0, 1.0) as f64;
+    if v <= 0.001 {
+        return min_q88;
     }
-    Some(UacVolumeRange {
-        min_q88,
-        max_q88,
-        res_q88,
-    })
+    if v >= 0.999 {
+        return snap_uac_q88_to_ranges(max_q88, ranges).unwrap_or(max_q88);
+    }
+    let min_db = min_q88 as f64 / 256.0;
+    let max_db = max_q88 as f64 / 256.0;
+    let floor_db = min_db.max(-80.0);
+    let target_db = if max_db <= floor_db {
+        min_db
+    } else {
+        floor_db + v * (max_db - floor_db)
+    };
+    let target_q88 = (target_db * 256.0).floor().clamp(min_q88 as f64, max_q88 as f64) as i16;
+    snap_uac_q88_to_ranges(target_q88, ranges).unwrap_or(target_q88)
 }
 
 /// Memetakan slider volume linier aplikasi (`0.0..=1.0`) ke nilai UAC Q8.8 (`1/256 dB`) sesuai
 /// rentang & langkah resolusi chip DAC tanpa memodifikasi sampel PCM sedikit pun.
 pub fn volume_linear_to_uac_q88(vol: f32, range: UacVolumeRange) -> i16 {
-    let v = vol.clamp(0.0, 1.0);
-    if v <= 0.001 {
-        return range.min_q88;
-    }
-    if v >= 0.999 {
-        return range.max_q88;
-    }
-    // Kurva logaritmik perseptual (~60 dB rentang dinamis di bawah max_q88)
-    let span_q88 = (range.max_q88 as i32 - range.min_q88 as i32).max(1);
-    let target_db_drop = -60.0 * (1.0 - v.powf(0.42)) as f64;
-    let desired = (range.max_q88 as f64 + target_db_drop * 256.0)
-        .round()
-        .clamp(range.min_q88 as f64, range.max_q88 as f64) as i32;
-    let step = (range.res_q88 as i32).max(1);
-    let snapped = range.min_q88 as i32 + ((desired - range.min_q88 as i32) / step) * step;
-    snapped.clamp(range.min_q88 as i32, range.min_q88 as i32 + span_q88) as i16
+    volume_linear_to_uac_q88_multi(vol, &[range])
 }
 
 /// Konversi slider volume linier (`0.0..=1.0`) menjadi gain PCM software perseptual (taper logaritmik ~48 dB)
@@ -843,5 +1000,30 @@ mod tests {
 
         let cfg = parse_uac_descriptors(&raw).unwrap();
         assert_eq!(cfg.feature_unit_id, Some(9), "harus pilih Feature Unit Headphone (9), bukan Mic (5)!");
+        let vf = cfg.volume_feature.expect("harus mendeteksi volume_feature pada FU 9");
+        assert_eq!(vf.unit_id, 9);
+        assert_eq!(vf.channels, vec![0]);
+
+        // Tes dongle dengan per-channel volume L/R ([1, 2]) saja (bmaControls[0]=0x03 mute-only, [1]=[2]=0x0C volume R/W)
+        let mut raw_lr = Vec::new();
+        raw_lr.extend_from_slice(&[9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0]);
+        raw_lr.extend_from_slice(&[8, 0x24, 0x0A, 41, 0x01, 0x03, 0, 0]);
+        raw_lr.extend_from_slice(&[17, 0x24, 0x02, 1, 0x01, 0x01, 0, 41, 2, 3, 0, 0, 0, 0, 0, 0, 0]);
+        raw_lr.extend_from_slice(&[
+            18, 0x24, 0x06, 2, 1,
+            0x03, 0, 0, 0, // ch 0: mute only, NO volume
+            0x0C, 0, 0, 0, // ch 1 (L): volume R/W
+            0x0C, 0, 0, 0, // ch 2 (R): volume R/W
+            0,
+        ]);
+        raw_lr.extend_from_slice(&[12, 0x24, 0x03, 3, 0x02, 0x03, 0, 2, 41, 0, 0, 0]);
+        raw_lr.extend_from_slice(&[9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0]);
+        raw_lr.extend_from_slice(&[16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 3, 0, 0, 0, 0]);
+        raw_lr.extend_from_slice(&[6, 0x24, 0x02, 1, 3, 24]);
+        raw_lr.extend_from_slice(&[7, 0x05, 0x01, 0x05, 200, 0, 1]);
+        let cfg_lr = parse_uac_descriptors(&raw_lr).unwrap();
+        let vf_lr = cfg_lr.volume_feature.expect("harus mendeteksi per-channel L/R volume");
+        assert_eq!(vf_lr.unit_id, 2);
+        assert_eq!(vf_lr.channels, vec![1, 2]);
     }
 }
