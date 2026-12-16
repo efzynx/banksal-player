@@ -77,6 +77,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.ui.DockTab
+import id.banksal.player.ui.DownloadStage
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.MainViewModel
 import id.banksal.player.ui.SettingsSubpage
@@ -373,6 +374,7 @@ private fun BanksalRootApp(
                         onClearCache = vm::clearCache,
                         onInspectTrack = vm::inspectTrack,
                         onEnqueueNext = vm::enqueueNext,
+                        onDismissDownload = vm::dismissDownloadTask,
                     )
 
                     DockTab.SETTINGS -> SettingsScreen(
@@ -417,8 +419,10 @@ private fun BanksalRootApp(
                     onNext = vm::nextTrack,
                 )
             }
+            val activeOfflineDownloads = state.offlineDownloads.count { it.stage != DownloadStage.FAILED }
             FloatingBottomDock(
                 activeTab = state.dockTab,
+                offlineDownloadingCount = activeOfflineDownloads,
                 onSelect = vm::setDockTab,
             )
         }
@@ -562,6 +566,7 @@ private fun FloatingMiniPlayer(
 @Composable
 private fun FloatingBottomDock(
     activeTab: DockTab,
+    offlineDownloadingCount: Int = 0,
     onSelect: (DockTab) -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -588,8 +593,9 @@ private fun FloatingBottomDock(
             )
             DockKeycapItem(
                 icon = Icons.Rounded.OfflinePin,
-                label = str.navOffline,
+                label = if (offlineDownloadingCount > 0) "${str.navOffline} ($offlineDownloadingCount)" else str.navOffline,
                 active = activeTab == DockTab.OFFLINE,
+                showSpinner = offlineDownloadingCount > 0,
                 onClick = { onSelect(DockTab.OFFLINE) },
                 modifier = Modifier.weight(1f),
             )
@@ -609,6 +615,7 @@ private fun DockKeycapItem(
     icon: ImageVector,
     label: String,
     active: Boolean,
+    showSpinner: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -627,12 +634,20 @@ private fun DockKeycapItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) c.accent else c.soft,
-                modifier = Modifier.size(18.dp),
-            )
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    color = if (active) c.accent else c.vault,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) c.accent else c.soft,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             Spacer(Modifier.width(6.dp))
             Text(
                 text = label,

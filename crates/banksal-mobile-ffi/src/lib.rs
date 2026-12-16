@@ -135,9 +135,12 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
         existing.clone()
     } else {
         let rt = Arc::new(tokio::runtime::Runtime::new().context("tokio runtime")?);
-        let public_music_banksal = PathBuf::from("/storage/emulated/0/Music/banksal");
+        // Android 11+ Scoped Storage melarang POSIX write langsung ke /storage/emulated/0/Music/banksal (EPERM).
+        // Rust menulis ke staging internal aplikasi terlebih dahulu, lalu Kotlin mengekspor ke Music/banksal/
+        // via MediaStore.Audio.Media dan memperbarui path SQLite ke berkas publik.
+        let staging_audio_dir = data_dir.join("offline_staging");
         let store = Arc::new(
-            LocalStore::open_in_with_audio_dir(&data_dir, &public_music_banksal)
+            LocalStore::open_in_with_audio_dir(&data_dir, &staging_audio_dir)
                 .context("buka SQLite lokal")?,
         );
         let settings = store.load_settings().unwrap_or_default();
@@ -1302,10 +1305,15 @@ pub fn op_list_offline() -> String {
     };
     let entries = core.store.list_cached_tracks().unwrap_or_default();
     let total_bytes: i64 = entries.iter().map(|c| c.size_bytes.max(0)).sum();
+    let display_dir = entries
+        .first()
+        .and_then(|e| std::path::Path::new(&e.local_path).parent())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "/storage/emulated/0/Music/banksal".to_string());
     ok_json(OfflinePayload {
         entries,
         total_bytes,
-        cache_dir: core.store.cache_dir_display(),
+        cache_dir: display_dir,
     })
 }
 

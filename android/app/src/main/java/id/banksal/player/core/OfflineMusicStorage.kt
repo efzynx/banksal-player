@@ -40,7 +40,7 @@ object OfflineMusicStorage {
     fun exportToPublicMusicBanksal(context: Context, localPath: String, track: PlayerTrack): String? {
         val srcFile = File(localPath)
         if (!srcFile.isFile) return null
-        if (localPath.contains("/Music/$PUBLIC_SUBDIR/")) {
+        if (localPath.startsWith("/storage/emulated/0/Music/$PUBLIC_SUBDIR/")) {
             return localPath
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -95,8 +95,8 @@ object OfflineMusicStorage {
                     resolvedPath = cur.getString(0)
                 }
             }
-            val finalPath = resolvedPath?.takeIf { File(it).isFile }
-                ?: "/storage/emulated/0/Music/$PUBLIC_SUBDIR/${srcFile.name}".takeIf { File(it).isFile }
+            val finalPath = resolvedPath?.takeIf { File(it).isFile && File(it).canRead() }
+                ?: "/storage/emulated/0/Music/$PUBLIC_SUBDIR/${srcFile.name}".takeIf { File(it).isFile && File(it).canRead() }
             if (finalPath != null) {
                 srcFile.delete()
             }

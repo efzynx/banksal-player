@@ -34,6 +34,13 @@ import kotlinx.coroutines.launch
 enum class DockTab { BROWSE, OFFLINE, SETTINGS }
 enum class BrowseTab { TRACKS, ARTISTS, ALBUMS }
 enum class SettingsSubpage { ROOT, AUDIO, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
+enum class DownloadStage { DOWNLOADING, EXPORTING, FAILED }
+
+data class OfflineDownloadTask(
+    val track: PlayerTrack,
+    val stage: DownloadStage,
+    val errorMessage: String? = null,
+)
 
 data class DetailSheetState(
     val title: String,
@@ -74,6 +81,7 @@ data class MainUiState(
 
     // Offline & DAC
     val offlineEntries: List<CachedTrackEntry> = emptyList(),
+    val offlineDownloads: List<OfflineDownloadTask> = emptyList(),
     val offlineTotalBytes: Long = 0L,
     val cacheDir: String = "",
     val dacDevices: List<DacDeviceInfo> = emptyList(),
@@ -855,14 +863,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun dismissDownloadTask(trackId: String) {
+        _ui.update { s ->
+            s.copy(offlineDownloads = s.offlineDownloads.filterNot { it.track.id == trackId })
+        }
+    }
+
     fun toggleCache(track: PlayerTrack) {
         if (track.id.startsWith("local::")) return
+        val isAlreadyActive = _ui.value.offlineDownloads.any {
+            it.track.id == track.id && it.stage != DownloadStage.FAILED
+        }
+        if (isAlreadyActive) return
+
         val existingPath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
-        _ui.update { it.copy(statusMessage = "Memproses penyimpanan offline ${track.title}...") }
+        val willDownload = existingPath == null && !_ui.value.cachedTrackIds.contains(track.id)
+
+        if (willDownload) {
+            _ui.update { s ->
+                val cleaned = s.offlineDownloads.filterNot { it.track.id == track.id }
+                s.copy(
+                    offlineDownloads = cleaned + OfflineDownloadTask(track, DownloadStage.DOWNLOADING),
+                    statusMessage = "Mengunduh ${track.title} untuk offline...",
+                )
+            }
+        } else {
+            _ui.update { it.copy(statusMessage = "Menghapus ${track.title} dari offline...") }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.toggleCache(track)
                 .onSuccess { cached ->
                     if (cached) {
+                        _ui.update { s ->
+                            s.copy(
+                                offlineDownloads = s.offlineDownloads.map {
+                                    if (it.track.id == track.id) it.copy(stage = DownloadStage.EXPORTING) else it
+                                },
+                            )
+                        }
                         val savedPath = BanksalNativeBridge.getCachedTrackPath(track.id)
                         if (!savedPath.isNullOrBlank()) {
                             val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
@@ -878,14 +917,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
                     }
                     refreshOffline()
-                    _ui.update {
-                        it.copy(
-                            statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari penyimpanan offline."
+                    _ui.update { s ->
+                        s.copy(
+                            offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id },
+                            statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari penyimpanan offline.",
                         )
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = "Gagal menyimpan offline: ${err.message}") }
+                    _ui.update { s ->
+                        val nextTasks = if (willDownload) {
+                            val exists = s.offlineDownloads.any { it.track.id == track.id }
+                            if (exists) {
+                                s.offlineDownloads.map {
+                                    if (it.track.id == track.id) {
+                                        it.copy(stage = DownloadStage.FAILED, errorMessage = err.message)
+                                    } else it
+                                }
+                            } else {
+                                s.offlineDownloads + OfflineDownloadTask(track, DownloadStage.FAILED, err.message)
+                            }
+                        } else {
+                            s.offlineDownloads.filterNot { it.track.id == track.id }
+                        }
+                        s.copy(
+                            offlineDownloads = nextTasks,
+                            statusMessage = "Gagal menyimpan offline: ${err.message}",
+                        )
+                    }
                 }
         }
     }
