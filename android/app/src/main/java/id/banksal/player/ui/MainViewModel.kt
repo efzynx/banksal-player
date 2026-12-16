@@ -81,6 +81,8 @@ data class MainUiState(
     val player: PlayerStatePayload = PlayerStatePayload(),
     val lyrics: List<LyricLine> = emptyList(),
     val plainLyrics: String = "",
+    val lyricsSource: String = "",
+    val lyricsLoading: Boolean = false,
     val lyricsTrackId: String = "",
 ) {
     val loggedIn: Boolean get() = account != null
@@ -555,10 +557,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (album.scope == "local") {
-            val tracks = _ui.value.localTracks.filter {
-                it.album.equals(album.album, ignoreCase = true) &&
-                    it.artist.equals(album.artist, ignoreCase = true)
-            }
+            val tracks = _ui.value.localTracks
+                .filter {
+                    it.album.equals(album.album, ignoreCase = true) &&
+                        it.artist.equals(album.artist, ignoreCase = true)
+                }
+                .sortedWith(compareBy<PlayerTrack>({ it.discNo }, { it.trackNo }, { it.title.lowercase() }))
             _ui.update {
                 it.copy(detailSheet = DetailSheetState(album.album, album.artist, tracks, false))
             }
@@ -594,9 +598,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        val localMatches = _ui.value.localTracks.filter {
-            it.artist.equals(artist.artist, ignoreCase = true)
-        }
+        val localMatches = _ui.value.localTracks
+            .filter { it.artist.equals(artist.artist, ignoreCase = true) }
+            .sortedWith(compareBy<PlayerTrack>({ it.album.lowercase() }, { it.discNo }, { it.trackNo }, { it.title.lowercase() }))
         val sc = _ui.value.scope
         if (sc == "local" || _ui.value.account == null) {
             _ui.update {
@@ -754,15 +758,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fetchLyricsForTrack(trackId: String) {
+        _ui.update {
+            it.copy(
+                lyrics = emptyList(),
+                plainLyrics = "",
+                lyricsSource = "",
+                lyricsLoading = true,
+                lyricsTrackId = trackId,
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.fetchLyrics(trackId).onSuccess { lyr ->
-                _ui.update {
-                    it.copy(
-                        lyrics = lyr.lines,
-                        plainLyrics = lyr.text,
-                        lyricsTrackId = trackId,
-                    )
-                }
+            val res = BanksalNativeBridge.fetchLyrics(trackId).getOrNull()
+            _ui.update {
+                if (it.lyricsTrackId != trackId) it
+                else it.copy(
+                    lyrics = res?.lines.orEmpty(),
+                    plainLyrics = res?.text.orEmpty(),
+                    lyricsSource = res?.source.orEmpty(),
+                    lyricsLoading = false,
+                )
             }
         }
     }

@@ -115,6 +115,7 @@ fun NowPlayingSheet(
     onPlayQueueIndex: (Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val player = state.player
     val track = player.currentTrack
     val snap = player.snapshot
@@ -296,7 +297,7 @@ fun NowPlayingSheet(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = track?.title?.ifBlank { "Belum ada lagu" } ?: "Belum ada lagu",
+                                text = track?.title?.ifBlank { str.noTrackYet } ?: str.noTrackYet,
                                 color = c.ink,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -305,8 +306,8 @@ fun NowPlayingSheet(
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = track?.artist?.ifBlank { "Pilih lagu dari Jelajah atau Offline" }
-                                    ?: "Pilih lagu dari Jelajah atau Offline",
+                                text = track?.artist?.ifBlank { str.pickTrackHint }
+                                    ?: str.pickTrackHint,
                                 color = c.soft,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -694,6 +695,7 @@ private fun QueuePanel(
     onPrev: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val queue = state.player.queue
     val activeIdx = state.player.queueIndex
 
@@ -704,19 +706,19 @@ private fun QueuePanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text("Antrean Pemutaran", color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                Text("${queue.size} lagu dalam antrean", color = c.soft, fontSize = 12.sp)
+                Text(str.playbackQueueTitle, color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Text(str.tracksInQueue(queue.size), color = c.soft, fontSize = 12.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RoundIconButton(
                     icon = Icons.Rounded.Lyrics,
-                    contentDescription = "Buka lirik",
+                    contentDescription = str.lyricsTitle,
                     onClick = onSwitchToLyrics,
                     size = 36.dp,
                 )
                 RoundIconButton(
                     icon = Icons.Rounded.Close,
-                    contentDescription = "Kembali ke pemutar",
+                    contentDescription = str.closeDesc,
                     onClick = onBackToWheel,
                     size = 36.dp,
                 )
@@ -730,7 +732,7 @@ private fun QueuePanel(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Antrean masih kosong.", color = c.soft, fontSize = 13.sp)
+                Text(str.queueEmpty, color = c.soft, fontSize = 13.sp)
             }
         } else {
             LazyColumn(
@@ -825,6 +827,7 @@ private fun LyricsPanel(
     onPrev: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val track = state.player.currentTrack
     val lines = state.lyrics
     val plain = state.plainLyrics
@@ -852,7 +855,7 @@ private fun LyricsPanel(
             CoverThumb(coverPath = coverPath, size = 44.dp, cornerRadius = 11.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track?.title ?: "Lirik",
+                    text = track?.title ?: str.lyricsTitle,
                     color = c.ink,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -860,8 +863,14 @@ private fun LyricsPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = track?.artist ?: "",
-                    color = c.soft,
+                    text = buildString {
+                        append(track?.artist.orEmpty())
+                        if (state.lyricsSource.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(state.lyricsSource)
+                        }
+                    },
+                    color = if (state.lyricsSource.isNotBlank()) c.vault else c.soft,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -955,6 +964,29 @@ private fun LyricsPanel(
                     }
                 }
 
+                state.lyricsLoading -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(28.dp),
+                            color = c.accent,
+                            strokeWidth = 2.5.dp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = str.lyricsSearching,
+                            color = c.soft,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+
                 else -> {
                     Column(
                         modifier = Modifier
@@ -971,7 +1003,7 @@ private fun LyricsPanel(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Lirik belum tersedia untuk lagu ini",
+                            text = str.lyricsNotAvailable,
                             color = c.soft,
                             fontSize = 13.5.sp,
                             textAlign = TextAlign.Center,
@@ -1046,10 +1078,11 @@ fun AudioPipelineModalCard(
     onOpenAudioSettings: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val modeLabel = when {
-        snapshot.directExclusiveActive -> "Bit-Perfect USB Direct"
-        snapshot.bitPerfectActive -> "Bit-Perfect Exclusive"
-        else -> "Shared"
+        snapshot.directExclusiveActive -> str.bitPerfectUsbDirect
+        snapshot.bitPerfectActive -> str.bitPerfectExclusive
+        else -> str.sharedMode
     }
     BanksalCard(
         modifier = Modifier
@@ -1100,35 +1133,35 @@ fun AudioPipelineModalCard(
             HorizontalDivider(color = c.border)
 
             PipelineSpecRow(
-                label = "Sumber",
+                label = str.pipelineSource,
                 value = "${snapshot.codecName} · ${snapshot.sourceBitDepth}-bit / ${formatHzKhz(snapshot.sampleRate)} · ${snapshot.channels}ch",
             )
             PipelineSpecRow(
-                label = "Bitrate PCM",
+                label = str.pipelineBitrate,
                 value = if (snapshot.pcmDataRateKbps > 0) "${snapshot.pcmDataRateKbps} kbps (PCM Uncompressed)" else "—",
             )
             PipelineSpecRow(
-                label = "Output HAL",
+                label = str.pipelineOutputHal,
                 value = "${snapshot.outputApi} · ${snapshot.outputDevice.ifBlank { "Auto" }} · ${formatHzKhz(snapshot.outputSampleRate)} · ${snapshot.outputFormat}",
                 highlight = snapshot.bitPerfectActive,
             )
             PipelineSpecRow(
-                label = "Resampling",
+                label = str.pipelineResampling,
                 value = if (snapshot.resampling) {
-                    "Aktif (${formatHzKhz(snapshot.sampleRate)} → ${formatHzKhz(snapshot.outputSampleRate)})"
+                    str.pipelineActiveResampling(formatHzKhz(snapshot.sampleRate), formatHzKhz(snapshot.outputSampleRate))
                 } else {
-                    "Tidak (1:1 Native ${formatHzKhz(snapshot.outputSampleRate)})"
+                    str.pipelineNoResampling(formatHzKhz(snapshot.outputSampleRate))
                 },
                 highlight = !snapshot.resampling && snapshot.outputSampleRate > 0,
             )
             PipelineSpecRow(
-                label = "Mixer OS",
+                label = str.pipelineOsMixer,
                 value = snapshot.osMixerStatus,
                 highlight = snapshot.bitPerfectActive,
             )
-            PipelineSpecRow(label = "Volume", value = snapshot.volumeStatus)
+            PipelineSpecRow(label = str.pipelineVolume, value = snapshot.volumeStatus)
             PipelineSpecRow(
-                label = "Buffer",
+                label = str.pipelineBuffer,
                 value = "${snapshot.bufferMs} ms (${snapshot.bufferFrames} frames)",
             )
 
@@ -1153,7 +1186,7 @@ fun AudioPipelineModalCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Atur Audio & USB DAC", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(str.openAudioSettingsBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

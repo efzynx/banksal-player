@@ -490,6 +490,8 @@ pub struct AppSettings {
     pub local_music_folder: String,
     pub local_skip_short_enabled: bool,
     pub local_min_duration_secs: u32,
+    pub language: String,
+    pub auto_lyrics_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -520,6 +522,8 @@ impl Default for AppSettings {
             local_music_folder: "/storage/emulated/0/Music".to_string(),
             local_skip_short_enabled: true,
             local_min_duration_secs: 45,
+            language: "system".to_string(),
+            auto_lyrics_enabled: true,
         }
     }
 }

@@ -516,6 +516,14 @@ impl AudioEngine {
         });
     }
 
+    /// Menandai mesin audio sedang memuat track baru secara sinkron (sebelum request HTTP selesai)
+    /// agar supervisor antrean tidak pernah memicu auto-advance ganda dari status `Ended` lama.
+    pub fn mark_loading(&self) {
+        self.shared.set_status(PlaybackStatus::Loading);
+        self.shared.position_ms.store(0, Ordering::Relaxed);
+        self.shared.set_error(None);
+    }
+
     pub fn pause(&self) {
         let _ = self.tx.send(EngineCmd::Pause);
     }

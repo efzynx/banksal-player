@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::models::{AppSettings, CachedTrackEntry, PlayerTrack, SavedAccount};
+use crate::models::{AppSettings, CachedTrackEntry, LyricLine, PlayerTrack, SavedAccount};
 
 /// Penyimpanan lokal SQLite + folder cache audio/cover offline (`banksal-core`).
 pub struct LocalStore {
@@ -56,6 +56,13 @@ impl LocalStore {
                  local_path TEXT NOT NULL,
                  size_bytes INTEGER NOT NULL,
                  cached_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS cached_lyrics (
+                 track_key TEXT PRIMARY KEY,
+                 source TEXT NOT NULL,
+                 lines_json TEXT NOT NULL,
+                 plain_text TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )?;
 
@@ -300,6 +307,47 @@ impl LocalStore {
         } else {
             Ok(None)
         }
+    }
+
+    pub fn get_cached_lyrics(&self, track_key: &str) -> Result<Option<(Vec<LyricLine>, String, String)>> {
+        let conn = self.conn.lock().expect("lock store");
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT source, lines_json, plain_text FROM cached_lyrics WHERE track_key = ?1",
+                params![track_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        match row {
+            Some((source, lines_json, plain_text)) => {
+                let lines: Vec<LyricLine> = serde_json::from_str(&lines_json).unwrap_or_default();
+                Ok(Some((lines, plain_text, source)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_cached_lyrics(
+        &self,
+        track_key: &str,
+        source: &str,
+        lines: &[LyricLine],
+        plain_text: &str,
+    ) -> Result<()> {
+        let lines_json = serde_json::to_string(lines)?;
+        let now = now_epoch();
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO cached_lyrics(track_key, source, lines_json, plain_text, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(track_key) DO UPDATE SET
+               source = excluded.source,
+               lines_json = excluded.lines_json,
+               plain_text = excluded.plain_text,
+               updated_at = excluded.updated_at",
+            params![track_key, source, lines_json, plain_text, now],
+        )?;
+        Ok(())
     }
 }
 
