@@ -596,6 +596,57 @@ pub fn decode_uac_feedback(buf: &[u8], is_high_speed: bool) -> Option<f64> {
     }
 }
 
+/// Rentang kontrol volume hardware pada USB Audio Class Feature Unit (format signed Q8.8: 1/256 dB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UacVolumeRange {
+    pub min_q88: i16,
+    pub max_q88: i16,
+    pub res_q88: u16,
+}
+
+/// Mem-parse respons `RANGE` (UAC2 `bRequest = 0x02`, `FU_VOLUME_CONTROL = 0x02`) dari Feature Unit DAC.
+pub fn parse_uac2_volume_range(buf: &[u8]) -> Option<UacVolumeRange> {
+    if buf.len() < 8 {
+        return None;
+    }
+    let count = u16::from_le_bytes([buf[0], buf[1]]) as usize;
+    if count == 0 {
+        return None;
+    }
+    let min_q88 = i16::from_le_bytes([buf[2], buf[3]]);
+    let max_q88 = i16::from_le_bytes([buf[4], buf[5]]);
+    let res_q88 = u16::from_le_bytes([buf[6], buf[7]]).max(1);
+    if max_q88 <= min_q88 {
+        return None;
+    }
+    Some(UacVolumeRange {
+        min_q88,
+        max_q88,
+        res_q88,
+    })
+}
+
+/// Memetakan slider volume linier aplikasi (`0.0..=1.0`) ke nilai UAC Q8.8 (`1/256 dB`) sesuai
+/// rentang & langkah resolusi chip DAC tanpa memodifikasi sampel PCM sedikit pun.
+pub fn volume_linear_to_uac_q88(vol: f32, range: UacVolumeRange) -> i16 {
+    let v = vol.clamp(0.0, 1.0);
+    if v <= 0.001 {
+        return range.min_q88;
+    }
+    if v >= 0.999 {
+        return range.max_q88;
+    }
+    // Kurva logaritmik perseptual (~60 dB rentang dinamis di bawah max_q88)
+    let span_q88 = (range.max_q88 as i32 - range.min_q88 as i32).max(1);
+    let target_db_drop = -60.0 * (1.0 - v.powf(0.42)) as f64;
+    let desired = (range.max_q88 as f64 + target_db_drop * 256.0)
+        .round()
+        .clamp(range.min_q88 as f64, range.max_q88 as f64) as i32;
+    let step = (range.res_q88 as i32).max(1);
+    let snapped = range.min_q88 as i32 + ((desired - range.min_q88 as i32) / step) * step;
+    snapped.clamp(range.min_q88 as i32, range.min_q88 as i32 + span_q88) as i16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,5 +746,25 @@ mod tests {
         let raw_hs = (5.5125_f64 * 65536.0).round() as u32;
         let decoded = decode_uac_feedback(&raw_hs.to_le_bytes(), true).unwrap();
         assert!((decoded - 5.5125).abs() < 0.001);
+    }
+
+    #[test]
+    fn parses_uac2_feature_unit_volume_range_and_maps_perceptual_q88() {
+        // 1 subrange: min = -64 dB (-16384), max = 0 dB (0), res = 0.5 dB (128)
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&(-16384i16).to_le_bytes());
+        buf.extend_from_slice(&(0i16).to_le_bytes());
+        buf.extend_from_slice(&128u16.to_le_bytes());
+        let range = parse_uac2_volume_range(&buf).unwrap();
+        assert_eq!(range.min_q88, -16384);
+        assert_eq!(range.max_q88, 0);
+        assert_eq!(range.res_q88, 128);
+
+        assert_eq!(volume_linear_to_uac_q88(0.0, range), -16384);
+        assert_eq!(volume_linear_to_uac_q88(1.0, range), 0);
+        let mid = volume_linear_to_uac_q88(0.5, range);
+        assert!(mid > -16384 && mid < 0);
+        assert_eq!((mid - range.min_q88).rem_euclid(128), 0);
     }
 }

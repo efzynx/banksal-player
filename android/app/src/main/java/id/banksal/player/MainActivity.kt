@@ -18,8 +18,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,24 +36,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +105,7 @@ import id.banksal.player.ui.screens.NowPlayingSheet
 import id.banksal.player.ui.screens.OfflineScreen
 import id.banksal.player.ui.screens.ProfileScreen
 import id.banksal.player.ui.screens.SettingsScreen
+import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
 
@@ -127,6 +141,7 @@ private fun SystemBarsSync() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun BanksalRootApp(
     state: MainUiState,
@@ -137,6 +152,8 @@ private fun BanksalRootApp(
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var batteryOptIgnored by remember { mutableStateOf(OfflineMusicStorage.isIgnoringBatteryOptimizations(ctx)) }
+    var profileMenuOpen by remember { mutableStateOf(false) }
+    var colorSchemeMenuOpen by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -194,9 +211,13 @@ private fun BanksalRootApp(
         }
     }
 
-    fun toggleThemeQuick() {
-        val currentlyDark = c.isDark
-        vm.updateSettings { it.copy(theme = if (currentlyDark) "light" else "dark") }
+    fun cycleThemeMode() {
+        val nextTheme = when (state.settings.theme) {
+            "dark" -> "light"
+            "light" -> "system"
+            else -> "dark"
+        }
+        vm.updateSettings { it.copy(theme = nextTheme) }
     }
 
     BackHandler(
@@ -246,6 +267,7 @@ private fun BanksalRootApp(
         DockTab.SETTINGS -> when (state.settingsSubpage) {
             SettingsSubpage.ROOT -> str.navSettings
             SettingsSubpage.AUDIO -> str.settingsAudioTitle
+            SettingsSubpage.EQUALIZER -> "Equalizer 10-Band"
             SettingsSubpage.PIPELINE -> str.settingsPipelineTitle
             SettingsSubpage.LOCAL -> str.settingsLocalTitle
             SettingsSubpage.APPEARANCE -> str.settingsAppearanceTitle
@@ -303,30 +325,253 @@ private fun BanksalRootApp(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                RoundIconButton(
-                    icon = Icons.Rounded.Person,
-                    contentDescription = "Profil & Vault",
-                    onClick = { vm.setProfileOpen(true) },
-                    size = 38.dp,
-                )
-                RoundIconButton(
-                    icon = if (c.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    contentDescription = "Ganti tema",
-                    onClick = ::toggleThemeQuick,
-                    size = 38.dp,
-                )
-                RoundIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Muat ulang",
-                    onClick = {
-                        when (state.dockTab) {
-                            DockTab.BROWSE -> vm.refreshLibrary()
-                            DockTab.OFFLINE -> vm.refreshOffline()
-                            DockTab.SETTINGS -> vm.refreshDacDevices()
+                // ── Quick Profile Switcher Overlay Button ────────────────────
+                Box {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Person,
+                        contentDescription = if (str.isIndonesian) "Pilih Profil" else "Switch Profile",
+                        onClick = {
+                            vm.refreshSavedAccounts()
+                            profileMenuOpen = true
+                        },
+                        size = 38.dp,
+                    )
+                    DropdownMenu(
+                        expanded = profileMenuOpen,
+                        onDismissRequest = { profileMenuOpen = false },
+                        containerColor = c.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, c.borderSolid),
+                    ) {
+                        val activeAcct = state.account
+                        if (activeAcct != null) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = activeAcct.username.ifBlank { "BANKSAL" },
+                                    color = c.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${activeAcct.serverUrl} · ${activeAcct.tier}",
+                                    color = c.soft,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (str.isIndonesian) "Kelola Profil & Vault" else "Manage Profile & Vault",
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ManageAccounts,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                },
+                                onClick = {
+                                    profileMenuOpen = false
+                                    vm.setProfileOpen(true)
+                                },
+                            )
+                            HorizontalDivider(color = c.border)
                         }
-                    },
-                    size = 38.dp,
-                )
+
+                        if (state.savedAccounts.isNotEmpty()) {
+                            Text(
+                                text = if (str.isIndonesian) "AKUN TERSEDIA" else "ACCOUNTS",
+                                color = c.placeholder,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                            state.savedAccounts.forEach { acc ->
+                                val isCurrent = acc.id == state.account?.id
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = acc.username.ifBlank { acc.serverUrl },
+                                                color = if (isCurrent) c.vault else c.ink,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = acc.tier.ifBlank { acc.serverUrl },
+                                                color = c.soft,
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = c.vault,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        profileMenuOpen = false
+                                        if (!isCurrent) vm.switchAccount(acc.id)
+                                    },
+                                )
+                            }
+                            HorizontalDivider(color = c.border)
+                        }
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (str.isIndonesian) "Tambah Akun Lain" else "Add Account",
+                                    color = c.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    tint = c.soft,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                profileMenuOpen = false
+                                vm.setAddAccountOpen(true)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (str.isIndonesian) "Keluar" else "Sign Out",
+                                    color = c.error,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = null,
+                                    tint = c.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                profileMenuOpen = false
+                                vm.logout()
+                            },
+                        )
+                    }
+                }
+
+                // ── Theme Switcher (Tap: Dark → Light → Auto A | Long-Press: Skema Warna) ─
+                Box {
+                    val themeIcon = when (state.settings.theme) {
+                        "dark" -> Icons.Rounded.DarkMode
+                        "light" -> Icons.Rounded.LightMode
+                        else -> Icons.Rounded.BrightnessAuto
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = ::cycleThemeMode,
+                                onLongClick = { colorSchemeMenuOpen = true },
+                            ),
+                        shape = CircleShape,
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.borderSolid),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = themeIcon,
+                                contentDescription = if (str.isIndonesian) {
+                                    "Ganti tema (tahan untuk skema warna)"
+                                } else {
+                                    "Switch theme (hold for color scheme)"
+                                },
+                                tint = if (state.settings.theme == "system") c.accent else c.ink,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = colorSchemeMenuOpen,
+                        onDismissRequest = { colorSchemeMenuOpen = false },
+                        containerColor = c.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, c.borderSolid),
+                    ) {
+                        Text(
+                            text = if (str.isIndonesian) "SKEMA WARNA" else "COLOR SCHEME",
+                            color = c.placeholder,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                        AvailableColorSchemes.forEach { scheme ->
+                            val active = state.settings.colorScheme.equals(scheme.id, ignoreCase = true) ||
+                                (state.settings.colorScheme.isBlank() && scheme.id == "amber")
+                            val swatch = if (c.isDark) scheme.swatchDark else scheme.swatchLight
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (str.isIndonesian) scheme.labelId else scheme.labelEn,
+                                        color = if (active) c.accent else c.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch)
+                                            .border(1.dp, c.borderSolid, CircleShape),
+                                    )
+                                },
+                                trailingIcon = if (active) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    colorSchemeMenuOpen = false
+                                    vm.updateSettings { it.copy(colorScheme = scheme.id) }
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             // ── Status Message Toast Banner ─────────────────────────────────
@@ -367,8 +612,12 @@ private fun BanksalRootApp(
                 }
             }
 
-            // ── Active Tab Content ──────────────────────────────────────────
-            Box(modifier = Modifier.weight(1f)) {
+            // ── Active Tab Content dengan Gestur Tarik-untuk-Muat-Ulang ─────
+            PullToRefreshBox(
+                isRefreshing = state.isPullRefreshing,
+                onRefresh = { vm.pullToRefresh(state.dockTab) },
+                modifier = Modifier.weight(1f),
+            ) {
                 when (state.dockTab) {
                     DockTab.BROWSE -> BrowseScreen(
                         state = state,
@@ -419,7 +668,13 @@ private fun BanksalRootApp(
                         onTogglePlay = vm::togglePlay,
                         onStopPlayback = vm::stopPlayback,
                         onClearCache = vm::clearCache,
-                        onLogout = vm::logout,
+                        onSetEqEnabled = vm::setEqEnabled,
+                        onSetEqPreset = vm::setEqPreset,
+                        onSetEqPreamp = vm::setEqPreamp,
+                        onSetEqBand = vm::setEqBand,
+                        onStartSleepMinutes = vm::startSleepTimerMinutes,
+                        onStartSleepEndOfTrack = vm::startSleepTimerEndOfTrack,
+                        onCancelSleepTimer = vm::cancelSleepTimer,
                         isBatteryOptimizationIgnored = batteryOptIgnored,
                         onRequestBatteryOptimization = {
                             try {
@@ -467,12 +722,20 @@ private fun BanksalRootApp(
             NowPlayingSheet(
                 state = state,
                 onClose = { vm.setNowPlayingOpen(false) },
-                onToggleTheme = ::toggleThemeQuick,
+                onToggleTheme = ::cycleThemeMode,
                 onOpenAudioSettings = {
                     vm.setNowPlayingOpen(false)
                     vm.setDockTab(DockTab.SETTINGS)
                     vm.setSettingsSubpage(SettingsSubpage.AUDIO)
                 },
+                onOpenEqualizer = {
+                    vm.setNowPlayingOpen(false)
+                    vm.setDockTab(DockTab.SETTINGS)
+                    vm.setSettingsSubpage(SettingsSubpage.EQUALIZER)
+                },
+                onStartSleepMinutes = vm::startSleepTimerMinutes,
+                onStartSleepEndOfTrack = vm::startSleepTimerEndOfTrack,
+                onCancelSleepTimer = vm::cancelSleepTimer,
                 onTogglePlay = vm::togglePlay,
                 onNext = vm::nextTrack,
                 onPrev = vm::prevTrack,

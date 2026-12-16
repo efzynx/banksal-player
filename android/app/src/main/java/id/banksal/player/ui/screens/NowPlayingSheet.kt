@@ -40,10 +40,13 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -92,9 +95,11 @@ import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.formatHzKhz
 import id.banksal.player.core.formatMs
 import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.SleepTimerMode
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
@@ -111,6 +116,10 @@ fun NowPlayingSheet(
     onClose: () -> Unit,
     onToggleTheme: () -> Unit,
     onOpenAudioSettings: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
+    onStartSleepMinutes: (Int) -> Unit = {},
+    onStartSleepEndOfTrack: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -135,6 +144,7 @@ fun NowPlayingSheet(
     var panel by remember { mutableStateOf(NowPlayingPanel.WHEEL) }
     var utilityMode by remember { mutableStateOf(false) }
     var showPipelineModal by remember { mutableStateOf(false) }
+    var showSleepModal by remember { mutableStateOf(false) }
 
     val durationMs = snap.durationMs.coerceAtLeast(track?.durationMs ?: 0L).coerceAtLeast(1L)
     val livePosMs = snap.positionMs.coerceIn(0L, durationMs)
@@ -306,8 +316,59 @@ fun NowPlayingSheet(
                     }
                 }
 
+                // Sleep Timer button / countdown pill
+                if (state.sleepTimerMode == SleepTimerMode.OFF) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Bedtime,
+                        contentDescription = "Sleep Timer",
+                        onClick = { showSleepModal = true },
+                        size = 38.dp,
+                    )
+                } else {
+                    val sleepLabel = when (state.sleepTimerMode) {
+                        SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir" else "End"
+                        SleepTimerMode.COUNTDOWN -> {
+                            val m = state.sleepTimerRemainingSecs / 60
+                            val s = state.sleepTimerRemainingSecs % 60
+                            String.format(java.util.Locale.US, "%d:%02d", m, s)
+                        }
+                        SleepTimerMode.OFF -> ""
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clickable { showSleepModal = true },
+                        shape = RoundedCornerShape(18.dp),
+                        color = c.accentSoft,
+                        border = BorderStroke(1.dp, c.accentBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = "Sleep Timer",
+                                tint = c.accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = sleepLabel,
+                                color = c.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    }
+                }
+
                 RoundIconButton(
-                    icon = if (c.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    icon = when (state.settings.theme) {
+                        "dark" -> Icons.Rounded.DarkMode
+                        "light" -> Icons.Rounded.LightMode
+                        else -> Icons.Rounded.BrightnessAuto
+                    },
                     contentDescription = "Ganti tema",
                     onClick = onToggleTheme,
                     size = 38.dp,
@@ -565,6 +626,47 @@ fun NowPlayingSheet(
                         showPipelineModal = false
                         onOpenAudioSettings()
                     },
+                    onOpenEqualizer = {
+                        showPipelineModal = false
+                        onOpenEqualizer()
+                    },
+                )
+            }
+        }
+
+        // ── Sleep Timer Overlay Modal ────────────────────────────────────────
+        AnimatedVisibility(
+            visible = showSleepModal,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showSleepModal = false }
+                    .padding(horizontal = 20.dp, vertical = 68.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                SleepTimerModalCard(
+                    mode = state.sleepTimerMode,
+                    remainingSecs = state.sleepTimerRemainingSecs,
+                    onSelectMinutes = { mins ->
+                        onStartSleepMinutes(mins)
+                        showSleepModal = false
+                    },
+                    onSelectEndOfTrack = {
+                        onStartSleepEndOfTrack()
+                        showSleepModal = false
+                    },
+                    onCancel = {
+                        onCancelSleepTimer()
+                        showSleepModal = false
+                    },
+                    onDismiss = { showSleepModal = false },
                 )
             }
         }
@@ -1212,6 +1314,7 @@ fun AudioPipelineModalCard(
     snapshot: AudioSnapshot,
     onDismiss: () -> Unit,
     onOpenAudioSettings: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -1295,7 +1398,25 @@ fun AudioPipelineModalCard(
                 value = snapshot.osMixerStatus,
                 highlight = snapshot.bitPerfectActive,
             )
-            PipelineSpecRow(label = str.pipelineVolume, value = snapshot.volumeStatus)
+            PipelineSpecRow(
+                label = str.pipelineVolume,
+                value = snapshot.volumeStatus,
+                highlight = snapshot.uacHwVolume,
+            )
+            PipelineSpecRow(
+                label = "DSP Equalizer",
+                value = snapshot.eqStatus.ifBlank { "Bypassed" },
+                highlight = snapshot.bitPerfectActive,
+            )
+            PipelineSpecRow(
+                label = "Gapless",
+                value = if (snapshot.gaplessReady) {
+                    if (str.isIndonesian) "Pre-Buffered (0 ms)" else "Pre-Buffered (0 ms)"
+                } else {
+                    "Standby"
+                },
+                highlight = snapshot.gaplessReady,
+            )
             PipelineSpecRow(
                 label = str.pipelineBuffer,
                 value = "${snapshot.bufferMs} ms (${snapshot.bufferFrames} frames)",
@@ -1303,26 +1424,185 @@ fun AudioPipelineModalCard(
 
             Spacer(Modifier.height(2.dp))
 
-            Button(
-                onClick = onOpenAudioSettings,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = c.base,
-                    contentColor = c.ink,
-                ),
-                border = BorderStroke(1.dp, c.borderSolid),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Button(
+                    onClick = onOpenAudioSettings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.base,
+                        contentColor = c.ink,
+                    ),
+                    border = BorderStroke(1.dp, c.borderSolid),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (str.isIndonesian) "Audio & DAC" else "Audio & DAC",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Button(
+                    onClick = onOpenEqualizer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.base,
+                        contentColor = c.ink,
+                    ),
+                    border = BorderStroke(1.dp, c.borderSolid),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = null,
+                        tint = c.vault,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Equalizer",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerModalCard(
+    mode: SleepTimerMode,
+    remainingSecs: Int,
+    onSelectMinutes: (Int) -> Unit,
+    onSelectEndOfTrack: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val isId = BanksalTheme.strings.isIndonesian
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
+        radius = 22.dp,
+        borderColor = if (mode != SleepTimerMode.OFF) c.accentBorder else c.borderSolid,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bedtime,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Sleep Timer",
+                        color = c.ink,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
                 Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(18.dp),
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Tutup",
+                    tint = c.soft,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable(onClick = onDismiss),
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(str.openAudioSettingsBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+
+            val statusLine = when (mode) {
+                SleepTimerMode.OFF -> if (isId) {
+                    "Jeda otomatis dengan fade-out lembut 5 detik & lepas USB DAC."
+                } else {
+                    "Auto-pause with gentle 5s fade-out & release USB DAC."
+                }
+                SleepTimerMode.END_OF_TRACK -> if (isId) {
+                    "Aktif · Pemutaran akan berhenti setelah lagu ini selesai."
+                } else {
+                    "Active · Playback will pause after the current track finishes."
+                }
+                SleepTimerMode.COUNTDOWN -> {
+                    val m = remainingSecs / 60
+                    val s = remainingSecs % 60
+                    val t = String.format(java.util.Locale.US, "%02d:%02d", m, s)
+                    if (isId) "Aktif · Sisa waktu $t sebelum fade-out & jeda." else "Active · $t remaining before fade-out & pause."
+                }
+            }
+            Text(
+                text = statusLine,
+                color = if (mode != SleepTimerMode.OFF) c.accent else c.soft,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(15, 30, 45, 60).forEach { mins ->
+                    val active = mode == SleepTimerMode.COUNTDOWN &&
+                        remainingSecs in ((mins - 1) * 60 + 1)..(mins * 60)
+                    PillChip(
+                        label = "${mins} mnt",
+                        active = active,
+                        onClick = { onSelectMinutes(mins) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillChip(
+                    label = if (isId) "Akhir Lagu Ini" else "End of Track",
+                    active = mode == SleepTimerMode.END_OF_TRACK,
+                    onClick = onSelectEndOfTrack,
+                    modifier = Modifier.weight(1f),
+                )
+                if (mode != SleepTimerMode.OFF) {
+                    PillChip(
+                        label = if (isId) "Matikan Timer" else "Turn Off",
+                        active = false,
+                        onClick = onCancel,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

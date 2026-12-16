@@ -5,6 +5,7 @@ pub(crate) mod android_usb_uac;
 pub mod audio;
 pub mod cache;
 pub mod client;
+pub mod eq;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_alsa;
 pub mod local_music;

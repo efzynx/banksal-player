@@ -39,7 +39,8 @@ import kotlinx.coroutines.launch
 enum class DockTab { BROWSE, OFFLINE, SETTINGS }
 enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
 enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
-enum class SettingsSubpage { ROOT, AUDIO, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
+enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
+enum class SleepTimerMode { OFF, COUNTDOWN, END_OF_TRACK }
 enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
 enum class UploadStage { QUEUED, PREPARING, UPLOADING, PROCESSING, DONE, FAILED }
 
@@ -87,9 +88,10 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.3.0",
+    val appVersion: String = "0.4.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
+    val isPullRefreshing: Boolean = false,
     val account: SavedAccount? = null,
     val savedAccounts: List<SavedAccount> = emptyList(),
     val vaultQuota: VaultQuota = VaultQuota(),
@@ -109,6 +111,10 @@ data class MainUiState(
     val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
     val profileStatsLoading: Boolean = false,
     val vaultUploads: List<VaultUploadTask> = emptyList(),
+
+    // Sleep Timer (Fase 7)
+    val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
+    val sleepTimerRemainingSecs: Int = 0,
 
     // Pustaka
     val scope: String = "all",
@@ -159,6 +165,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchDebounceJob: Job? = null
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var sleepEndTrackId: String? = null
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -185,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
+                    refreshSavedAccounts()
                 }
                 if (payload.settings.localMusicEnabled && hasAudioStoragePermission()) {
                     scanLocalMusic()
@@ -224,6 +233,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     if (curTrack != null && curTrack.id != lastLoadedLyricsTrackId) {
+                        val prevSleepTrack = sleepEndTrackId
+                        if (
+                            _ui.value.sleepTimerMode == SleepTimerMode.END_OF_TRACK &&
+                            prevSleepTrack != null &&
+                            curTrack.id != prevSleepTrack
+                        ) {
+                            // Lagu sebelumnya baru saja berakhir -> jalankan aksi Sleep Timer Akhir Lagu
+                            cancelSleepTimer()
+                            BanksalNativeBridge.pause()
+                            BanksalPlaybackService.sync(getApplication())
+                            _ui.update { it.copy(statusMessage = "Sleep Timer selesai di akhir lagu.") }
+                        }
                         lastLoadedLyricsTrackId = curTrack.id
                         fetchLyricsForTrack(curTrack.id)
                         if (curTrack.coverHash.isNotEmpty() && !newCoverMap.containsKey(curTrack.coverHash)) {
@@ -361,11 +382,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.login(server, user, pass)
                 .onSuccess { acct ->
+                    // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
+                    BanksalPlaybackService.stop(getApplication())
+                    cancelSleepTimer()
+                    lastLoadedLyricsTrackId = ""
                     _ui.update {
                         it.copy(
                             busy = false,
                             account = acct,
                             addAccountOpen = false,
+                            profileOpen = false,
+                            nowPlayingOpen = false,
+                            detailSheet = null,
+                            serverTracks = emptyList(),
+                            serverArtists = emptyList(),
+                            serverAlbums = emptyList(),
+                            visibleTracks = emptyList(),
+                            visibleArtists = emptyList(),
+                            visibleAlbums = emptyList(),
+                            favoriteTracks = emptyList(),
+                            playlists = emptyList(),
+                            lyrics = emptyList(),
+                            plainLyrics = "",
+                            player = PlayerStatePayload(),
+                            vaultQuota = VaultQuota(),
+                            profileStats = ProfileStatsPayload(),
                             statusMessage = null,
                         )
                     }
@@ -389,11 +430,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.loginToken(server, token)
                 .onSuccess { acct ->
+                    // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
+                    BanksalPlaybackService.stop(getApplication())
+                    cancelSleepTimer()
+                    lastLoadedLyricsTrackId = ""
                     _ui.update {
                         it.copy(
                             busy = false,
                             account = acct,
                             addAccountOpen = false,
+                            profileOpen = false,
+                            nowPlayingOpen = false,
+                            detailSheet = null,
+                            serverTracks = emptyList(),
+                            serverArtists = emptyList(),
+                            serverAlbums = emptyList(),
+                            visibleTracks = emptyList(),
+                            visibleArtists = emptyList(),
+                            visibleAlbums = emptyList(),
+                            favoriteTracks = emptyList(),
+                            playlists = emptyList(),
+                            lyrics = emptyList(),
+                            plainLyrics = "",
+                            player = PlayerStatePayload(),
+                            vaultQuota = VaultQuota(),
+                            profileStats = ProfileStatsPayload(),
                             statusMessage = null,
                         )
                     }
@@ -470,6 +531,140 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             loadServerLibrary()
             loadVaultQuota()
             refreshCollections()
+        }
+    }
+
+    fun pullToRefresh(tab: DockTab) {
+        _ui.update { it.copy(isPullRefreshing = true) }
+        when (tab) {
+            DockTab.BROWSE -> refreshLibrary()
+            DockTab.OFFLINE -> refreshOffline()
+            DockTab.SETTINGS -> refreshDacDevices()
+        }
+        viewModelScope.launch {
+            delay(750)
+            _ui.update { it.copy(isPullRefreshing = false) }
+        }
+    }
+
+    fun refreshSavedAccounts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val accts = BanksalNativeBridge.listAccounts().getOrDefault(emptyList())
+            _ui.update { it.copy(savedAccounts = accts) }
+        }
+    }
+
+    // ── Sleep Timer dengan Fade-Out 5 Detik (Fase 7) ─────────────────────────
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        sleepEndTrackId = null
+        if (minutes <= 0) {
+            cancelSleepTimer()
+            return
+        }
+        val totalSecs = minutes * 60
+        _ui.update {
+            it.copy(
+                sleepTimerMode = SleepTimerMode.COUNTDOWN,
+                sleepTimerRemainingSecs = totalSecs,
+                statusMessage = "Sleep Timer aktif: $minutes menit.",
+            )
+        }
+        sleepTimerJob = viewModelScope.launch(Dispatchers.IO) {
+            var remaining = totalSecs
+            var originalVol: Float? = null
+            while (isActive && remaining > 0) {
+                delay(1000)
+                remaining--
+                _ui.update { it.copy(sleepTimerRemainingSecs = remaining) }
+                // Fade-out lembut 5 detik terakhir (jika volume tidak dikunci hardware Bit-Perfect)
+                val st = _ui.value
+                val canFade = !st.player.snapshot.bitPerfectActive || st.settings.bitPerfectAppVolume
+                if (remaining in 1..5 && canFade) {
+                    if (originalVol == null) originalVol = st.settings.volume
+                    val factor = remaining / 5f
+                    BanksalNativeBridge.setVolume((originalVol * factor).coerceIn(0f, 1f))
+                }
+            }
+            if (isActive) {
+                BanksalNativeBridge.focusLossRelease()
+                originalVol?.let { BanksalNativeBridge.setVolume(it) }
+                BanksalPlaybackService.sync(getApplication())
+                _ui.update {
+                    it.copy(
+                        sleepTimerMode = SleepTimerMode.OFF,
+                        sleepTimerRemainingSecs = 0,
+                        statusMessage = "Sleep Timer selesai — pemutaran dijeda & DAC dilepas.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        val curId = _ui.value.player.currentTrack?.id
+        if (curId == null) {
+            _ui.update { it.copy(statusMessage = "Putar lagu terlebih dahulu untuk timer akhir lagu.") }
+            return
+        }
+        sleepEndTrackId = curId
+        _ui.update {
+            it.copy(
+                sleepTimerMode = SleepTimerMode.END_OF_TRACK,
+                sleepTimerRemainingSecs = 0,
+                statusMessage = "Pemutaran akan berhenti setelah lagu ini selesai.",
+            )
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepEndTrackId = null
+        _ui.update {
+            it.copy(
+                sleepTimerMode = SleepTimerMode.OFF,
+                sleepTimerRemainingSecs = 0,
+            )
+        }
+    }
+
+    // ── 10-Band Equalizer (Fase 7) ───────────────────────────────────────────
+
+    fun setEqEnabled(enabled: Boolean) {
+        updateSettings { it.copy(eqEnabled = enabled) }
+    }
+
+    fun setEqPreset(preset: String) {
+        val (preamp, bands) = when (preset) {
+            "harman" -> -1.5f to listOf(2.5f, 3.0f, 1.5f, 0f, -0.5f, 0f, 1.5f, 2.5f, 1.5f, 0.5f)
+            "warm_vocal" -> -1.0f to listOf(1.5f, 1.0f, 0.5f, 0.5f, 1.5f, 2.5f, 2.0f, 0.5f, -0.5f, -1.0f)
+            "bass_boost" -> -3.0f to listOf(5.0f, 4.5f, 3.0f, 1.0f, 0f, 0f, 0.5f, 1.0f, 1.0f, 0.5f)
+            "acoustic" -> -1.0f to listOf(1.0f, 1.5f, 1.0f, 0f, 1.0f, 1.5f, 2.0f, 2.5f, 2.0f, 1.5f)
+            else -> 0f to List(10) { 0f }
+        }
+        updateSettings {
+            it.copy(
+                eqPreset = preset,
+                eqPreampDb = preamp,
+                eqBands = bands,
+            )
+        }
+    }
+
+    fun setEqPreamp(db: Float) {
+        updateSettings { it.copy(eqPreampDb = db.coerceIn(-12f, 6f), eqPreset = "custom") }
+    }
+
+    fun setEqBand(index: Int, db: Float) {
+        if (index !in 0..9) return
+        updateSettings { s ->
+            val next = s.eqBands.toMutableList()
+            while (next.size < 10) next.add(0f)
+            next[index] = db.coerceIn(-12f, 12f)
+            s.copy(eqBands = next, eqPreset = "custom")
         }
     }
 
