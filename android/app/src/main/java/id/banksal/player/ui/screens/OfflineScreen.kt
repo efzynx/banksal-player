@@ -17,15 +17,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import id.banksal.player.ui.DownloadStage
+import id.banksal.player.ui.OfflineDownloadTask
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +64,7 @@ fun OfflineScreen(
     onClearCache: () -> Unit,
     onInspectTrack: (PlayerTrack) -> Unit = {},
     onEnqueueNext: (PlayerTrack) -> Unit = {},
+    onDismissDownload: (String) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -136,7 +145,7 @@ fun OfflineScreen(
             }
         }
 
-        if (state.offlineEntries.isEmpty()) {
+        if (state.offlineEntries.isEmpty() && state.offlineDownloads.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -172,6 +181,31 @@ fun OfflineScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 168.dp),
             ) {
+                if (state.offlineDownloads.isNotEmpty()) {
+                    item(key = "active_downloads_header") {
+                        val activeCount = state.offlineDownloads.count { it.stage != DownloadStage.FAILED }
+                        Text(
+                            text = if (str.cancelBtn == "Cancel") {
+                                if (activeCount > 0) "SAVING OFFLINE ($activeCount)" else "DOWNLOAD STATUS"
+                            } else {
+                                if (activeCount > 0) "SEDANG MENYIMPAN ($activeCount)" else "STATUS UNDUHAN"
+                            },
+                            color = c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                    itemsIndexed(state.offlineDownloads, key = { _, d -> "dl_${d.track.id}" }) { _, task ->
+                        OfflineDownloadProgressCard(
+                            task = task,
+                            coverPath = state.coverPaths[task.track.coverHash],
+                            isEnglish = str.cancelBtn == "Cancel",
+                            onRetry = { onToggleCacheCurrent(task.track) },
+                            onDismiss = { onDismissDownload(task.track.id) },
+                        )
+                    }
+                }
                 itemsIndexed(state.offlineEntries, key = { _, e -> e.track.id }) { idx, entry ->
                     val track = entry.track
                     val isPlaying = curTrack?.id == track.id
@@ -277,5 +311,93 @@ fun OfflineScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun OfflineDownloadProgressCard(
+    task: OfflineDownloadTask,
+    coverPath: String?,
+    isEnglish: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val isFailed = task.stage == DownloadStage.FAILED
+    val stageText = when (task.stage) {
+        DownloadStage.DOWNLOADING -> if (isEnglish) "Downloading lossless audio..." else "Mengunduh audio lossless..."
+        DownloadStage.EXPORTING -> if (isEnglish) "Saving to Music/banksal/..." else "Menyimpan ke Music/banksal/..."
+        DownloadStage.FAILED -> task.errorMessage?.takeIf { it.isNotBlank() }
+            ?: if (isEnglish) "Download failed" else "Gagal menyimpan offline"
+    }
+
+    BanksalCard(
+        modifier = Modifier.fillMaxWidth(),
+        radius = 15.dp,
+        borderColor = if (!isFailed) c.vaultBorder else c.error.copy(alpha = 0.5f),
+        borderWidth = 1.2.dp,
+        backgroundColor = c.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CoverThumb(coverPath = coverPath, size = 40.dp, cornerRadius = 9.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.track.title,
+                        color = c.ink,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${task.track.artist} · $stageText",
+                        color = if (isFailed) c.error else c.vault,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isFailed) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = if (isEnglish) "Retry" else "Coba lagi",
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = if (isEnglish) "Dismiss" else "Tutup",
+                            tint = c.soft,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            if (!isFailed) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = if (task.stage == DownloadStage.EXPORTING) c.accent else c.vault,
+                    trackColor = c.lowest,
+                    strokeCap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }

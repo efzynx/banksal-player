@@ -119,10 +119,10 @@ object CoverColorExtractor {
             return null
         }
 
-        // Haluskan saturasi & luminance supaya tetap terlihat elegan di tema Dark & Light
+        // Haluskan saturasi & luminance supaya warna sampul jelas dan elegan di tema Dark & Light
         AndroidColor.RGBToHSV(rOut, gOut, bOut, hsv)
-        hsv[1] = hsv[1].coerceIn(0.28f, 0.82f)
-        hsv[2] = hsv[2].coerceIn(0.42f, 0.88f)
+        hsv[1] = hsv[1].coerceIn(0.42f, 0.90f)
+        hsv[2] = hsv[2].coerceIn(0.55f, 0.92f)
         return Color(AndroidColor.HSVToColor(hsv))
     }
 }
