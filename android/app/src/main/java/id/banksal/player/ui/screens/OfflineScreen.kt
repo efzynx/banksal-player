@@ -44,6 +44,7 @@ import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.SwipeableTrackContainer
 import id.banksal.player.ui.theme.BanksalTheme
 
 @Composable
@@ -53,6 +54,8 @@ fun OfflineScreen(
     onToggleCacheCurrent: (PlayerTrack) -> Unit,
     onRemoveOffline: (String) -> Unit,
     onClearCache: () -> Unit,
+    onInspectTrack: (PlayerTrack) -> Unit = {},
+    onEnqueueNext: (PlayerTrack) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -173,62 +176,72 @@ fun OfflineScreen(
                     val track = entry.track
                     val isPlaying = curTrack?.id == track.id
                     val isAnimating = isPlaying && state.player.snapshot.isPlaying && !state.settings.reduceMotion
-                    BanksalCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlayOfflineList(offlineTracks, idx) },
-                        radius = 15.dp,
-                        borderColor = if (isPlaying) c.accent else c.border,
-                        borderWidth = if (isPlaying) 1.6.dp else 1.dp,
-                        backgroundColor = c.surface,
+                    SwipeableTrackContainer(
+                        isLocal = false,
+                        isFavorite = track.favorite,
+                        isCached = true,
+                        onInspect = { onInspectTrack(track) },
+                        onEnqueueNext = { onEnqueueNext(track) },
+                        onToggleOffline = { onRemoveOffline(track.id) },
+                        isOfflineRemoveOnly = true,
                     ) {
-                        Row(
+                        BanksalCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .clickable { onPlayOfflineList(offlineTracks, idx) },
+                            radius = 15.dp,
+                            borderColor = if (isPlaying) c.accent else c.border,
+                            borderWidth = if (isPlaying) 1.6.dp else 1.dp,
+                            backgroundColor = c.surface,
                         ) {
-                            CoverThumb(
-                                coverPath = state.coverPaths[track.coverHash],
-                                size = 46.dp,
-                                cornerRadius = 11.dp,
-                                isPlayingOverlay = isPlaying,
-                                isAnimating = isAnimating,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    color = if (isPlaying) c.accent else c.ink,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${track.artist} · ${formatBytes(entry.sizeBytes)} · ${track.shortSpec}",
-                                    color = c.soft,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (isPlaying) {
-                                AnimatedEqualizerBars(
-                                    isPlaying = isAnimating,
-                                    color = c.accent,
-                                    barWidth = 2.6.dp,
-                                    maxHeight = 14.dp,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Hapus cache",
-                                tint = c.soft,
+                            Row(
                                 modifier = Modifier
-                                    .size(22.dp)
-                                    .clickable { onRemoveOffline(track.id) },
-                            )
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CoverThumb(
+                                    coverPath = state.coverPaths[track.coverHash],
+                                    size = 46.dp,
+                                    cornerRadius = 11.dp,
+                                    isPlayingOverlay = isPlaying,
+                                    isAnimating = isAnimating,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        color = if (isPlaying) c.accent else c.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${track.artist} · ${formatBytes(entry.sizeBytes)} · ${track.shortSpec}",
+                                        color = c.soft,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isPlaying) {
+                                    AnimatedEqualizerBars(
+                                        isPlaying = isAnimating,
+                                        color = c.accent,
+                                        barWidth = 2.6.dp,
+                                        maxHeight = 14.dp,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Hapus cache",
+                                    tint = c.soft,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clickable { onRemoveOffline(track.id) },
+                                )
+                            }
                         }
                     }
                 }

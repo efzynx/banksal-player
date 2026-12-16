@@ -51,16 +51,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,12 +73,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.ui.DockTab
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.MainViewModel
 import id.banksal.player.ui.SettingsSubpage
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.TrackMetadataDialog
 import id.banksal.player.ui.screens.BrowseScreen
 import id.banksal.player.ui.screens.LoginScreen
 import id.banksal.player.ui.screens.NowPlayingSheet
@@ -92,6 +101,7 @@ class MainActivity : ComponentActivity() {
             val state by vm.ui.collectAsState()
             BanksalPlayerTheme(
                 themeMode = state.settings.theme,
+                colorScheme = state.settings.colorScheme,
                 languageMode = state.settings.language,
             ) {
                 SystemBarsSync()
@@ -121,6 +131,17 @@ private fun BanksalRootApp(
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryOptIgnored by remember { mutableStateOf(OfflineMusicStorage.isIgnoringBatteryOptimizations(ctx)) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryOptIgnored = OfflineMusicStorage.isIgnoringBatteryOptimizations(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -339,6 +360,9 @@ private fun BanksalRootApp(
                         onCloseDetail = vm::closeDetailSheet,
                         onToggleFavorite = vm::toggleFavorite,
                         onToggleCache = vm::toggleCache,
+                        onPlayAll = vm::playAllVisible,
+                        onInspectTrack = vm::inspectTrack,
+                        onEnqueueNext = vm::enqueueNext,
                     )
 
                     DockTab.OFFLINE -> OfflineScreen(
@@ -347,6 +371,8 @@ private fun BanksalRootApp(
                         onToggleCacheCurrent = vm::toggleCache,
                         onRemoveOffline = vm::removeOffline,
                         onClearCache = vm::clearCache,
+                        onInspectTrack = vm::inspectTrack,
+                        onEnqueueNext = vm::enqueueNext,
                     )
 
                     DockTab.SETTINGS -> SettingsScreen(
@@ -361,6 +387,13 @@ private fun BanksalRootApp(
                         onStopPlayback = vm::stopPlayback,
                         onClearCache = vm::clearCache,
                         onLogout = vm::logout,
+                        isBatteryOptimizationIgnored = batteryOptIgnored,
+                        onRequestBatteryOptimization = {
+                            try {
+                                ctx.startActivity(OfflineMusicStorage.createBatteryOptimizationIntent(ctx))
+                            } catch (_: Throwable) {
+                            }
+                        },
                     )
                 }
             }
@@ -417,6 +450,21 @@ private fun BanksalRootApp(
                 onToggleCache = vm::toggleCache,
                 onPlayQueueIndex = vm::playQueueIndex,
                 onSwitchLyricsSource = vm::switchLyricsSource,
+                onInspectTrack = vm::inspectTrack,
+            )
+        }
+
+        // ── Track Metadata Inspector Modal ──────────────────────────────────
+        val inspected = state.inspectedTrack
+        if (inspected != null) {
+            TrackMetadataDialog(
+                track = inspected,
+                coverPath = state.coverPaths[inspected.coverHash],
+                localFilePath = state.inspectedLocalPath,
+                isCached = state.cachedTrackIds.contains(inspected.id),
+                onDismiss = vm::dismissInspectTrack,
+                onEnqueueNext = { vm.enqueueNext(inspected) },
+                onToggleOffline = { vm.toggleCache(inspected) },
             )
         }
     }

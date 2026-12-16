@@ -57,11 +57,13 @@ data class AppSettings(
     @SerialName("local_min_duration_secs") val localMinDurationSecs: Int = 45,
     val language: String = "system",
     @SerialName("auto_lyrics_enabled") val autoLyricsEnabled: Boolean = true,
+    @SerialName("color_scheme") val colorScheme: String = "amber",
+    @SerialName("cover_glow_enabled") val coverGlowEnabled: Boolean = true,
 )
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.2.0",
+    val version: String = "0.2.1",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -96,6 +98,9 @@ data class PlayerTrack(
     val favorite: Boolean = false,
     @SerialName("added_at") val addedAt: Long = 0,
 ) {
+    val isHiRes: Boolean
+        get() = bitDepth >= 24 || sampleRate > 48000 || quality.contains("hi", ignoreCase = true)
+
     val shortSpec: String
         get() = if (bitDepth > 0 && sampleRate > 0) {
             val khz = sampleRate / 1000.0

@@ -23,6 +23,7 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media.session.MediaButtonReceiver
 import id.banksal.player.MainActivity
 import id.banksal.player.R
 import id.banksal.player.core.BanksalNativeBridge
@@ -172,7 +173,18 @@ class BanksalPlaybackService : Service() {
             setReferenceCounted(false)
         }
 
+        val mediaBtnIntent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+            setClass(this@BanksalPlaybackService, MediaButtonReceiver::class.java)
+        }
+        val mediaBtnPi = PendingIntent.getBroadcast(
+            this,
+            199,
+            mediaBtnIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         mediaSession = MediaSessionCompat(this, "BanksalMediaSession").apply {
+            setMediaButtonReceiver(mediaBtnPi)
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = runAction(CMD_PLAY)
                 override fun onPause() = runAction(CMD_PAUSE)
@@ -209,6 +221,13 @@ class BanksalPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Pastikan Rust core sudah terinisialisasi walau service dibangunkan OS dari layar kunci setelah lama idle.
+        BanksalNativeBridge.init(applicationContext)
+
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            MediaButtonReceiver.handleIntent(mediaSession, intent)
+        }
+
         val cmd = intent?.getIntExtra(EXTRA_CMD, CMD_SYNC) ?: CMD_SYNC
 
         // Android 8–15 mewajibkan `startForeground()` dipanggil segera setelah `startForegroundService()`,
@@ -236,7 +255,7 @@ class BanksalPlaybackService : Service() {
         if (cmd != CMD_SYNC) {
             runAction(cmd)
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -421,11 +440,16 @@ class BanksalPlaybackService : Service() {
         val contentPi = PendingIntent.getActivity(this, 100, openIntent, piFlags)
 
         fun actionPi(cmd: Int, reqCode: Int): PendingIntent {
-            val i = Intent(ACTION_MEDIA_CONTROL).apply {
-                setPackage(packageName)
+            // Gunakan Service PendingIntent langsung (bukan dynamic BroadcastReceiver) agar tombol
+            // Putar/Jeda/Next di layar kunci tetap hidup dan membangunkan service walau lama idle.
+            val i = Intent(this, BanksalPlaybackService::class.java).apply {
                 putExtra(EXTRA_CMD, cmd)
             }
-            return PendingIntent.getBroadcast(this, reqCode, i, piFlags)
+            return if (Build.VERSION.SDK_INT >= 26) {
+                PendingIntent.getForegroundService(this, reqCode, i, piFlags)
+            } else {
+                PendingIntent.getService(this, reqCode, i, piFlags)
+            }
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)

@@ -12,6 +12,7 @@ import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.BanksalNativeBridge
+import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
 import id.banksal.player.core.DacDeviceInfo
 import id.banksal.player.core.LyricLine
@@ -42,7 +43,7 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.2.0",
+    val appVersion: String = "0.2.1",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val account: SavedAccount? = null,
@@ -84,6 +85,8 @@ data class MainUiState(
     val lyricsSource: String = "",
     val lyricsLoading: Boolean = false,
     val lyricsTrackId: String = "",
+    val inspectedTrack: PlayerTrack? = null,
+    val inspectedLocalPath: String? = null,
 ) {
     val loggedIn: Boolean get() = account != null
     val cachedTrackIds: Set<String> get() = offlineEntries.mapTo(HashSet()) { it.track.id }
@@ -810,16 +813,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun inspectTrack(track: PlayerTrack) {
+        val offlinePath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
+        _ui.update { it.copy(inspectedTrack = track, inspectedLocalPath = offlinePath) }
+        if (offlinePath.isNullOrBlank() && !track.id.startsWith("local::")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val p = BanksalNativeBridge.getCachedTrackPath(track.id)
+                if (!p.isNullOrBlank()) {
+                    _ui.update { cur ->
+                        if (cur.inspectedTrack?.id == track.id) cur.copy(inspectedLocalPath = p) else cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissInspectTrack() {
+        _ui.update { it.copy(inspectedTrack = null, inspectedLocalPath = null) }
+    }
+
+    fun playAllVisible() {
+        val list = _ui.value.visibleTracks
+        if (list.isNotEmpty()) {
+            playTracks(list, 0)
+        }
+    }
+
+    fun enqueueNext(track: PlayerTrack) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.enqueueNext(track).onSuccess { st ->
+                BanksalPlaybackService.sync(getApplication(), forceStart = st.currentTrack != null)
+                _ui.update {
+                    it.copy(
+                        player = st,
+                        statusMessage = "\"${track.title}\" ditambahkan ke urutan berikutnya.",
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update { it.copy(statusMessage = err.message) }
+            }
+        }
+    }
+
     fun toggleCache(track: PlayerTrack) {
         if (track.id.startsWith("local::")) return
-        _ui.update { it.copy(statusMessage = "Memproses cache offline ${track.title}...") }
+        val existingPath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
+        _ui.update { it.copy(statusMessage = "Memproses penyimpanan offline ${track.title}...") }
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.toggleCache(track)
                 .onSuccess { cached ->
+                    if (cached) {
+                        val savedPath = BanksalNativeBridge.getCachedTrackPath(track.id)
+                        if (!savedPath.isNullOrBlank()) {
+                            val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
+                                getApplication(),
+                                savedPath,
+                                track,
+                            )
+                            if (!exported.isNullOrBlank() && exported != savedPath) {
+                                BanksalNativeBridge.updateCachedTrackPath(track.id, exported)
+                            }
+                        }
+                    } else if (!existingPath.isNullOrBlank()) {
+                        OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
+                    }
                     refreshOffline()
                     _ui.update {
                         it.copy(
-                            statusMessage = if (cached) "${track.title} tersimpan untuk offline." else "${track.title} dihapus dari cache."
+                            statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari penyimpanan offline."
                         )
                     }
                 }
@@ -830,7 +891,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeOffline(trackId: String) {
+        val existingPath = _ui.value.offlineEntries.firstOrNull { it.track.id == trackId }?.localPath
         viewModelScope.launch(Dispatchers.IO) {
+            if (!existingPath.isNullOrBlank()) {
+                OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
+            }
             BanksalNativeBridge.removeOffline(trackId).onSuccess { off ->
                 _ui.update {
                     it.copy(

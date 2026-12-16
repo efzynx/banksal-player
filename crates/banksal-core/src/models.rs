@@ -492,6 +492,8 @@ pub struct AppSettings {
     pub local_min_duration_secs: u32,
     pub language: String,
     pub auto_lyrics_enabled: bool,
+    pub color_scheme: String,
+    pub cover_glow_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -524,6 +526,8 @@ impl Default for AppSettings {
             local_min_duration_secs: 45,
             language: "system".to_string(),
             auto_lyrics_enabled: true,
+            color_scheme: "amber".to_string(),
+            cover_glow_enabled: true,
         }
     }
 }

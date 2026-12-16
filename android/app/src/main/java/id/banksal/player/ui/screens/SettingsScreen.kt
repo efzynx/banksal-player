@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -67,6 +68,7 @@ import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.SettingSwitchRow
 import id.banksal.player.ui.components.SettingsCategoryRow
+import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalTheme
 
 @Composable
@@ -82,6 +84,8 @@ fun SettingsScreen(
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
+    isBatteryOptimizationIgnored: Boolean = true,
+    onRequestBatteryOptimization: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -128,6 +132,8 @@ fun SettingsScreen(
                 onTogglePlay = onTogglePlay,
                 onStopPlayback = onStopPlayback,
                 onClearCache = onClearCache,
+                isBatteryOptimizationIgnored = isBatteryOptimizationIgnored,
+                onRequestBatteryOptimization = onRequestBatteryOptimization,
             )
 
             SettingsSubpage.ABOUT -> SettingsAboutPage(state = state)
@@ -707,6 +713,51 @@ private fun SettingsAppearancePage(
                 fontSize = 11.5.sp,
             )
             HorizontalDivider(color = c.border)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(str.colorSchemeLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AvailableColorSchemes.forEach { scheme ->
+                        val active = s.colorScheme.equals(scheme.id, ignoreCase = true) ||
+                            (s.colorScheme.isBlank() && scheme.id == "amber")
+                        val swatch = if (c.isDark) scheme.swatchDark else scheme.swatchLight
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) c.accentSoft else c.lowest)
+                                .border(
+                                    width = if (active) 1.5.dp else 1.dp,
+                                    color = if (active) c.accent else c.border,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { onUpdateSettings { it.copy(colorScheme = scheme.id) } }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(1.dp, c.borderSolid, CircleShape),
+                            )
+                            Text(
+                                text = if (str.isIndonesian) scheme.labelId else scheme.labelEn,
+                                color = if (active) c.accent else c.soft,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = c.border)
             ChipSettingGroup(
                 label = str.appLanguageLabel,
                 options = listOf("system" to str.langSystem, "id" to str.langIndonesian, "en" to str.langEnglish),
@@ -734,6 +785,13 @@ private fun SettingsAppearancePage(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(depthAura = v) } },
             )
             SettingSwitchRow(
+                title = str.coverGlowTitle,
+                subtitle = str.coverGlowSub,
+                checked = s.coverGlowEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(coverGlowEnabled = v) } },
+                accentVault = true,
+            )
+            SettingSwitchRow(
                 title = str.reduceMotionTitle,
                 subtitle = str.reduceMotionSub,
                 checked = s.reduceMotion,
@@ -749,10 +807,74 @@ private fun SettingsPlaybackPage(
     onTogglePlay: () -> Unit,
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
+    isBatteryOptimizationIgnored: Boolean,
+    onRequestBatteryOptimization: () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val snap = state.player.snapshot
+
+    BanksalCard(
+        modifier = Modifier.fillMaxWidth(),
+        radius = 20.dp,
+        borderColor = if (isBatteryOptimizationIgnored) c.vaultBorder else c.accentBorder,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = if (isBatteryOptimizationIgnored) c.vault else c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = str.backgroundPermHeading,
+                        color = c.ink,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                Text(
+                    text = if (isBatteryOptimizationIgnored) str.backgroundPermGranted else str.backgroundPermRestricted,
+                    color = if (isBatteryOptimizationIgnored) c.vault else c.accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = str.backgroundPermSub,
+                color = c.soft,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            if (!isBatteryOptimizationIgnored) {
+                Button(
+                    onClick = onRequestBatteryOptimization,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                ) {
+                    Text(str.backgroundPermRequestBtn, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
