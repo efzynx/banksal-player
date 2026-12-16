@@ -88,7 +88,7 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.4.0",
+    val appVersion: String = "0.5.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val isPullRefreshing: Boolean = false,
@@ -152,6 +152,7 @@ data class MainUiState(
     val lyricsSource: String = "",
     val lyricsLoading: Boolean = false,
     val lyricsTrackId: String = "",
+    val lyricsOffsetMs: Long = 0L,
     val inspectedTrack: PlayerTrack? = null,
     val inspectedLocalPath: String? = null,
 ) {
@@ -1403,6 +1404,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun removeQueueIndex(index: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.removeQueueIndex(index).onSuccess { st ->
+                _ui.update { it.copy(player = st) }
+            }
+        }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.moveQueueItem(from, to).onSuccess { st ->
+                _ui.update { it.copy(player = st) }
+            }
+        }
+    }
+
+    fun clearUpcomingQueue() {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.clearUpcomingQueue().onSuccess { st ->
+                _ui.update {
+                    it.copy(
+                        player = st,
+                        statusMessage = "Antrean berikutnya dikosongkan.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveQueueAsPlaylist(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val serverTracks = _ui.value.player.queue.filter { !it.id.startsWith("local::") }
+        if (serverTracks.isEmpty()) {
+            _ui.update { it.copy(statusMessage = "Tidak ada lagu server di antrean untuk disimpan ke playlist.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.createPlaylist(cleanName, "Disimpan dari antrean pemutaran")
+                .onSuccess { pl ->
+                    var added = 0
+                    for (t in serverTracks) {
+                        if (BanksalNativeBridge.addTrackToPlaylist(pl.id, t.id).isSuccess) {
+                            added++
+                        }
+                    }
+                    refreshCollections()
+                    _ui.update {
+                        it.copy(statusMessage = "Playlist \"$cleanName\" dibuat ($added lagu).")
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menyimpan antrean ke playlist") }
+                }
+        }
+    }
+
     fun togglePlay() {
         viewModelScope.launch(Dispatchers.IO) {
             BanksalNativeBridge.togglePlay().onSuccess { st ->
@@ -1575,6 +1633,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fetchLyricsForTrackFromSource(tid, provider)
     }
 
+    fun adjustLyricsOffset(deltaMs: Long) {
+        val tid = _ui.value.player.currentTrack?.id ?: return
+        val next = (_ui.value.lyricsOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
+        _ui.update { it.copy(lyricsOffsetMs = next) }
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.setLyricOffset(tid, next)
+        }
+    }
+
+    fun resetLyricsOffset() {
+        val tid = _ui.value.player.currentTrack?.id ?: return
+        _ui.update { it.copy(lyricsOffsetMs = 0L) }
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.setLyricOffset(tid, 0L)
+        }
+    }
+
     private fun fetchLyricsForTrackFromSource(trackId: String, provider: String) {
         _ui.update {
             it.copy(
@@ -1586,6 +1661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
+            val savedOffset = BanksalNativeBridge.getLyricOffset(trackId).getOrDefault(0L)
             val res = if (provider == "auto") {
                 BanksalNativeBridge.fetchLyrics(trackId).getOrNull()
             } else {
@@ -1597,6 +1673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lyrics = res?.lines.orEmpty(),
                     plainLyrics = res?.text.orEmpty(),
                     lyricsSource = res?.source.orEmpty(),
+                    lyricsOffsetMs = savedOffset,
                     lyricsLoading = false,
                 )
             }

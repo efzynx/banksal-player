@@ -30,6 +30,7 @@ import id.banksal.player.MainActivity
 import id.banksal.player.R
 import id.banksal.player.core.BanksalNativeBridge
 import id.banksal.player.core.PlayerStatePayload
+import id.banksal.player.widget.BanksalPlayerWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -412,6 +413,7 @@ class BanksalPlaybackService : Service() {
         mediaSession.setPlaybackState(pb)
 
         syncUsbRemoteVolumeProvider(state)
+        BanksalPlayerWidget.updateAll(this, state, cachedCoverBitmap)
 
         val notif = buildNotification(
             title = track.title.ifBlank { "BANKSAL Player" },
@@ -570,6 +572,7 @@ class BanksalPlaybackService : Service() {
         inForeground = false
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.cancel(NOTIFICATION_ID)
+        BanksalPlayerWidget.updateAll(this, null, null)
         stopSelf()
     }
 

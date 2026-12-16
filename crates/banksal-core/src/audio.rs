@@ -97,6 +97,15 @@ pub struct AudioSnapshot {
     pub eq_status: String,
     pub uac_hw_volume: bool,
     pub gapless_ready: bool,
+    pub buffer_fill_pct: u32,
+    pub played_frames: u64,
+    pub uac_hw_vol_min_db: f32,
+    pub uac_hw_vol_max_db: f32,
+    pub uac_hw_vol_step_db: f32,
+    pub uac_hw_vol_cur_db: f32,
+    pub uac_hw_vol_channels: String,
+    pub usb_sync_mode: String,
+    pub usb_bus_speed: String,
     pub output_device: String,
     pub last_error: Option<String>,
 }
@@ -216,6 +225,14 @@ pub(crate) struct SharedState {
     pub(crate) bit_perfect_volume_mode: Mutex<String>,
     pub(crate) uac_hw_volume_active: AtomicBool,
     pub(crate) uac_hw_volume_db_q88: AtomicI32,
+    pub(crate) uac_hw_vol_min_q88: AtomicI32,
+    pub(crate) uac_hw_vol_max_q88: AtomicI32,
+    pub(crate) uac_hw_vol_step_q88: AtomicU32,
+    pub(crate) uac_hw_vol_channels: Mutex<String>,
+    pub(crate) usb_sync_mode: Mutex<String>,
+    pub(crate) usb_bus_speed: Mutex<String>,
+    pub(crate) buffer_fill_pct: AtomicU32,
+    pub(crate) played_frames: AtomicU64,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
     pub(crate) buffer_ms: AtomicU32,
@@ -270,6 +287,14 @@ impl SharedState {
             bit_perfect_volume_mode: Mutex::new("auto".to_string()),
             uac_hw_volume_active: AtomicBool::new(false),
             uac_hw_volume_db_q88: AtomicI32::new(0),
+            uac_hw_vol_min_q88: AtomicI32::new(0),
+            uac_hw_vol_max_q88: AtomicI32::new(0),
+            uac_hw_vol_step_q88: AtomicU32::new(0),
+            uac_hw_vol_channels: Mutex::new(String::new()),
+            usb_sync_mode: Mutex::new(String::new()),
+            usb_bus_speed: Mutex::new(String::new()),
+            buffer_fill_pct: AtomicU32::new(0),
+            played_frames: AtomicU64::new(0),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             buffer_ms: AtomicU32::new(64),
@@ -772,6 +797,30 @@ impl AudioEngine {
             eq_status,
             uac_hw_volume: uac_hw_vol,
             gapless_ready,
+            buffer_fill_pct: self.shared.buffer_fill_pct.load(Ordering::Relaxed),
+            played_frames: self.shared.played_frames.load(Ordering::Relaxed),
+            uac_hw_vol_min_db: self.shared.uac_hw_vol_min_q88.load(Ordering::Relaxed) as f32 / 256.0,
+            uac_hw_vol_max_db: self.shared.uac_hw_vol_max_q88.load(Ordering::Relaxed) as f32 / 256.0,
+            uac_hw_vol_step_db: self.shared.uac_hw_vol_step_q88.load(Ordering::Relaxed) as f32 / 256.0,
+            uac_hw_vol_cur_db: hw_db,
+            uac_hw_vol_channels: self
+                .shared
+                .uac_hw_vol_channels
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+            usb_sync_mode: self
+                .shared
+                .usb_sync_mode
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+            usb_bus_speed: self
+                .shared
+                .usb_bus_speed
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
             output_device: self
                 .shared
                 .output_device
@@ -1024,11 +1073,18 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
             // Jaga buffer PCM sesuai setelan buffer_ms (minimum 120 ms agar tidak underrun).
             let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(120) as usize;
             let target_samples = (dec.dst_rate as usize * dec.dst_channels * buf_ms) / 1000;
-            let need_more = {
+            let (need_more, fill_pct, frames_now) = {
                 let (lock, _) = &*dec.pcm;
                 let q = lock.lock().unwrap();
-                !q.eof && q.samples.len() < target_samples
+                let pct = if target_samples > 0 {
+                    ((q.samples.len() * 100) / target_samples).min(100) as u32
+                } else {
+                    0
+                };
+                (!q.eof && q.samples.len() < target_samples, pct, q.played_frames)
             };
+            shared.buffer_fill_pct.store(fill_pct, Ordering::Relaxed);
+            shared.played_frames.store(frames_now, Ordering::Relaxed);
 
             if !need_more {
                 // Periksa apakah semua sisa sampel sudah diputar saat EOF.

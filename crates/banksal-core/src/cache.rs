@@ -78,6 +78,11 @@ impl LocalStore {
                  lines_json TEXT NOT NULL,
                  plain_text TEXT NOT NULL,
                  updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS lyric_offsets (
+                 track_id TEXT PRIMARY KEY,
+                 offset_ms INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )?;
 
@@ -285,6 +290,33 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn get_lyric_offset_ms(&self, track_id: &str) -> Result<i64> {
+        let conn = self.conn.lock().expect("lock store");
+        let val: Option<i64> = conn
+            .query_row(
+                "SELECT offset_ms FROM lyric_offsets WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val.unwrap_or(0))
+    }
+
+    pub fn set_lyric_offset_ms(&self, track_id: &str, offset_ms: i64) -> Result<i64> {
+        let clamped = offset_ms.clamp(-10_000, 10_000);
+        let conn = self.conn.lock().expect("lock store");
+        if clamped == 0 {
+            conn.execute("DELETE FROM lyric_offsets WHERE track_id = ?1", params![track_id])?;
+        } else {
+            conn.execute(
+                "INSERT INTO lyric_offsets(track_id, offset_ms, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(track_id) DO UPDATE SET offset_ms = excluded.offset_ms, updated_at = excluded.updated_at",
+                params![track_id, clamped, now_epoch()],
+            )?;
+        }
+        Ok(clamped)
+    }
+
     pub fn clear_audio_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("lock store");
         let paths: Vec<String> = {
@@ -483,6 +515,12 @@ mod tests {
         store.store_cached_audio(&trk, b"fLaC-fake-payload").unwrap();
         assert_eq!(store.cache_total_bytes().unwrap(), (1, 17));
         assert!(store.get_cached_track_path("trk-1").unwrap().is_some());
+
+        assert_eq!(store.get_lyric_offset_ms("trk-1").unwrap(), 0);
+        assert_eq!(store.set_lyric_offset_ms("trk-1", -400).unwrap(), -400);
+        assert_eq!(store.get_lyric_offset_ms("trk-1").unwrap(), -400);
+        assert_eq!(store.set_lyric_offset_ms("trk-1", 0).unwrap(), 0);
+        assert_eq!(store.get_lyric_offset_ms("trk-1").unwrap(), 0);
 
         store.clear_audio_cache().unwrap();
         assert_eq!(store.cache_total_bytes().unwrap(), (0, 0));
