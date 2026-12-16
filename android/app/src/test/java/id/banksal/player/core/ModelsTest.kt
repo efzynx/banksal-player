@@ -60,4 +60,14 @@ class ModelsTest {
         assertEquals("24/96", t1.shortSpec)
         assertEquals("16/44.1", t2.shortSpec)
     }
+
+    @Test
+    fun resolvesIndonesianAndEnglishStrings() {
+        val idStr = id.banksal.player.ui.theme.resolveBanksalStrings("id")
+        val enStr = id.banksal.player.ui.theme.resolveBanksalStrings("en")
+        assertEquals("Jelajah", idStr.navBrowse)
+        assertEquals("Browse", enStr.navBrowse)
+        assertEquals("Setelan", idStr.navSettings)
+        assertEquals("Settings", enStr.navSettings)
+    }
 }

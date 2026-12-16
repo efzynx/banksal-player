@@ -93,15 +93,16 @@ fun BrowseScreen(
     onToggleCache: (PlayerTrack) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val curTrack = state.player.currentTrack
     val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
     var scopeMenuExpanded by remember { mutableStateOf(false) }
 
     val scopeLabel = when (state.scope) {
-        "local" -> "Lokal"
-        "global" -> "Global"
-        "personal" -> "Vault"
-        else -> "Semua"
+        "local" -> str.scopeLocalShort
+        "global" -> str.scopeGlobalShort
+        "personal" -> str.scopeVaultShort
+        else -> str.scopeAllShort
     }
     val scopeFiltered = state.scope != "all"
     val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
@@ -127,7 +128,7 @@ fun BrowseScreen(
             Icon(Icons.Rounded.Search, contentDescription = null, tint = c.placeholder, modifier = Modifier.size(18.dp))
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (state.searchQuery.isEmpty()) {
-                    Text("Cari lagu, artis, atau album...", color = c.placeholder, fontSize = 13.sp)
+                    Text(str.searchPlaceholder, color = c.placeholder, fontSize = 13.sp)
                 }
                 BasicTextField(
                     value = state.searchQuery,
@@ -185,9 +186,9 @@ fun BrowseScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 listOf(
-                    BrowseTab.TRACKS to "Lagu",
-                    BrowseTab.ARTISTS to "Artis",
-                    BrowseTab.ALBUMS to "Album",
+                    BrowseTab.TRACKS to str.tabTracks,
+                    BrowseTab.ARTISTS to str.tabArtists,
+                    BrowseTab.ALBUMS to str.tabAlbums,
                 ).forEach { (tab, label) ->
                     val selected = state.browseTab == tab
                     Surface(
@@ -268,10 +269,10 @@ fun BrowseScreen(
                     containerColor = c.surface,
                 ) {
                     listOf(
-                        "all" to "Semua Sumber",
-                        "local" to "Musik Lokal",
-                        "global" to "Katalog Global",
-                        "personal" to "Vault Pribadi",
+                        "all" to str.scopeAllFull,
+                        "local" to str.scopeLocalFull,
+                        "global" to str.scopeGlobalFull,
+                        "personal" to str.scopeVaultFull,
                     ).forEach { (key, title) ->
                         val active = state.scope == key
                         DropdownMenuItem(
@@ -314,11 +315,7 @@ fun BrowseScreen(
             BrowseTab.TRACKS -> {
                 if (state.visibleTracks.isEmpty()) {
                     EmptyBrowseMessage(
-                        if (state.scope == "local") {
-                            "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memilih folder & memindai."
-                        } else {
-                            "Belum ada lagu pada filter ini."
-                        }
+                        if (state.scope == "local") str.emptyLocalBrowse else str.emptyTracksBrowse
                     )
                 } else {
                     LazyColumn(
@@ -342,7 +339,7 @@ fun BrowseScreen(
 
             BrowseTab.ARTISTS -> {
                 if (state.visibleArtists.isEmpty()) {
-                    EmptyBrowseMessage("Belum ada artis pada filter ini.")
+                    EmptyBrowseMessage(str.emptyArtistsBrowse)
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
@@ -365,7 +362,7 @@ fun BrowseScreen(
 
             BrowseTab.ALBUMS -> {
                 if (state.visibleAlbums.isEmpty()) {
-                    EmptyBrowseMessage("Belum ada album pada filter ini.")
+                    EmptyBrowseMessage(str.emptyAlbumsBrowse)
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
@@ -564,8 +561,9 @@ private fun ArtistRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val str = BanksalTheme.strings
                 Text(
-                    text = "${artist.albumCount.coerceAtLeast(1)} album · ${artist.trackCount} lagu",
+                    text = "${str.albumsCount(artist.albumCount.coerceAtLeast(1).toInt())} · ${str.songsCount(artist.trackCount.toInt())}",
                     color = c.soft,
                     fontSize = 11.sp,
                 )
@@ -652,10 +650,11 @@ private fun AlbumGridCard(
                     }
                 }
 
+                val str = BanksalTheme.strings
                 val badge = when (album.scope) {
-                    "personal" -> "Vault"
-                    "local" -> "Lokal"
-                    else -> "${album.trackCount} lagu"
+                    "personal" -> str.scopeVaultShort
+                    "local" -> str.scopeLocalShort
+                    else -> str.songsCount(album.trackCount.toInt())
                 }
                 Box(
                     modifier = Modifier
@@ -733,8 +732,9 @@ private fun DetailTrackListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val str = BanksalTheme.strings
                     Text(
-                        text = "${detail.subtitle} · ${detail.tracks.size} lagu",
+                        text = "${detail.subtitle} · ${str.songsCount(detail.tracks.size)}",
                         color = c.soft,
                         fontSize = 11.5.sp,
                         maxLines = 1,

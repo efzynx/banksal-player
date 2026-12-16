@@ -55,6 +55,7 @@ fun LoginScreen(
     onLoginToken: (server: String, token: String) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     var authMode by rememberSaveable { mutableStateOf("password") }
     var serverUrl by rememberSaveable { mutableStateOf("https://api.banksal.my.id") }
     var username by rememberSaveable { mutableStateOf("") }
@@ -120,7 +121,7 @@ fun LoginScreen(
                             letterSpacing = 1.4.sp,
                         )
                         Text(
-                            text = "Native Lossless Player",
+                            text = str.loginSubtitle,
                             color = c.soft,
                             fontSize = 12.sp,
                         )
@@ -129,13 +130,13 @@ fun LoginScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillChip(
-                        label = "Kata Sandi",
+                        label = str.loginPasswordTab,
                         active = authMode == "password",
                         onClick = { authMode = "password" },
                         modifier = Modifier.weight(1f),
                     )
                     PillChip(
-                        label = "Token API",
+                        label = str.loginTokenTab,
                         active = authMode == "token",
                         onClick = { authMode = "token" },
                         modifier = Modifier.weight(1f),
@@ -145,7 +146,7 @@ fun LoginScreen(
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("URL Server BANKSAL") },
+                    label = { Text(str.loginServerUrl) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
@@ -156,7 +157,7 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Username") },
+                        label = { Text(str.loginUsername) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
@@ -165,7 +166,7 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Kata Sandi") },
+                        label = { Text(str.loginPassword) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
@@ -175,7 +176,7 @@ fun LoginScreen(
                             IconButton(onClick = { showSecret = !showSecret }) {
                                 Icon(
                                     imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showSecret) "Sembunyikan" else "Tampilkan",
+                                    contentDescription = null,
                                     tint = c.accent,
                                 )
                             }
@@ -195,7 +196,7 @@ fun LoginScreen(
                             .height(48.dp),
                     ) {
                         Text(
-                            text = if (busy) "Menghubungkan..." else "Masuk ke BANKSAL",
+                            text = if (busy) str.loginConnecting else str.loginSubmit,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                         )
@@ -204,7 +205,7 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it },
-                        label = { Text("Bearer Token (bks_pat_...)") },
+                        label = { Text(str.loginTokenLabel) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
@@ -221,7 +222,7 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "Buat token di Panel Admin → Profil → Token API, atau masuk sekali dengan kata sandi untuk menerbitkannya otomatis.",
+                        text = str.loginTokenHint,
                         color = c.placeholder,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
@@ -239,7 +240,7 @@ fun LoginScreen(
                             .height(48.dp),
                     ) {
                         Text(
-                            text = if (busy) "Memeriksa token..." else "Gunakan Token",
+                            text = if (busy) str.loginVerifyingToken else str.loginUseToken,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                         )

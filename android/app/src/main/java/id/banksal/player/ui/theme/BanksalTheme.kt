@@ -113,11 +113,14 @@ val LocalBanksalColors = staticCompositionLocalOf { HiFiDarkColors }
 object BanksalTheme {
     val colors: BanksalColors
         @Composable get() = LocalBanksalColors.current
+    val strings: BanksalStrings
+        @Composable get() = LocalBanksalStrings.current
 }
 
 @Composable
 fun BanksalPlayerTheme(
     themeMode: String,
+    languageMode: String = "system",
     content: @Composable () -> Unit,
 ) {
     val useDark = when (themeMode) {
@@ -158,7 +161,11 @@ fun BanksalPlayerTheme(
         )
     }
 
-    CompositionLocalProvider(LocalBanksalColors provides palette) {
+    val strings = resolveBanksalStrings(languageMode)
+    CompositionLocalProvider(
+        LocalBanksalColors provides palette,
+        LocalBanksalStrings provides strings,
+    ) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = Typography(),

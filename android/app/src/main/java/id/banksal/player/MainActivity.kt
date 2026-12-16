@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by vm.ui.collectAsState()
-            BanksalPlayerTheme(themeMode = state.settings.theme) {
+            BanksalPlayerTheme(
+                themeMode = state.settings.theme,
+                languageMode = state.settings.language,
+            ) {
                 SystemBarsSync()
                 BanksalRootApp(state = state, vm = vm)
             }
@@ -116,6 +119,7 @@ private fun BanksalRootApp(
     vm: MainViewModel,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val ctx = LocalContext.current
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -200,21 +204,21 @@ private fun BanksalRootApp(
     }
 
     val headerTitle = when (state.dockTab) {
-        DockTab.BROWSE -> "Jelajah"
-        DockTab.OFFLINE -> "Offline"
+        DockTab.BROWSE -> str.navBrowse
+        DockTab.OFFLINE -> str.navOffline
         DockTab.SETTINGS -> when (state.settingsSubpage) {
-            SettingsSubpage.ROOT -> "Setelan"
-            SettingsSubpage.AUDIO -> "Audio & USB DAC"
-            SettingsSubpage.PIPELINE -> "Audio Pipeline"
-            SettingsSubpage.LOCAL -> "Musik Lokal"
-            SettingsSubpage.APPEARANCE -> "Tampilan & Tema"
-            SettingsSubpage.PLAYBACK -> "Pemutaran & Cache"
-            SettingsSubpage.ABOUT -> "Tentang BANKSAL"
+            SettingsSubpage.ROOT -> str.navSettings
+            SettingsSubpage.AUDIO -> str.settingsAudioTitle
+            SettingsSubpage.PIPELINE -> str.settingsPipelineTitle
+            SettingsSubpage.LOCAL -> str.settingsLocalTitle
+            SettingsSubpage.APPEARANCE -> str.settingsAppearanceTitle
+            SettingsSubpage.PLAYBACK -> str.settingsPlaybackTitle
+            SettingsSubpage.ABOUT -> str.settingsAboutTitle
         }
     }
     val headerSubtitle = when (state.dockTab) {
-        DockTab.BROWSE -> "${state.visibleTracks.size} lagu · ${state.visibleAlbums.size} album"
-        DockTab.OFFLINE -> "${state.offlineEntries.size} lagu tersimpan"
+        DockTab.BROWSE -> "${str.songsCount(state.visibleTracks.size)} · ${str.albumsCount(state.visibleAlbums.size)}"
+        DockTab.OFFLINE -> str.savedTracksCount(state.offlineEntries.size)
         DockTab.SETTINGS -> "v${state.appVersion} · ${state.account?.tier.orEmpty()}"
     }
     val showBackInHeader = state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT
@@ -512,6 +516,7 @@ private fun FloatingBottomDock(
     onSelect: (DockTab) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -527,21 +532,21 @@ private fun FloatingBottomDock(
         ) {
             DockKeycapItem(
                 icon = Icons.Rounded.LibraryMusic,
-                label = "Jelajah",
+                label = str.navBrowse,
                 active = activeTab == DockTab.BROWSE,
                 onClick = { onSelect(DockTab.BROWSE) },
                 modifier = Modifier.weight(1f),
             )
             DockKeycapItem(
                 icon = Icons.Rounded.OfflinePin,
-                label = "Offline",
+                label = str.navOffline,
                 active = activeTab == DockTab.OFFLINE,
                 onClick = { onSelect(DockTab.OFFLINE) },
                 modifier = Modifier.weight(1f),
             )
             DockKeycapItem(
                 icon = Icons.Rounded.Tune,
-                label = "Setelan",
+                label = str.navSettings,
                 active = activeTab == DockTab.SETTINGS,
                 onClick = { onSelect(DockTab.SETTINGS) },
                 modifier = Modifier.weight(1f),

@@ -33,8 +33,10 @@ struct PlaybackState {
     queue: Vec<PlayerTrack>,
     queue_index: Option<usize>,
     shuffle_on: bool,
+    shuffle_order: Vec<usize>,
     repeat_on: bool,
-    auto_advancing: bool,
+    generation: u64,
+    last_ended_gen: Option<u64>,
     released_resume_pos_ms: Option<u64>,
 }
 
@@ -93,6 +95,7 @@ struct LibraryPayload {
 struct LyricsPayload {
     lines: Vec<LyricLine>,
     text: String,
+    source: String,
 }
 
 #[derive(Serialize)]
@@ -182,19 +185,90 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
     audio.set_replay_gain_mode(&s.replay_gain_mode);
 }
 
+fn build_shuffle_order(len: usize, anchor_idx: usize, seed: u64) -> Vec<usize> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let anchor = anchor_idx.min(len - 1);
+    let mut rest: Vec<usize> = (0..len).filter(|&i| i != anchor).collect();
+    // Fisher-Yates dengan LCG deterministik agar setiap lagu dikunjungi tepat 1 kali
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    for i in (1..rest.len()).rev() {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let j = ((state >> 32) as usize) % (i + 1);
+        rest.swap(i, j);
+    }
+    let mut order = Vec::with_capacity(len);
+    order.push(anchor);
+    order.extend(rest);
+    order
+}
+
+fn current_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5A17_BEEF)
+}
+
+fn resolve_next_queue_index(
+    len: usize,
+    cur_idx: usize,
+    delta: isize,
+    shuffle_on: bool,
+    repeat_on: bool,
+    shuffle_order: &[usize],
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let cur = cur_idx.min(len - 1);
+    if delta == 0 {
+        return Some(cur);
+    }
+    if shuffle_on && len > 1 && shuffle_order.len() == len {
+        let pos = shuffle_order.iter().position(|&idx| idx == cur).unwrap_or(0);
+        if delta > 0 {
+            let nxt_pos = pos + delta as usize;
+            if nxt_pos >= len {
+                if repeat_on { Some(shuffle_order[0]) } else { None }
+            } else {
+                Some(shuffle_order[nxt_pos])
+            }
+        } else if pos == 0 {
+            Some(if repeat_on { shuffle_order[len - 1] } else { shuffle_order[0] })
+        } else {
+            Some(shuffle_order[pos - 1])
+        }
+    } else if delta > 0 {
+        let nxt = cur + delta as usize;
+        if nxt >= len {
+            if repeat_on { Some(0) } else { None }
+        } else {
+            Some(nxt)
+        }
+    } else if cur == 0 {
+        Some(if repeat_on { len - 1 } else { 0 })
+    } else {
+        Some(cur - 1)
+    }
+}
+
 fn spawn_background_supervisor(core: Arc<MobileCore>) {
     let _ = std::thread::Builder::new()
         .name("banksal-mobile-supervisor".into())
         .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(350));
             let should_advance = {
                 let mut pb = core.playback.lock().unwrap();
                 if pb.queue.is_empty() || pb.queue_index.is_none() {
                     false
                 } else {
                     let snap = core.audio.snapshot();
-                    if snap.status == PlaybackStatus::Ended && !pb.auto_advancing {
-                        pb.auto_advancing = true;
+                    // Pastikan 1 generasi pemutaran hanya boleh memicu auto-advance MAKSIMAL 1 kali,
+                    // sehingga tidak pernah lompat-lompat ke lagu terakhir saat track baru sedang dimuat!
+                    if snap.status == PlaybackStatus::Ended && pb.last_ended_gen != Some(pb.generation) {
+                        pb.last_ended_gen = Some(pb.generation);
                         true
                     } else {
                         false
@@ -223,8 +297,17 @@ fn dedup_queue(tracks: Vec<PlayerTrack>, idx: usize) -> (Vec<PlayerTrack>, usize
     (unique, new_idx)
 }
 
-fn start_track_on_engine(core: &Arc<MobileCore>, track: &PlayerTrack, start_pos_ms: u64) -> anyhow::Result<()> {
+fn start_track_on_engine(
+    core: &Arc<MobileCore>,
+    track: &PlayerTrack,
+    start_pos_ms: u64,
+    gen: u64,
+) -> anyhow::Result<()> {
     let exclusive = core.settings.lock().unwrap().exclusive_bit_perfect;
+
+    // Transisikan status mesin audio ke `Loading` secara SINKRON sebelum request HTTP dimulai,
+    // sehingga supervisor tidak pernah membaca status `Ended` lama dari lagu sebelumnya!
+    core.audio.mark_loading();
 
     // 1. File musik lokal (`local::<path>`)
     if let Some(raw_path) = track.id.strip_prefix("local::") {
@@ -258,7 +341,7 @@ fn start_track_on_engine(core: &Arc<MobileCore>, track: &PlayerTrack, start_pos_
         return Ok(());
     }
 
-    // 3. Streaming dari server BANKSAL
+    // 3. Streaming dari server BANKSAL (dengan guard generasi agar request lama tidak membajak pemutaran)
     let cli = core
         .client
         .lock()
@@ -268,14 +351,19 @@ fn start_track_on_engine(core: &Arc<MobileCore>, track: &PlayerTrack, start_pos_
     let tid = track.id.clone();
     let codec = track.codec.clone();
     let dur = track.duration_ms;
-    let audio = core.audio.clone();
+    let core_clone = core.clone();
 
     let cli_stream = cli.clone();
     core.rt.spawn(async move {
         match cli_stream.track_stream(&tid).await {
             Ok(stream) => {
+                // Abaikan bila pengguna sudah berpindah ke lagu lain atau menghentikan pemutaran
+                let still_current = core_clone.playback.lock().unwrap().generation == gen;
+                if !still_current {
+                    return;
+                }
                 let url = cli_stream.resolve_asset_url(&stream.url);
-                audio.play_at(
+                core_clone.audio.play_at(
                     AudioInput::HttpUrl {
                         url,
                         codec_hint: codec,
@@ -300,52 +388,39 @@ fn start_track_on_engine(core: &Arc<MobileCore>, track: &PlayerTrack, start_pos_
 }
 
 fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> anyhow::Result<Option<PlayerTrack>> {
-    let target_track = {
+    let (target_track, gen) = {
         let mut pb = core.playback.lock().unwrap();
         let len = pb.queue.len();
         if len == 0 {
-            pb.auto_advancing = false;
             return Ok(None);
         }
         let cur = pb.queue_index.unwrap_or(0).min(len - 1);
-        let next_idx = if delta == 0 {
-            Some(cur)
-        } else if pb.shuffle_on && len > 1 {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as usize)
-                .unwrap_or(0);
-            let mut pick = seed % len;
-            if pick == cur {
-                pick = (pick + 1) % len;
-            }
-            Some(pick)
-        } else if delta > 0 {
-            let nxt = cur + delta as usize;
-            if nxt >= len {
-                if pb.repeat_on { Some(0) } else { None }
-            } else {
-                Some(nxt)
-            }
-        } else if cur == 0 {
-            Some(if pb.repeat_on { len - 1 } else { 0 })
-        } else {
-            Some(cur - 1)
-        };
+        if pb.shuffle_on && pb.shuffle_order.len() != len {
+            pb.shuffle_order = build_shuffle_order(len, cur, current_seed());
+        }
+        let next_idx = resolve_next_queue_index(
+            len,
+            cur,
+            delta,
+            pb.shuffle_on,
+            pb.repeat_on,
+            &pb.shuffle_order,
+        );
 
         let Some(idx) = next_idx else {
-            pb.auto_advancing = false;
+            pb.generation = pb.generation.wrapping_add(1);
             drop(pb);
             core.audio.stop_and_release_sync();
             return Ok(None);
         };
         pb.queue_index = Some(idx);
-        pb.auto_advancing = false;
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
-        pb.queue[idx].clone()
+        (pb.queue[idx].clone(), pb.generation)
     };
 
-    start_track_on_engine(core, &target_track, start_pos_ms)?;
+    start_track_on_engine(core, &target_track, start_pos_ms, gen)?;
     Ok(Some(target_track))
 }
 
@@ -491,6 +566,9 @@ pub fn op_logout() -> String {
     let mut pb = core.playback.lock().unwrap();
     pb.queue.clear();
     pb.queue_index = None;
+    pb.shuffle_order.clear();
+    pb.generation = pb.generation.wrapping_add(1);
+    pb.last_ended_gen = None;
     pb.released_resume_pos_ms = None;
     ok_json(true)
 }
@@ -559,7 +637,15 @@ pub fn op_load_album_detail(artist: &str, album: &str, scope: &str) -> String {
         "all"
     };
     match core.rt.block_on(cli.album_detail(artist, album, api_scope)) {
-        Ok(d) => ok_json(d.tracks),
+        Ok(mut d) => {
+            d.tracks.sort_by(|a, b| {
+                a.disc_no
+                    .cmp(&b.disc_no)
+                    .then_with(|| a.track_no.cmp(&b.track_no))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            ok_json(d.tracks)
+        }
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -581,7 +667,17 @@ pub fn op_load_artist_tracks(artist: &str, scope: &str) -> String {
         .rt
         .block_on(cli.list_tracks(api_scope, "", artist, "", 300, 0))
     {
-        Ok(p) => ok_json(p.tracks),
+        Ok(mut p) => {
+            p.tracks.sort_by(|a, b| {
+                a.album
+                    .to_lowercase()
+                    .cmp(&b.album.to_lowercase())
+                    .then_with(|| a.disc_no.cmp(&b.disc_no))
+                    .then_with(|| a.track_no.cmp(&b.track_no))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            ok_json(p.tracks)
+        }
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -633,32 +729,87 @@ pub fn op_fetch_lyrics(track_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+
+    // Ambil metadata track aktif dari antrean agar pencarian daring (LRCLIB / LyricsPlus / KuGou / dll.) akurat
+    let meta_track = {
+        let pb = core.playback.lock().unwrap();
+        pb.queue
+            .iter()
+            .find(|t| t.id == track_id)
+            .cloned()
+            .or_else(|| pb.queue_index.and_then(|i| pb.queue.get(i).cloned()))
+    };
+
+    // 1. Lirik lokal (.lrc / tag tersemat) atau lirik bawaan server BANKSAL
     if let Some(raw_path) = track_id.strip_prefix("local::") {
         let p = PathBuf::from(raw_path);
         if let Some((lines, text)) = banksal_core::local_music::read_local_track_lyrics(&p) {
-            return ok_json(LyricsPayload { lines, text });
+            if !lines.is_empty() || !text.trim().is_empty() {
+                return ok_json(LyricsPayload {
+                    lines,
+                    text,
+                    source: "Lokal".to_string(),
+                });
+            }
         }
-        return ok_json(LyricsPayload {
-            lines: Vec::new(),
-            text: String::new(),
-        });
+    } else if let Some(cli) = core.client.lock().unwrap().clone() {
+        if let Ok(r) = core.rt.block_on(cli.track_lyrics(track_id)) {
+            if !r.lines.is_empty() || !r.text.trim().is_empty() {
+                return ok_json(LyricsPayload {
+                    lines: r.lines,
+                    text: r.text,
+                    source: "BANKSAL".to_string(),
+                });
+            }
+        }
     }
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return ok_json(LyricsPayload {
-            lines: Vec::new(),
-            text: String::new(),
-        });
+
+    // 2. Cache SQLite lokal (lirik daring yang pernah diunduh)
+    let cache_key = if let Some(ref t) = meta_track {
+        format!(
+            "{}|{}",
+            t.artist.trim().to_ascii_lowercase(),
+            t.title.trim().to_ascii_lowercase()
+        )
+    } else {
+        track_id.to_string()
     };
-    match core.rt.block_on(cli.track_lyrics(track_id)) {
-        Ok(r) => ok_json(LyricsPayload {
-            lines: r.lines,
-            text: r.text,
-        }),
-        Err(_) => ok_json(LyricsPayload {
-            lines: Vec::new(),
-            text: String::new(),
-        }),
+    if let Ok(Some((lines, text, source))) = core.store.get_cached_lyrics(&cache_key) {
+        if !lines.is_empty() || !text.trim().is_empty() {
+            return ok_json(LyricsPayload { lines, text, source });
+        }
     }
+
+    // 3. Pencarian lirik otomatis daring (LRCLIB -> LyricsPlus -> BetterLyrics -> KuGou -> Lyrics.ovh)
+    let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
+    if auto_enabled {
+        if let Some(t) = meta_track {
+            let dur = if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 };
+            if let Some(fetched) = core.rt.block_on(banksal_core::lyrics::fetch_online_lyrics(
+                &t.title, &t.artist, &t.album, dur,
+            )) {
+                if !fetched.is_empty() {
+                    let _ = core.store.save_cached_lyrics(
+                        &cache_key,
+                        &fetched.source,
+                        &fetched.lines,
+                        &fetched.text,
+                    );
+                    return ok_json(LyricsPayload {
+                        lines: fetched.lines,
+                        text: fetched.text,
+                        source: fetched.source,
+                    });
+                }
+            }
+        }
+    }
+
+    ok_json(LyricsPayload {
+        lines: Vec::new(),
+        text: String::new(),
+        source: String::new(),
+    })
 }
 
 pub fn op_play_queue(tracks_json: &str, index: i32, start_pos_ms: u64) -> String {
@@ -676,14 +827,22 @@ pub fn op_play_queue(tracks_json: &str, index: i32, start_pos_ms: u64) -> String
     let idx = (index.max(0) as usize).min(tracks.len() - 1);
     let (tracks, idx) = dedup_queue(tracks, idx);
     let track = tracks[idx].clone();
-    {
+    let gen = {
         let mut pb = core.playback.lock().unwrap();
+        let len = tracks.len();
         pb.queue = tracks;
         pb.queue_index = Some(idx);
-        pb.auto_advancing = false;
+        pb.shuffle_order = if pb.shuffle_on {
+            build_shuffle_order(len, idx, current_seed())
+        } else {
+            Vec::new()
+        };
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
-    }
-    if let Err(e) = start_track_on_engine(&core, &track, start_pos_ms) {
+        pb.generation
+    };
+    if let Err(e) = start_track_on_engine(&core, &track, start_pos_ms, gen) {
         return err_json(e.to_string());
     }
     ok_json(build_player_state(&core))
@@ -694,18 +853,22 @@ pub fn op_play_queue_index(index: i32) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let track = {
+    let (track, gen) = {
         let mut pb = core.playback.lock().unwrap();
         let idx = index.max(0) as usize;
         if idx >= pb.queue.len() {
             return err_json("Indeks antrean di luar batas");
         }
         pb.queue_index = Some(idx);
-        pb.auto_advancing = false;
+        if pb.shuffle_on {
+            pb.shuffle_order = build_shuffle_order(pb.queue.len(), idx, current_seed());
+        }
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
-        pb.queue[idx].clone()
+        (pb.queue[idx].clone(), pb.generation)
     };
-    if let Err(e) = start_track_on_engine(&core, &track, 0) {
+    if let Err(e) = start_track_on_engine(&core, &track, 0, gen) {
         return err_json(e.to_string());
     }
     ok_json(build_player_state(&core))
@@ -765,7 +928,11 @@ pub fn op_stop_and_release() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    core.playback.lock().unwrap().released_resume_pos_ms = None;
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.released_resume_pos_ms = None;
+    }
     core.audio.stop_and_release_sync();
     ok_json(build_player_state(&core))
 }
@@ -776,7 +943,11 @@ pub fn op_focus_loss_release() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let pos = core.audio.snapshot().position_ms;
-    core.playback.lock().unwrap().released_resume_pos_ms = Some(pos);
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.released_resume_pos_ms = Some(pos);
+    }
     core.audio.stop_and_release_sync();
     ok_json(build_player_state(&core))
 }
@@ -850,7 +1021,16 @@ pub fn op_set_shuffle(on: bool) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    core.playback.lock().unwrap().shuffle_on = on;
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.shuffle_on = on;
+        if on {
+            let cur = pb.queue_index.unwrap_or(0);
+            pb.shuffle_order = build_shuffle_order(pb.queue.len(), cur, current_seed());
+        } else {
+            pb.shuffle_order.clear();
+        }
+    }
     ok_json(on)
 }
 
@@ -1433,5 +1613,40 @@ mod tests {
         assert_eq!(q.len(), 3);
         assert_eq!(idx, 2);
         assert_eq!(q[idx].id, "c");
+    }
+
+    #[test]
+    fn sequential_queue_walks_in_strict_order_and_respects_repeat() {
+        assert_eq!(resolve_next_queue_index(5, 0, 1, false, false, &[]), Some(1));
+        assert_eq!(resolve_next_queue_index(5, 1, 1, false, false, &[]), Some(2));
+        assert_eq!(resolve_next_queue_index(5, 4, 1, false, false, &[]), None);
+        assert_eq!(resolve_next_queue_index(5, 4, 1, false, true, &[]), Some(0));
+        assert_eq!(resolve_next_queue_index(5, 2, -1, false, false, &[]), Some(1));
+        assert_eq!(resolve_next_queue_index(5, 0, -1, false, false, &[]), Some(0));
+        assert_eq!(resolve_next_queue_index(5, 0, -1, false, true, &[]), Some(4));
+    }
+
+    #[test]
+    fn fisher_yates_shuffle_visits_every_track_once_and_supports_prev_next() {
+        let order = build_shuffle_order(8, 3, 123456789);
+        assert_eq!(order.len(), 8);
+        assert_eq!(order[0], 3);
+        let uniq: HashSet<usize> = order.iter().copied().collect();
+        assert_eq!(uniq.len(), 8);
+
+        // Walk forward through entire shuffled cycle
+        let mut cur = order[0];
+        let mut visited = vec![cur];
+        while let Some(nxt) = resolve_next_queue_index(8, cur, 1, true, false, &order) {
+            visited.push(nxt);
+            cur = nxt;
+        }
+        assert_eq!(visited, order);
+
+        // Prev returns to exact previous track in shuffle order
+        assert_eq!(
+            resolve_next_queue_index(8, order[2], -1, true, false, &order),
+            Some(order[1])
+        );
     }
 }

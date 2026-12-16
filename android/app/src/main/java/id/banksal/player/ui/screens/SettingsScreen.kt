@@ -142,6 +142,7 @@ private fun SettingsRoot(
     onLogout: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val acct = state.account
     val q = state.vaultQuota
     val snap = state.player.snapshot
@@ -176,7 +177,7 @@ private fun SettingsRoot(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = acct?.username?.ifBlank { "Akun BANKSAL" } ?: "Belum masuk",
+                        text = acct?.username?.ifBlank { "BANKSAL" } ?: str.notLoggedIn,
                         color = c.ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -193,7 +194,7 @@ private fun SettingsRoot(
                 }
                 RoundIconButton(
                     icon = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = "Keluar akun",
+                    contentDescription = str.logoutDesc,
                     onClick = onLogout,
                     size = 38.dp,
                 )
@@ -203,7 +204,7 @@ private fun SettingsRoot(
                 (q.usedBytes.toFloat() / q.quotaBytes.toFloat()).coerceIn(0f, 1f)
             } else 0f
             BanksalMeterBar(
-                label = "Kuota Vault",
+                label = str.vaultQuotaLabel,
                 valueText = if (q.quotaBytes > 0) {
                     "${formatBytes(q.usedBytes)} / ${formatBytes(q.quotaBytes)}"
                 } else {
@@ -216,22 +217,22 @@ private fun SettingsRoot(
     }
 
     val themeLabel = when (s.theme) {
-        "dark" -> "Hi-Fi Dark"
-        "light" -> "Retro Sage"
-        else -> "Otomatis"
+        "dark" -> str.themeDark
+        "light" -> str.themeLight
+        else -> str.themeAuto
     }
 
     SettingsCategoryRow(
         icon = Icons.Rounded.Headphones,
-        title = "Audio & USB DAC",
-        subtitle = "Bit-Perfect USB Direct, PCM, buffer, ReplayGain",
-        badge = if (snap.bitPerfectActive) "Bit-Perfect" else if (s.exclusiveBitPerfect) "USB Siap" else "Shared",
+        title = str.settingsAudioTitle,
+        subtitle = str.settingsAudioSub,
+        badge = if (snap.bitPerfectActive) "Bit-Perfect" else if (s.exclusiveBitPerfect) str.usbReadyBadge else str.sharedMode,
         badgeActive = snap.bitPerfectActive,
         onClick = { onNavigateSubpage(SettingsSubpage.AUDIO) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.GraphicEq,
-        title = "Audio Pipeline",
+        title = str.settingsPipelineTitle,
         subtitle = "${snap.outputApi} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputFormat}",
         badge = if (snap.bitPerfectActive) "1:1" else "Live",
         badgeActive = snap.bitPerfectActive,
@@ -239,30 +240,30 @@ private fun SettingsRoot(
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.SdStorage,
-        title = "Musik Lokal",
-        subtitle = if (s.localMusicEnabled) state.localScanStatus else "Dinonaktifkan",
-        badge = if (s.localMusicEnabled) "${state.localTracks.size} lagu" else "Mati",
+        title = str.settingsLocalTitle,
+        subtitle = if (s.localMusicEnabled) state.localScanStatus else str.disabledLabel,
+        badge = if (s.localMusicEnabled) str.songsCount(state.localTracks.size) else str.offBadge,
         badgeActive = s.localMusicEnabled && state.localTracks.isNotEmpty(),
         onClick = { onNavigateSubpage(SettingsSubpage.LOCAL) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.Palette,
-        title = "Tampilan & Tema",
-        subtitle = "Adaptif sistem, Hi-Fi Dark, Retro Sage, gerak",
+        title = str.settingsAppearanceTitle,
+        subtitle = str.settingsAppearanceSub,
         badge = themeLabel,
         onClick = { onNavigateSubpage(SettingsSubpage.APPEARANCE) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.PlayCircleOutline,
-        title = "Pemutaran & Cache",
-        subtitle = "Kontrol darurat, lepas USB DAC, cache FLAC",
+        title = str.settingsPlaybackTitle,
+        subtitle = str.settingsPlaybackSub,
         badge = formatBytes(state.offlineTotalBytes),
         onClick = { onNavigateSubpage(SettingsSubpage.PLAYBACK) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.Info,
-        title = "Tentang BANKSAL",
-        subtitle = "Native Kotlin Compose + Rust Core Audio Engine",
+        title = str.settingsAboutTitle,
+        subtitle = str.settingsAboutSub,
         badge = "v${state.appVersion}",
         onClick = { onNavigateSubpage(SettingsSubpage.ABOUT) },
     )
@@ -276,6 +277,7 @@ private fun SettingsAudioPage(
     onRefreshDac: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val s = state.settings
     val snap = state.player.snapshot
 
@@ -286,29 +288,29 @@ private fun SettingsAudioPage(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Mode Bit-Perfect & Output", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.audioModeHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
 
             SettingSwitchRow(
-                title = "Exclusive Bit-Perfect",
-                subtitle = "Bypass AudioFlinger Android langsung ke USB-OTG DAC (UAC1/UAC2) atau AAudio MMAP Exclusive. Mematikan otomatis melepas DAC kembali ke OS.",
+                title = str.exclusiveBitPerfectTitle,
+                subtitle = str.exclusiveBitPerfectSub,
                 checked = s.exclusiveBitPerfect,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(exclusiveBitPerfect = v) } },
                 accentVault = true,
             )
             SettingSwitchRow(
-                title = "Kontrol Volume Aplikasi",
-                subtitle = "Aktifkan bila USB DAC tidak memiliki tombol/knob volume fisik saat Bit-Perfect aktif.",
+                title = str.appVolumeTitle,
+                subtitle = str.appVolumeSub,
                 checked = s.bitPerfectAppVolume,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(bitPerfectAppVolume = v) } },
             )
             SettingSwitchRow(
-                title = "Gapless playback",
-                subtitle = "Transisi antar lagu tanpa jeda sunyi.",
+                title = str.gaplessTitle,
+                subtitle = str.gaplessSub,
                 checked = s.gaplessPlayback,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(gaplessPlayback = v) } },
             )
             Text(
-                text = "Output aktif: ${snap.outputApi} · ${snap.outputDevice.ifBlank { "Otomatis" }}",
+                text = "${str.activeOutputPrefix} ${snap.outputApi} · ${snap.outputDevice.ifBlank { str.themeAuto }}",
                 color = if (snap.bitPerfectActive) c.vault else c.soft,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -329,7 +331,7 @@ private fun SettingsAudioPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Perangkat Output & USB DAC", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text(str.outputDevicesHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
                 OutlinedButton(
                     onClick = onRefreshDac,
                     shape = RoundedCornerShape(10.dp),
@@ -337,13 +339,13 @@ private fun SettingsAudioPage(
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Pindai", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text(str.scanBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
             if (state.dacDevices.isEmpty()) {
                 Text(
-                    text = "Belum ada perangkat DAC terdeteksi. Hubungkan USB DAC lalu tekan Pindai.",
+                    text = str.noDacDetected,
                     color = c.soft,
                     fontSize = 12.sp,
                 )
@@ -431,35 +433,35 @@ private fun SettingsAudioPage(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Teknikalitas Audio Lanjutan", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.advancedAudioHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
 
             ChipSettingGroup(
-                label = "Format PCM Android",
+                label = str.pcmFormatLabel,
                 options = listOf("auto" to "Auto", "i16" to "16-bit", "i32" to "32-bit", "f32" to "Float32"),
                 selected = s.androidPcmFormat,
                 onSelect = { v -> onUpdateSettings { it.copy(androidPcmFormat = v) } },
             )
             ChipSettingGroup(
-                label = "Mode Performa AAudio",
-                options = listOf("low_latency" to "Low Latency", "none" to "Balanced", "power_saving" to "Hemat"),
+                label = str.perfModeLabel,
+                options = listOf("low_latency" to "Low Latency", "none" to str.perfBalanced, "power_saving" to str.perfPowerSaving),
                 selected = s.androidPerfMode,
                 onSelect = { v -> onUpdateSettings { it.copy(androidPerfMode = v) } },
             )
             ChipSettingGroup(
-                label = "Mode Channel",
+                label = str.channelModeLabel,
                 options = listOf("auto" to "Auto", "stereo" to "Stereo", "mono" to "Mono"),
                 selected = s.channelMode,
                 onSelect = { v -> onUpdateSettings { it.copy(channelMode = v) } },
             )
             ChipSettingGroup(
-                label = "Ukuran Buffer",
+                label = str.bufferSizeLabel,
                 options = listOf("32" to "32 ms", "64" to "64 ms", "128" to "128 ms", "256" to "256 ms"),
                 selected = s.bufferMs.toString(),
                 onSelect = { v -> onUpdateSettings { it.copy(bufferMs = v.toIntOrNull() ?: 64) } },
             )
             ChipSettingGroup(
-                label = "ReplayGain",
-                options = listOf("off" to "Mati", "track" to "Track", "album" to "Album"),
+                label = str.replayGainLabel,
+                options = listOf("off" to str.replayGainOff, "track" to "Track", "album" to "Album"),
                 selected = s.replayGainMode,
                 onSelect = { v -> onUpdateSettings { it.copy(replayGainMode = v) } },
             )
@@ -473,6 +475,7 @@ private fun SettingsPipelinePage(
     onOpenAudio: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val snap = state.player.snapshot
 
     BanksalCard(
@@ -491,9 +494,9 @@ private fun SettingsPipelinePage(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Diagnostik Audio Live", color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                Text(str.liveDiagnosticsTitle, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                 Text(
-                    text = if (snap.bitPerfectActive) "Bit-Perfect" else "Shared",
+                    text = if (snap.bitPerfectActive) "Bit-Perfect" else str.sharedMode,
                     color = if (snap.bitPerfectActive) c.vault else c.soft,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -504,26 +507,30 @@ private fun SettingsPipelinePage(
             }
             HorizontalDivider(color = c.border)
             PipelineSpecRow(
-                label = "Sumber",
+                label = str.pipelineSource,
                 value = "${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels}ch",
             )
             PipelineSpecRow(
-                label = "Bitrate PCM",
+                label = str.pipelineBitrate,
                 value = if (snap.pcmDataRateKbps > 0) "${snap.pcmDataRateKbps} kbps (PCM Uncompressed)" else "—",
             )
             PipelineSpecRow(
-                label = "Output HAL",
+                label = str.pipelineOutputHal,
                 value = "${snap.outputApi} · ${snap.outputDevice.ifBlank { "Auto" }} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputFormat}",
                 highlight = snap.bitPerfectActive,
             )
             PipelineSpecRow(
-                label = "Resampling",
-                value = if (snap.resampling) "Aktif" else "Tidak (1:1 Native ${formatHzKhz(snap.outputSampleRate)})",
+                label = str.pipelineResampling,
+                value = if (snap.resampling) {
+                    str.pipelineActiveResampling(formatHzKhz(snap.sampleRate), formatHzKhz(snap.outputSampleRate))
+                } else {
+                    str.pipelineNoResampling(formatHzKhz(snap.outputSampleRate))
+                },
                 highlight = !snap.resampling && snap.outputSampleRate > 0,
             )
-            PipelineSpecRow("Mixer OS", snap.osMixerStatus, highlight = snap.bitPerfectActive)
-            PipelineSpecRow("Volume", snap.volumeStatus)
-            PipelineSpecRow("Buffer", "${snap.bufferMs} ms (${snap.bufferFrames} frames)")
+            PipelineSpecRow(str.pipelineOsMixer, snap.osMixerStatus, highlight = snap.bitPerfectActive)
+            PipelineSpecRow(str.pipelineVolume, snap.volumeStatus)
+            PipelineSpecRow(str.pipelineBuffer, "${snap.bufferMs} ms (${snap.bufferFrames} frames)")
             Spacer(Modifier.height(4.dp))
             Button(
                 onClick = onOpenAudio,
@@ -533,7 +540,7 @@ private fun SettingsPipelinePage(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
             ) {
-                Text("Buka Pengaturan Audio & USB DAC", fontWeight = FontWeight.Bold)
+                Text(str.openAudioDacSettingsBtn, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -547,6 +554,7 @@ private fun SettingsLocalMusicPage(
     onScanLocalMusic: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val s = state.settings
     var folderDraft by remember(s.localMusicFolder) { mutableStateOf(s.localMusicFolder) }
 
@@ -558,16 +566,16 @@ private fun SettingsLocalMusicPage(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SettingSwitchRow(
-                title = "Baca Musik Lokal",
-                subtitle = "Pindai FLAC, WAV, ALAC, M4A, MP3, Opus, OGG dari penyimpanan perangkat lengkap dengan cover & lirik .lrc.",
+                title = str.localMusicSwitchTitle,
+                subtitle = str.localMusicSwitchSub,
                 checked = s.localMusicEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(localMusicEnabled = v) } },
                 accentVault = true,
             )
 
             ChipSettingGroup(
-                label = "Sumber Folder",
-                options = listOf("auto" to "Otomatis (Music/Download)", "custom" to "Folder Pilihan"),
+                label = str.folderSourceLabel,
+                options = listOf("auto" to str.folderAutoOption, "custom" to str.folderCustomOption),
                 selected = s.localMusicMode,
                 onSelect = { v -> onUpdateSettings { it.copy(localMusicMode = v) } },
             )
@@ -584,7 +592,7 @@ private fun SettingsLocalMusicPage(
                 ) {
                     Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Pilih Folder (Android)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(str.pickFolderAndroidBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
 
                 OutlinedTextField(
@@ -593,7 +601,7 @@ private fun SettingsLocalMusicPage(
                         folderDraft = it
                         onUpdateSettings { st -> st.copy(localMusicFolder = it) }
                     },
-                    label = { Text("Path folder musik") },
+                    label = { Text(str.folderPathLabel) },
                     singleLine = true,
                     shape = RoundedCornerShape(13.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -632,16 +640,16 @@ private fun SettingsLocalMusicPage(
             HorizontalDivider(color = c.border)
 
             SettingSwitchRow(
-                title = "Abaikan audio berdurasi pendek",
-                subtitle = "Jangan tampilkan rekaman suara, notifikasi, atau klip di bawah batas detik.",
+                title = str.skipShortTitle,
+                subtitle = str.skipShortSub,
                 checked = s.localSkipShortEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(localSkipShortEnabled = v) } },
             )
 
             if (s.localSkipShortEnabled) {
                 ChipSettingGroup(
-                    label = "Batas Durasi Minimum",
-                    options = listOf("30" to "30 dtk", "45" to "45 dtk", "60" to "60 dtk"),
+                    label = str.minDurationLabel,
+                    options = listOf("30" to "30 ${str.secsUnit}", "45" to "45 ${str.secsUnit}", "60" to "60 ${str.secsUnit}"),
                     selected = s.localMinDurationSecs.toString(),
                     onSelect = { v -> onUpdateSettings { it.copy(localMinDurationSecs = v.toIntOrNull() ?: 45) } },
                 )
@@ -665,7 +673,7 @@ private fun SettingsLocalMusicPage(
             ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Pindai Musik Lokal Sekarang", fontWeight = FontWeight.Bold)
+                Text(str.scanLocalNowBtn, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -677,6 +685,7 @@ private fun SettingsAppearancePage(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val s = state.settings
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
@@ -687,26 +696,46 @@ private fun SettingsAppearancePage(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             ChipSettingGroup(
-                label = "Tema Aplikasi",
-                options = listOf("system" to "Otomatis", "dark" to "Hi-Fi Dark", "light" to "Retro Sage"),
+                label = str.appThemeLabel,
+                options = listOf("system" to str.themeAuto, "dark" to str.themeDark, "light" to str.themeLight),
                 selected = s.theme,
                 onSelect = { v -> onUpdateSettings { it.copy(theme = v) } },
             )
             Text(
-                text = "Mode Otomatis mengikuti tema gelap/terang perangkat Android secara langsung.",
+                text = str.themeAutoHint,
+                color = c.soft,
+                fontSize = 11.5.sp,
+            )
+            HorizontalDivider(color = c.border)
+            ChipSettingGroup(
+                label = str.appLanguageLabel,
+                options = listOf("system" to str.langSystem, "id" to str.langIndonesian, "en" to str.langEnglish),
+                selected = s.language,
+                onSelect = { v -> onUpdateSettings { it.copy(language = v) } },
+            )
+            Text(
+                text = str.langHint,
                 color = c.soft,
                 fontSize = 11.5.sp,
             )
             HorizontalDivider(color = c.border)
             SettingSwitchRow(
-                title = "Latar aura adaptif",
-                subtitle = "Kilau warna lembut di bagian atas pemutar layar penuh.",
+                title = str.autoLyricsTitle,
+                subtitle = str.autoLyricsSub,
+                checked = s.autoLyricsEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoLyricsEnabled = v) } },
+                accentVault = true,
+            )
+            HorizontalDivider(color = c.border)
+            SettingSwitchRow(
+                title = str.depthAuraTitle,
+                subtitle = str.depthAuraSub,
                 checked = s.depthAura,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(depthAura = v) } },
             )
             SettingSwitchRow(
-                title = "Kurangi animasi",
-                subtitle = "Matikan transisi scroll halus pada lirik dan panel.",
+                title = str.reduceMotionTitle,
+                subtitle = str.reduceMotionSub,
                 checked = s.reduceMotion,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(reduceMotion = v) } },
             )
@@ -722,6 +751,7 @@ private fun SettingsPlaybackPage(
     onClearCache: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val snap = state.player.snapshot
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
@@ -731,9 +761,9 @@ private fun SettingsPlaybackPage(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Kontrol Pemutaran & USB DAC", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.playbackControlHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
             Text(
-                text = "Menekan Hentikan akan segera menghentikan pemutaran dan melepas USB DAC kembali ke kernel Android agar aplikasi lain bisa langsung mengeluarkan suara.",
+                text = str.playbackControlSub,
                 color = c.soft,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -756,7 +786,7 @@ private fun SettingsPlaybackPage(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (snap.isPlaying) "Jeda" else "Putar", fontWeight = FontWeight.Bold)
+                    Text(if (snap.isPlaying) str.pauseBtn else str.playBtn, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = onStopPlayback,
@@ -769,7 +799,7 @@ private fun SettingsPlaybackPage(
                 ) {
                     Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Hentikan & Lepas", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(str.stopAndReleaseBtn, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }
@@ -784,7 +814,7 @@ private fun SettingsPlaybackPage(
         ) {
             val softCap = 2L * 1024L * 1024L * 1024L
             BanksalMeterBar(
-                label = "Cache FLAC Offline (${state.offlineEntries.size} lagu)",
+                label = str.offlineCacheLabel(state.offlineEntries.size),
                 valueText = formatBytes(state.offlineTotalBytes),
                 ratio = (state.offlineTotalBytes.toFloat() / softCap.toFloat()).coerceIn(0f, 1f),
                 fillColor = c.vault,
@@ -799,7 +829,7 @@ private fun SettingsPlaybackPage(
                 border = BorderStroke(1.dp, c.borderSolid),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
             ) {
-                Text("Bersihkan Seluruh Cache", fontWeight = FontWeight.Bold)
+                Text(str.clearEntireCacheBtn, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -808,6 +838,7 @@ private fun SettingsPlaybackPage(
 @Composable
 private fun SettingsAboutPage(state: MainUiState) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
             modifier = Modifier
@@ -816,13 +847,13 @@ private fun SettingsAboutPage(state: MainUiState) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("BANKSAL Player", color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Versi ${state.appVersion} · Android Native (arm64-v8a)", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            Text(str.aboutVersionLine(state.appVersion), color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
             HorizontalDivider(color = c.border)
-            PipelineSpecRow("UI Layer", "Kotlin Jetpack Compose + Material 3")
-            PipelineSpecRow("Audio Engine", "Rust banksal-core (Symphonia FLAC/ALAC/WAV)")
-            PipelineSpecRow("Bit-Perfect", "Pure Rust USB-OTG UAC1/UAC2 + Oboe/AAudio")
-            PipelineSpecRow("Background", "Android Foreground MediaSessionCompat")
-            PipelineSpecRow("Storage", "SQLite Offline Cache + SAF Local Scanner")
+            PipelineSpecRow(str.aboutUiLayer, "Kotlin Jetpack Compose + Material 3")
+            PipelineSpecRow(str.aboutAudioEngine, "Rust banksal-core (Symphonia FLAC/ALAC/WAV)")
+            PipelineSpecRow(str.aboutBitPerfect, "Pure Rust USB-OTG UAC1/UAC2 + Oboe/AAudio")
+            PipelineSpecRow(str.aboutBackground, "Android Foreground MediaSessionCompat")
+            PipelineSpecRow(str.aboutStorage, "SQLite Offline Cache + SAF Local Scanner")
         }
     }
 }

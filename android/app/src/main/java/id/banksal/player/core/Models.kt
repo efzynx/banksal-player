@@ -55,6 +55,8 @@ data class AppSettings(
     @SerialName("local_music_folder") val localMusicFolder: String = "/storage/emulated/0/Music",
     @SerialName("local_skip_short_enabled") val localSkipShortEnabled: Boolean = true,
     @SerialName("local_min_duration_secs") val localMinDurationSecs: Int = 45,
+    val language: String = "system",
+    @SerialName("auto_lyrics_enabled") val autoLyricsEnabled: Boolean = true,
 )
 
 @Serializable
@@ -147,6 +149,7 @@ data class LyricLine(
 data class LyricsPayload(
     val lines: List<LyricLine> = emptyList(),
     val text: String = "",
+    val source: String = "",
 )
 
 @Serializable

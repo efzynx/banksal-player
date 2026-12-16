@@ -55,6 +55,7 @@ fun OfflineScreen(
     onClearCache: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     var confirmClear by remember { mutableStateOf(false) }
 
     val curTrack = state.player.currentTrack
@@ -78,7 +79,7 @@ fun OfflineScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 BanksalMeterBar(
-                    label = "Cache FLAC Offline (${state.offlineEntries.size} lagu)",
+                    label = str.offlineCacheLabel(state.offlineEntries.size),
                     valueText = formatBytes(state.offlineTotalBytes),
                     ratio = ratio,
                     fillColor = c.vault,
@@ -109,7 +110,7 @@ fun OfflineScreen(
                             ),
                         ) {
                             Text(
-                                text = if (state.player.currentCached) "Hapus lagu ini" else "Simpan lagu ini",
+                                text = if (state.player.currentCached) str.removeThisTrack else str.saveThisTrack,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -126,7 +127,7 @@ fun OfflineScreen(
                         border = BorderStroke(1.dp, c.borderSolid),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
                     ) {
-                        Text("Kosongkan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(str.clearAllBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -150,13 +151,13 @@ fun OfflineScreen(
                         modifier = Modifier.size(38.dp),
                     )
                     Text(
-                        text = "Belum ada lagu tersimpan offline",
+                        text = str.offlineEmptyTitle,
                         color = c.soft,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Buka tombol utilitas di pemutar untuk mengunduh FLAC ke cache.",
+                        text = str.offlineEmptySubtitle,
                         color = c.placeholder,
                         fontSize = 11.5.sp,
                     )
@@ -239,10 +240,10 @@ fun OfflineScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             containerColor = c.surface,
-            title = { Text("Kosongkan Cache Offline?", color = c.ink, fontWeight = FontWeight.Bold) },
+            title = { Text(str.clearCacheDialogTitle, color = c.ink, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Seluruh ${state.offlineEntries.size} file FLAC (${formatBytes(state.offlineTotalBytes)}) akan dihapus dari penyimpanan perangkat.",
+                    str.clearCacheDialogBody(state.offlineEntries.size, formatBytes(state.offlineTotalBytes)),
                     color = c.soft,
                     fontSize = 13.sp,
                 )
@@ -254,12 +255,12 @@ fun OfflineScreen(
                         onClearCache()
                     }
                 ) {
-                    Text("Hapus Semua", color = c.error, fontWeight = FontWeight.Bold)
+                    Text(str.deleteAllConfirm, color = c.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClear = false }) {
-                    Text("Batal", color = c.soft)
+                    Text(str.cancelBtn, color = c.soft)
                 }
             },
         )

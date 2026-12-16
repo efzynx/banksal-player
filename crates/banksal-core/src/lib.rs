@@ -8,6 +8,7 @@ pub mod client;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_alsa;
 pub mod local_music;
+pub mod lyrics;
 pub mod models;
 pub(crate) mod uac_descriptors;
 
