@@ -3,13 +3,18 @@ package id.banksal.player.ui.screens
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
@@ -62,6 +67,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,13 +95,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.core.AudioSnapshot
@@ -160,6 +178,8 @@ fun NowPlayingSheet(
     var utilityMode by remember { mutableStateOf(false) }
     var showPipelineModal by remember { mutableStateOf(false) }
     var showSleepModal by remember { mutableStateOf(false) }
+    var showOffsetModal by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     val durationMs = snap.durationMs.coerceAtLeast(track?.durationMs ?: 0L).coerceAtLeast(1L)
     val livePosMs = snap.positionMs.coerceIn(0L, durationMs)
@@ -331,53 +351,6 @@ fun NowPlayingSheet(
                     }
                 }
 
-                // Sleep Timer button / countdown pill
-                if (state.sleepTimerMode == SleepTimerMode.OFF) {
-                    RoundIconButton(
-                        icon = Icons.Rounded.Bedtime,
-                        contentDescription = "Sleep Timer",
-                        onClick = { showSleepModal = true },
-                        size = 38.dp,
-                    )
-                } else {
-                    val sleepLabel = when (state.sleepTimerMode) {
-                        SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir" else "End"
-                        SleepTimerMode.COUNTDOWN -> {
-                            val m = state.sleepTimerRemainingSecs / 60
-                            val s = state.sleepTimerRemainingSecs % 60
-                            String.format(java.util.Locale.US, "%d:%02d", m, s)
-                        }
-                        SleepTimerMode.OFF -> ""
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clickable { showSleepModal = true },
-                        shape = RoundedCornerShape(18.dp),
-                        color = c.accentSoft,
-                        border = BorderStroke(1.dp, c.accentBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bedtime,
-                                contentDescription = "Sleep Timer",
-                                tint = c.accent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = sleepLabel,
-                                color = c.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                        }
-                    }
-                }
-
                 RoundIconButton(
                     icon = when (state.settings.theme) {
                         "dark" -> Icons.Rounded.DarkMode
@@ -493,8 +466,45 @@ fun NowPlayingSheet(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(formatMs(displayPosMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                if (state.sleepTimerMode != SleepTimerMode.OFF) {
+                                    val sleepLabel = when (state.sleepTimerMode) {
+                                        SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir Lagu" else "End Track"
+                                        SleepTimerMode.COUNTDOWN -> {
+                                            val m = state.sleepTimerRemainingSecs / 60
+                                            val s = state.sleepTimerRemainingSecs % 60
+                                            String.format(java.util.Locale.US, "%d:%02d", m, s)
+                                        }
+                                        SleepTimerMode.OFF -> ""
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = c.accentSoft,
+                                        border = BorderStroke(1.dp, c.accentBorder),
+                                        modifier = Modifier.clickable { showSleepModal = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Timer,
+                                                contentDescription = "Sleep Timer",
+                                                tint = c.accent,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = sleepLabel,
+                                                color = c.accent,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(formatMs(durationMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -579,6 +589,10 @@ fun NowPlayingSheet(
                             isCached = player.currentCached,
                             canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
                             onToggleUtilityMode = { utilityMode = !utilityMode },
+                            onLongPressCenter = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showSleepModal = true
+                            },
                             onTogglePlay = onTogglePlay,
                             onNext = onNext,
                             onPrev = onPrev,
@@ -612,6 +626,8 @@ fun NowPlayingSheet(
                         onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
                         onBackToWheel = { panel = NowPlayingPanel.WHEEL },
                         onSwitchToLyrics = { panel = NowPlayingPanel.LYRICS },
+                        onToggleShuffle = onToggleShuffle,
+                        onOpenSleepTimer = { showSleepModal = true },
                         onTogglePlay = onTogglePlay,
                         onNext = onNext,
                         onPrev = onPrev,
@@ -629,8 +645,8 @@ fun NowPlayingSheet(
                         onBackToWheel = { panel = NowPlayingPanel.WHEEL },
                         onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
                         onSwitchLyricsSource = onSwitchLyricsSource,
-                        onAdjustLyricsOffset = onAdjustLyricsOffset,
-                        onResetLyricsOffset = onResetLyricsOffset,
+                        onOpenOffsetModal = { showOffsetModal = true },
+                        onOpenSleepTimer = { showSleepModal = true },
                         onTogglePlay = onTogglePlay,
                         onNext = onNext,
                         onPrev = onPrev,
@@ -659,6 +675,8 @@ fun NowPlayingSheet(
                 AudioPipelineModalCard(
                     qualityLabel = player.qualityLabel,
                     snapshot = snap,
+                    sleepMode = state.sleepTimerMode,
+                    sleepRemainingSecs = state.sleepTimerRemainingSecs,
                     onDismiss = { showPipelineModal = false },
                     onOpenAudioSettings = {
                         showPipelineModal = false
@@ -668,6 +686,36 @@ fun NowPlayingSheet(
                         showPipelineModal = false
                         onOpenEqualizer()
                     },
+                    onOpenSleepTimer = {
+                        showPipelineModal = false
+                        showSleepModal = true
+                    },
+                )
+            }
+        }
+
+        // ── Lyrics Timing Offset Overlay Modal ───────────────────────────────
+        AnimatedVisibility(
+            visible = showOffsetModal,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showOffsetModal = false }
+                    .padding(horizontal = 20.dp, vertical = 72.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                LyricsOffsetModalCard(
+                    offsetMs = state.lyricsOffsetMs,
+                    onAdjust = onAdjustLyricsOffset,
+                    onReset = onResetLyricsOffset,
+                    onDismiss = { showOffsetModal = false },
                 )
             }
         }
@@ -711,6 +759,7 @@ fun NowPlayingSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClickWheelDial(
     isPlaying: Boolean,
@@ -722,6 +771,7 @@ private fun ClickWheelDial(
     isCached: Boolean,
     canFavoriteOrCache: Boolean,
     onToggleUtilityMode: () -> Unit,
+    onLongPressCenter: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -848,11 +898,15 @@ private fun ClickWheelDial(
                 )
             }
 
-            // Center toggle button
+            // Center toggle button (Tap: menu utilitas | Tekan-tahan: Sleep Timer)
             Surface(
                 modifier = Modifier
                     .size(66.dp)
-                    .clickable(onClick = onToggleUtilityMode),
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = onToggleUtilityMode,
+                        onLongClick = onLongPressCenter,
+                    ),
                 shape = CircleShape,
                 color = c.base,
                 border = BorderStroke(
@@ -916,6 +970,8 @@ private fun QueuePanel(
     onSaveQueueAsPlaylist: (String) -> Unit,
     onBackToWheel: () -> Unit,
     onSwitchToLyrics: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1149,6 +1205,24 @@ private fun QueuePanel(
             onPrev = onPrev,
             onTogglePlay = onTogglePlay,
             onNext = onNext,
+            leadingSlot = {
+                RoundIconButton(
+                    icon = Icons.Rounded.Shuffle,
+                    contentDescription = "Acak",
+                    onClick = onToggleShuffle,
+                    size = 38.dp,
+                    primary = state.player.shuffleOn,
+                )
+            },
+            trailingSlot = {
+                RoundIconButton(
+                    icon = Icons.Rounded.Timer,
+                    contentDescription = "Sleep Timer",
+                    onClick = onOpenSleepTimer,
+                    size = 38.dp,
+                    primary = state.sleepTimerMode != SleepTimerMode.OFF,
+                )
+            },
         )
     }
 }
@@ -1164,8 +1238,8 @@ private fun LyricsPanel(
     onBackToWheel: () -> Unit,
     onSwitchToQueue: () -> Unit,
     onSwitchLyricsSource: (String) -> Unit,
-    onAdjustLyricsOffset: (Long) -> Unit,
-    onResetLyricsOffset: () -> Unit,
+    onOpenOffsetModal: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1185,13 +1259,13 @@ private fun LyricsPanel(
     val listState = rememberLazyListState()
     LaunchedEffect(activeIdx) {
         if (activeIdx >= 0 && !state.settings.reduceMotion) {
-            listState.animateScrollToItem(index = (activeIdx - 2).coerceAtLeast(0))
+            listState.animateScrollToItem(index = (activeIdx - 1).coerceAtLeast(0), scrollOffset = -36)
         } else if (activeIdx >= 0) {
-            listState.scrollToItem(index = (activeIdx - 2).coerceAtLeast(0))
+            listState.scrollToItem(index = (activeIdx - 1).coerceAtLeast(0), scrollOffset = -36)
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Mini Track Header
         var showSourcePicker by remember { mutableStateOf(false) }
         Row(
@@ -1289,95 +1363,64 @@ private fun LyricsPanel(
             }
         }
 
-        // Kontrol Offset Lirik Cepat (±0.2s) untuk lirik tersinkronisasi
-        if (lines.isNotEmpty()) {
-            val offsetSecLabel = String.format(java.util.Locale.US, "%+.1fs", offsetMs / 1000.0)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = if (str.isIndonesian) "Offset:" else "Offset:",
-                    color = c.soft,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = c.surface,
-                    border = BorderStroke(1.dp, c.borderSolid),
-                    modifier = Modifier.clickable { onAdjustLyricsOffset(-200L) },
-                ) {
-                    Text(
-                        text = "-0.2s",
-                        color = c.ink,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (offsetMs != 0L) c.accentSoft else c.lowest,
-                    border = BorderStroke(1.dp, if (offsetMs != 0L) c.accentBorder else c.border),
-                    modifier = Modifier.clickable(enabled = offsetMs != 0L) { onResetLyricsOffset() },
-                ) {
-                    Text(
-                        text = if (offsetMs == 0L) "0.0s" else "$offsetSecLabel · Reset",
-                        color = if (offsetMs != 0L) c.accent else c.soft,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = c.surface,
-                    border = BorderStroke(1.dp, c.borderSolid),
-                    modifier = Modifier.clickable { onAdjustLyricsOffset(200L) },
-                ) {
-                    Text(
-                        text = "+0.2s",
-                        color = c.ink,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-
-        // Apple Music Style Synced Lyrics View
+        // Apple Music Full-Bleed Synced Lyrics View (kompatibel Android 8–16 termasuk Android 11!)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(c.surface.copy(alpha = 0.65f))
-                .border(1.dp, c.border, RoundedCornerShape(20.dp)),
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.10f to Color.Black,
+                                0.86f to Color.Black,
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                },
         ) {
             when {
                 lines.isNotEmpty() -> {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 44.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 56.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         itemsIndexed(lines, key = { i, l -> "${i}_${l.timeMs}" }) { idx, line ->
                             val isActive = idx == activeIdx
                             val isPast = activeIdx >= 0 && idx < activeIdx
                             val distance = if (activeIdx >= 0) kotlin.math.abs(idx - activeIdx) else 0
-                            val textColor by animateColorAsState(
-                                targetValue = when {
-                                    isActive -> c.ink
-                                    isPast -> c.placeholder.copy(alpha = 0.48f)
-                                    distance == 1 -> c.soft.copy(alpha = 0.80f)
-                                    else -> c.soft.copy(alpha = 0.56f)
+                            val targetAlpha = when {
+                                isActive -> 1.0f
+                                isPast -> 0.24f
+                                distance == 1 -> 0.44f
+                                distance == 2 -> 0.28f
+                                else -> 0.17f
+                            }
+                            val targetScale = when {
+                                isActive -> 1.03f
+                                distance == 1 -> 0.98f
+                                else -> 0.95f
+                            }
+                            val animAlpha by animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = if (state.settings.reduceMotion) tween(0) else tween(320),
+                                label = "lyricAlpha",
+                            )
+                            val animScale by animateFloatAsState(
+                                targetValue = targetScale,
+                                animationSpec = if (state.settings.reduceMotion) {
+                                    tween(0)
+                                } else {
+                                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
                                 },
-                                animationSpec = tween(220),
-                                label = "lyricColor",
+                                label = "lyricScale",
                             )
                             val blurMod = if (
                                 !isActive &&
@@ -1385,34 +1428,71 @@ private fun LyricsPanel(
                                 !state.settings.reduceMotion &&
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                             ) {
-                                Modifier.blur(1.4.dp)
+                                Modifier.blur(1.0.dp)
                             } else {
                                 Modifier
                             }
-                            Row(
+
+                            val rawText = line.text.ifBlank { "♪" }
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable { onSeekMs((line.timeMs - offsetMs).coerceAtLeast(0L)) }
+                                    .graphicsLayer {
+                                        alpha = animAlpha
+                                        scaleX = animScale
+                                        scaleY = animScale
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
                                     .then(blurMod)
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(vertical = 2.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(4.dp)
-                                        .height(if (isActive) 28.dp else 0.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(c.accent),
-                                )
-                                Text(
-                                    text = line.text.ifBlank { "♪" },
-                                    color = textColor,
-                                    fontSize = if (isActive) 22.sp else 17.5.sp,
-                                    lineHeight = if (isActive) 30.sp else 24.sp,
-                                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                )
+                                if (isActive) {
+                                    val nextStart = lines.getOrNull(idx + 1)?.timeMs ?: (line.timeMs + 4500L)
+                                    val lineDur = (nextStart - line.timeMs).coerceIn(1000L, 9000L).toFloat()
+                                    val sweep = ((effectivePosMs - line.timeMs).toFloat() / lineDur).coerceIn(0f, 1f)
+                                    val words = remember(rawText) { rawText.split(" ") }
+                                    val annotated = buildAnnotatedString {
+                                        val total = words.size.coerceAtLeast(1)
+                                        words.forEachIndexed { wi, word ->
+                                            val startFrac = wi.toFloat() / total.toFloat()
+                                            val endFrac = (wi + 1).toFloat() / total.toFloat()
+                                            val wordProg = ((sweep - startFrac) / (endFrac - startFrac)).coerceIn(0f, 1f)
+                                            val wordAlpha = 0.42f + 0.58f * wordProg
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = c.ink.copy(alpha = wordAlpha),
+                                                    shadow = if (wordProg > 0.5f) {
+                                                        Shadow(
+                                                            color = c.ink.copy(alpha = if (c.isDark) 0.24f else 0.10f),
+                                                            blurRadius = 12f,
+                                                        )
+                                                    } else null,
+                                                )
+                                            ) {
+                                                append(word)
+                                            }
+                                            if (wi < words.lastIndex) append(" ")
+                                        }
+                                    }
+                                    Text(
+                                        text = annotated,
+                                        style = TextStyle(
+                                            fontSize = 25.sp,
+                                            lineHeight = 33.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        ),
+                                    )
+                                } else {
+                                    Text(
+                                        text = rawText,
+                                        color = c.ink,
+                                        fontSize = 22.sp,
+                                        lineHeight = 30.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1423,14 +1503,14 @@ private fun LyricsPanel(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
+                            .padding(horizontal = 8.dp, vertical = 40.dp),
                     ) {
                         Text(
                             text = plain,
-                            color = c.ink,
-                            fontSize = 17.sp,
-                            lineHeight = 27.sp,
-                            fontWeight = FontWeight.Medium,
+                            color = c.ink.copy(alpha = 0.92f),
+                            fontSize = 19.sp,
+                            lineHeight = 29.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -1484,7 +1564,7 @@ private fun LyricsPanel(
             }
         }
 
-        // Compact Seek + Transport
+        // Compact Seek + Transport (dengan tombol Offset di kiri Prev & Sleep Timer di kanan Next)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1498,6 +1578,24 @@ private fun LyricsPanel(
                 onPrev = onPrev,
                 onTogglePlay = onTogglePlay,
                 onNext = onNext,
+                leadingSlot = {
+                    RoundIconButton(
+                        icon = Icons.Rounded.AvTimer,
+                        contentDescription = "Atur Offset Lirik",
+                        onClick = onOpenOffsetModal,
+                        size = 38.dp,
+                        primary = offsetMs != 0L,
+                    )
+                },
+                trailingSlot = {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Timer,
+                        contentDescription = "Sleep Timer",
+                        onClick = onOpenSleepTimer,
+                        size = 38.dp,
+                        primary = state.sleepTimerMode != SleepTimerMode.OFF,
+                    )
+                },
             )
         }
     }
@@ -1509,35 +1607,41 @@ private fun CompactTransportBar(
     onPrev: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
+    leadingSlot: (@Composable () -> Unit)? = null,
+    trailingSlot: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leadingSlot != null) {
+            leadingSlot()
+        }
         RoundIconButton(
             icon = Icons.Rounded.SkipPrevious,
             contentDescription = "Sebelumnya",
             onClick = onPrev,
             size = 42.dp,
         )
-        Spacer(Modifier.width(20.dp))
         RoundIconButton(
             icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = if (isPlaying) "Jeda" else "Putar",
             onClick = onTogglePlay,
-            size = 52.dp,
+            size = 54.dp,
             primary = true,
         )
-        Spacer(Modifier.width(20.dp))
         RoundIconButton(
             icon = Icons.Rounded.SkipNext,
             contentDescription = "Berikutnya",
             onClick = onNext,
             size = 42.dp,
         )
+        if (trailingSlot != null) {
+            trailingSlot()
+        }
     }
 }
 
@@ -1545,9 +1649,12 @@ private fun CompactTransportBar(
 fun AudioPipelineModalCard(
     qualityLabel: String,
     snapshot: AudioSnapshot,
+    sleepMode: SleepTimerMode = SleepTimerMode.OFF,
+    sleepRemainingSecs: Int = 0,
     onDismiss: () -> Unit,
     onOpenAudioSettings: () -> Unit,
     onOpenEqualizer: () -> Unit = {},
+    onOpenSleepTimer: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -1714,6 +1821,175 @@ fun AudioPipelineModalCard(
                     )
                 }
             }
+
+            Button(
+                onClick = onOpenSleepTimer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp),
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (sleepMode != SleepTimerMode.OFF) c.accentSoft else c.lowest,
+                    contentColor = if (sleepMode != SleepTimerMode.OFF) c.accent else c.ink,
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (sleepMode != SleepTimerMode.OFF) c.accentBorder else c.border,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Timer,
+                    contentDescription = null,
+                    tint = if (sleepMode != SleepTimerMode.OFF) c.accent else c.soft,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(7.dp))
+                val sleepBtnLabel = when (sleepMode) {
+                    SleepTimerMode.OFF -> if (str.isIndonesian) "Sleep Timer (atau tahan tombol tengah roda)" else "Sleep Timer (or hold center wheel button)"
+                    SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Sleep Timer · Akhir Lagu Ini" else "Sleep Timer · End of Track"
+                    SleepTimerMode.COUNTDOWN -> {
+                        val m = sleepRemainingSecs / 60
+                        val s = sleepRemainingSecs % 60
+                        val t = String.format(java.util.Locale.US, "%02d:%02d", m, s)
+                        "Sleep Timer · $t"
+                    }
+                }
+                Text(
+                    text = sleepBtnLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsOffsetModalCard(
+    offsetMs: Long,
+    onAdjust: (Long) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val isId = BanksalTheme.strings.isIndonesian
+    val offsetLabel = String.format(java.util.Locale.US, "%+.1f s", offsetMs / 1000.0)
+    BanksalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
+        radius = 22.dp,
+        borderColor = if (offsetMs != 0L) c.accentBorder else c.borderSolid,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AvTimer,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = if (isId) "Sinkronisasi Offset Lirik" else "Lyrics Timing Offset",
+                        color = c.ink,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Tutup",
+                    tint = c.soft,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable(onClick = onDismiss),
+                )
+            }
+
+            Text(
+                text = if (isId) {
+                    "Geser waktu lirik bila sedikit lebih cepat atau lambat dari master FLAC. Tersimpan otomatis per lagu."
+                } else {
+                    "Shift lyric timing if slightly ahead or behind the FLAC master. Saved automatically per track."
+                },
+                color = c.soft,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.lowest)
+                    .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = offsetLabel,
+                    color = if (offsetMs != 0L) c.accent else c.ink,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillChip(
+                    label = "-0.5s",
+                    active = false,
+                    onClick = { onAdjust(-500L) },
+                    modifier = Modifier.weight(1f),
+                )
+                PillChip(
+                    label = "-0.2s",
+                    active = false,
+                    onClick = { onAdjust(-200L) },
+                    modifier = Modifier.weight(1f),
+                )
+                PillChip(
+                    label = "+0.2s",
+                    active = false,
+                    onClick = { onAdjust(200L) },
+                    modifier = Modifier.weight(1f),
+                )
+                PillChip(
+                    label = "+0.5s",
+                    active = false,
+                    onClick = { onAdjust(500L) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (offsetMs != 0L) {
+                PillChip(
+                    label = if (isId) "Reset ke 0.0s" else "Reset to 0.0s",
+                    active = true,
+                    onClick = onReset,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1755,7 +2031,7 @@ private fun SleepTimerModalCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Bedtime,
+                        imageVector = Icons.Rounded.Timer,
                         contentDescription = null,
                         tint = c.accent,
                         modifier = Modifier.size(20.dp),
