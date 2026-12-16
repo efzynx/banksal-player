@@ -18,6 +18,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
+use crate::eq::{EqConfig, TenBandEqualizer};
 use crate::models::{DacDeviceInfo, OutputDeviceInfo};
 
 /// Status pemutaran mesin audio murni Rust.
@@ -93,6 +94,9 @@ pub struct AudioSnapshot {
     pub app_volume_enabled: bool,
     pub resampling: bool,
     pub bit_perfect_reason: String,
+    pub eq_status: String,
+    pub uac_hw_volume: bool,
+    pub gapless_ready: bool,
     pub output_device: String,
     pub last_error: Option<String>,
 }
@@ -209,11 +213,26 @@ pub(crate) struct SharedState {
     exclusive_active: AtomicBool,
     direct_exclusive_active: AtomicBool,
     pub(crate) bit_perfect_app_volume: AtomicBool,
+    pub(crate) uac_hw_volume_active: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
     pub(crate) buffer_ms: AtomicU32,
     pub(crate) muted: AtomicBool,
+    eq_config: Mutex<EqConfig>,
+    preloaded_next: Mutex<Option<PreloadedDecoder>>,
+    gapless_transitions: AtomicU64,
     temp_dir: Mutex<PathBuf>,
+}
+
+struct PreloadedDecoder {
+    format: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    src_rate: u32,
+    src_bit_depth: u32,
+    src_channels: usize,
+    duration_ms: u64,
+    codec_label: String,
 }
 
 impl SharedState {
@@ -246,10 +265,14 @@ impl SharedState {
             exclusive_active: AtomicBool::new(false),
             direct_exclusive_active: AtomicBool::new(false),
             bit_perfect_app_volume: AtomicBool::new(false),
+            uac_hw_volume_active: AtomicBool::new(false),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             buffer_ms: AtomicU32::new(64),
             muted: AtomicBool::new(muted),
+            eq_config: Mutex::new(EqConfig::default()),
+            preloaded_next: Mutex::new(None),
+            gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
         }
     }
@@ -583,6 +606,37 @@ impl AudioEngine {
         }
     }
 
+    pub fn set_eq_config(&self, cfg: EqConfig) {
+        if let Ok(mut guard) = self.shared.eq_config.lock() {
+            *guard = cfg;
+        }
+    }
+
+    /// Menyiapkan dekoder lagu berikutnya di latar belakang agar transisi Gapless 0 ms
+    /// dapat menyambung langsung ke stream output aktif tanpa membuka ulang DAC / AAudio.
+    pub fn preload_next(&self, input: AudioInput) {
+        let shared = self.shared.clone();
+        let _ = thread::Builder::new()
+            .name("banksal-gapless-preload".into())
+            .spawn(move || {
+                if let Ok(pre) = open_preloaded_decoder(input, &shared) {
+                    if let Ok(mut guard) = shared.preloaded_next.lock() {
+                        *guard = Some(pre);
+                    }
+                }
+            });
+    }
+
+    pub fn clear_next(&self) {
+        if let Ok(mut guard) = self.shared.preloaded_next.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn gapless_transitions(&self) -> u64 {
+        self.shared.gapless_transitions.load(Ordering::Relaxed)
+    }
+
     pub fn snapshot(&self) -> AudioSnapshot {
         let src_rate = self.shared.sample_rate.load(Ordering::Relaxed);
         let src_bits = self.shared.source_bit_depth.load(Ordering::Relaxed);
@@ -600,10 +654,13 @@ impl AudioEngine {
         let bit_perfect_active =
             direct_exclusive && !resampling && src_ch == out_ch && ch_mode != ChannelMode::Mono;
 
+        let uac_hw_vol = self.shared.uac_hw_volume_active.load(Ordering::Relaxed) && direct_exclusive;
         let volume_status = if muted {
             "Dibisukan (Muted)".to_string()
         } else if direct_exclusive {
-            if app_vol {
+            if app_vol && uac_hw_vol {
+                format!("USB DAC Hardware ({vol_pct}% · UAC2 FU Bit-Exact)")
+            } else if app_vol {
                 format!("Dalam Aplikasi ({vol_pct}%) · Mixer OS nonaktif")
             } else {
                 "Bypassed · Fixed 100% (0 dB)".to_string()
@@ -611,6 +668,26 @@ impl AudioEngine {
         } else {
             format!("Software Mixer ({vol_pct}%)")
         };
+
+        let eq_cfg = self
+            .shared
+            .eq_config
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let eq_status = if direct_exclusive || exclusive {
+            "Bypassed (Bit-Perfect 1:1)".to_string()
+        } else if eq_cfg.enabled && !eq_cfg.is_effectively_flat() {
+            format!("Aktif (10-Band · {})", eq_cfg.preset)
+        } else {
+            "Nonaktif".to_string()
+        };
+        let gapless_ready = self
+            .shared
+            .preloaded_next
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
 
         let output_api = self
             .shared
@@ -681,6 +758,9 @@ impl AudioEngine {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default(),
+            eq_status,
+            uac_hw_volume: uac_hw_vol,
+            gapless_ready,
             output_device: self
                 .shared
                 .output_device
@@ -745,6 +825,7 @@ struct ActiveDecoder {
     src_channels: usize,
     dst_rate: u32,
     dst_channels: usize,
+    equalizer: TenBandEqualizer,
     shared: Arc<SharedState>,
     pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
     paused: Arc<AtomicBool>,
@@ -970,6 +1051,30 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     shared.position_ms.store(ms, Ordering::Relaxed);
                 }
                 Ok(false) => {
+                    // True Gapless 0 ms: bila dekoder track berikutnya sudah siap dan sample rate + channel identik,
+                    // sambung langsung ke stream output aktif tanpa menutup/membuka ulang DAC maupun AAudio.
+                    let next_opt = shared.preloaded_next.lock().ok().and_then(|mut g| g.take());
+                    if let Some(pre) = next_opt {
+                        if pre.src_rate == dec.src_rate && pre.src_channels == dec.src_channels {
+                            dec.format = pre.format;
+                            dec.decoder = pre.decoder;
+                            dec.track_id = pre.track_id;
+                            dec.src_bit_depth = pre.src_bit_depth;
+                            dec.equalizer.reset_states();
+                            if let Ok(mut q) = dec.pcm.0.lock() {
+                                q.played_frames = 0;
+                                q.eof = false;
+                            }
+                            shared.position_ms.store(0, Ordering::Relaxed);
+                            shared.duration_ms.store(pre.duration_ms, Ordering::Relaxed);
+                            shared.source_bit_depth.store(pre.src_bit_depth, Ordering::Relaxed);
+                            if let Ok(mut guard) = shared.codec_name.lock() {
+                                *guard = pre.codec_label;
+                            }
+                            shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                    }
                     let (lock, cvar) = &*dec.pcm;
                     lock.lock().unwrap().eof = true;
                     cvar.notify_all();
@@ -1054,13 +1159,10 @@ fn normalize_container_hint(raw: &str) -> &'static str {
     }
 }
 
-fn start_playback(
+fn open_preloaded_decoder(
     input: AudioInput,
-    preferred_device: Option<String>,
-    exclusive_bit_perfect: bool,
-    start_pos_ms: u64,
     shared: &Arc<SharedState>,
-) -> anyhow::Result<ActiveDecoder> {
+) -> anyhow::Result<PreloadedDecoder> {
     let (source, ext_hint): (Box<dyn MediaSource>, String) = match input {
         AudioInput::LocalFile { path, codec_hint } => {
             let file = File::open(&path)?;
@@ -1135,6 +1237,41 @@ fn start_playback(
         ext_hint.trim().to_ascii_uppercase()
     };
 
+    Ok(PreloadedDecoder {
+        format,
+        decoder,
+        track_id,
+        src_rate,
+        src_bit_depth,
+        src_channels,
+        duration_ms,
+        codec_label,
+    })
+}
+
+fn start_playback(
+    input: AudioInput,
+    preferred_device: Option<String>,
+    exclusive_bit_perfect: bool,
+    start_pos_ms: u64,
+    shared: &Arc<SharedState>,
+) -> anyhow::Result<ActiveDecoder> {
+    if let Ok(mut guard) = shared.preloaded_next.lock() {
+        *guard = None;
+    }
+    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
+    let pre = open_preloaded_decoder(input, shared)?;
+    let PreloadedDecoder {
+        format,
+        decoder,
+        track_id,
+        src_rate,
+        src_bit_depth,
+        src_channels,
+        duration_ms,
+        codec_label,
+    } = pre;
+
     let ch_mode = ChannelMode::from_u32(shared.channel_mode.load(Ordering::Relaxed));
     let desired_channels: u16 = match ch_mode {
         ChannelMode::Stereo => 2,
@@ -1184,6 +1321,7 @@ fn start_playback(
         src_channels,
         dst_rate,
         dst_channels,
+        equalizer: TenBandEqualizer::new(),
         shared: shared.clone(),
         pcm,
         paused,
@@ -1617,7 +1755,7 @@ fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {
                 let mut sbuf = SampleBuffer::<f32>::new(frames as u64, spec);
                 sbuf.copy_interleaved_ref(decoded);
                 let ch_mode = ChannelMode::from_u32(dec.shared.channel_mode.load(Ordering::Relaxed));
-                let out_samples = route_and_resample_interleaved(
+                let mut out_samples = route_and_resample_interleaved(
                     sbuf.samples(),
                     spec.rate.max(1),
                     spec.channels.count().max(1),
@@ -1625,6 +1763,23 @@ fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {
                     dec.dst_channels,
                     ch_mode,
                 );
+                // Aturan Emas Bit-Perfect: EQ 10-band otomatis di-bypass penuh saat Exclusive Bit-Perfect aktif
+                let is_exclusive = dec.shared.direct_exclusive_active.load(Ordering::Relaxed)
+                    || dec.shared.exclusive_active.load(Ordering::Relaxed);
+                if !is_exclusive {
+                    if let Ok(eq_cfg) = dec.shared.eq_config.lock() {
+                        if eq_cfg.enabled {
+                            let cfg_clone = eq_cfg.clone();
+                            drop(eq_cfg);
+                            dec.equalizer.process_interleaved(
+                                &mut out_samples,
+                                &cfg_clone,
+                                dec.dst_rate,
+                                dec.dst_channels,
+                            );
+                        }
+                    }
+                }
                 let (lock, _) = &*dec.pcm;
                 let mut q = lock.lock().unwrap();
                 q.samples.extend(out_samples);

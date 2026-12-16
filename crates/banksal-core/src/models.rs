@@ -495,6 +495,10 @@ pub struct AppSettings {
     pub auto_lyrics_enabled: bool,
     pub color_scheme: String,
     pub cover_glow_enabled: bool,
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub eq_preamp_db: f32,
+    pub eq_bands: [f32; 10],
 }
 
 impl Default for AppSettings {
@@ -530,6 +534,10 @@ impl Default for AppSettings {
             auto_lyrics_enabled: true,
             color_scheme: "amber".to_string(),
             cover_glow_enabled: true,
+            eq_enabled: false,
+            eq_preset: "flat".to_string(),
+            eq_preamp_db: 0.0,
+            eq_bands: [0.0; 10],
         }
     }
 }

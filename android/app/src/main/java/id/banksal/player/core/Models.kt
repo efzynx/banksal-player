@@ -60,11 +60,15 @@ data class AppSettings(
     @SerialName("auto_lyrics_enabled") val autoLyricsEnabled: Boolean = true,
     @SerialName("color_scheme") val colorScheme: String = "amber",
     @SerialName("cover_glow_enabled") val coverGlowEnabled: Boolean = true,
+    @SerialName("eq_enabled") val eqEnabled: Boolean = false,
+    @SerialName("eq_preset") val eqPreset: String = "flat",
+    @SerialName("eq_preamp_db") val eqPreampDb: Float = 0f,
+    @SerialName("eq_bands") val eqBands: List<Float> = List(10) { 0f },
 )
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.3.0",
+    val version: String = "0.4.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -264,6 +268,9 @@ data class AudioSnapshot(
     @SerialName("app_volume_enabled") val appVolumeEnabled: Boolean = false,
     val resampling: Boolean = false,
     @SerialName("bit_perfect_reason") val bitPerfectReason: String = "",
+    @SerialName("eq_status") val eqStatus: String = "Nonaktif",
+    @SerialName("uac_hw_volume") val uacHwVolume: Boolean = false,
+    @SerialName("gapless_ready") val gaplessReady: Boolean = false,
     @SerialName("output_device") val outputDevice: String = "",
     @SerialName("last_error") val lastError: String? = null,
 ) {

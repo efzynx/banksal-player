@@ -82,6 +82,9 @@ struct PlaybackState {
     generation: u64,
     last_ended_gen: Option<u64>,
     released_resume_pos_ms: Option<u64>,
+    preloaded_for_gen: Option<u64>,
+    preloaded_next_idx: Option<usize>,
+    last_gapless_count: u64,
 }
 
 static CORE: OnceLock<Arc<MobileCore>> = OnceLock::new();
@@ -236,6 +239,27 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
     audio.set_bit_perfect_app_volume(s.bit_perfect_app_volume);
     audio.set_buffer_ms(s.buffer_ms);
     audio.set_replay_gain_mode(&s.replay_gain_mode);
+    audio.set_eq_config(banksal_core::eq::EqConfig {
+        enabled: s.eq_enabled,
+        preset: s.eq_preset.clone(),
+        preamp_db: s.eq_preamp_db,
+        bands: s.eq_bands,
+    });
+}
+
+fn reset_playback_for_account_change(core: &Arc<MobileCore>) {
+    core.audio.clear_next();
+    core.audio.stop_and_release_sync();
+    let mut pb = core.playback.lock().unwrap();
+    pb.queue.clear();
+    pb.queue_index = None;
+    pb.shuffle_order.clear();
+    pb.generation = pb.generation.wrapping_add(1);
+    pb.last_ended_gen = None;
+    pb.released_resume_pos_ms = None;
+    pb.preloaded_for_gen = None;
+    pb.preloaded_next_idx = None;
+    pb.last_gapless_count = core.audio.gapless_transitions();
 }
 
 fn build_shuffle_order(len: usize, anchor_idx: usize, seed: u64) -> Vec<usize> {
@@ -312,14 +336,90 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
         .name("banksal-mobile-supervisor".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_millis(350));
+
+            // 1. Deteksi apakah True Gapless 0 ms baru saja memindahkan dekoder ke track berikutnya
+            let gapless_now = core.audio.gapless_transitions();
+            let gapless_switched_track: Option<PlayerTrack> = {
+                let mut pb = core.playback.lock().unwrap();
+                if gapless_now > pb.last_gapless_count {
+                    pb.last_gapless_count = gapless_now;
+                    if let Some(nxt) = pb.preloaded_next_idx.take() {
+                        if nxt < pb.queue.len() {
+                            pb.queue_index = Some(nxt);
+                            pb.generation = pb.generation.wrapping_add(1);
+                            pb.last_ended_gen = None;
+                            pb.preloaded_for_gen = None;
+                            Some(pb.queue[nxt].clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(trk) = gapless_switched_track {
+                if !trk.id.starts_with("local::") {
+                    if let Some(cli) = core.client.lock().unwrap().clone() {
+                        let tid = trk.id.clone();
+                        let dur = trk.duration_ms;
+                        core.rt.spawn(async move {
+                            let _ = cli.record_history(&tid, dur).await;
+                        });
+                    }
+                }
+                continue;
+            }
+
+            // 2. Pre-buffer lagu berikutnya saat memasuki 15 detik terakhir untuk True Gapless 0 ms
+            let gapless_enabled = core.settings.lock().unwrap().gapless_playback;
+            let preload_candidate: Option<(PlayerTrack, u64)> = if gapless_enabled {
+                let snap = core.audio.snapshot();
+                if snap.status == PlaybackStatus::Playing
+                    && snap.duration_ms > 20_000
+                    && snap.duration_ms.saturating_sub(snap.position_ms) <= 15_000
+                {
+                    let mut pb = core.playback.lock().unwrap();
+                    if !pb.queue.is_empty() && pb.preloaded_for_gen != Some(pb.generation) {
+                        let cur = pb.queue_index.unwrap_or(0).min(pb.queue.len() - 1);
+                        let nxt = resolve_next_queue_index(
+                            pb.queue.len(),
+                            cur,
+                            1,
+                            pb.shuffle_on,
+                            pb.repeat_on,
+                            &pb.shuffle_order,
+                        );
+                        pb.preloaded_for_gen = Some(pb.generation);
+                        if let Some(idx) = nxt {
+                            pb.preloaded_next_idx = Some(idx);
+                            Some((pb.queue[idx].clone(), pb.generation))
+                        } else {
+                            pb.preloaded_next_idx = None;
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((next_track, expected_gen)) = preload_candidate {
+                preload_track_for_gapless(&core, &next_track, expected_gen);
+            }
+
+            // 3. Auto-advance standar bila lagu berakhir (mis. sample rate berubah atau gapless nonaktif)
             let should_advance = {
                 let mut pb = core.playback.lock().unwrap();
                 if pb.queue.is_empty() || pb.queue_index.is_none() {
                     false
                 } else {
                     let snap = core.audio.snapshot();
-                    // Pastikan 1 generasi pemutaran hanya boleh memicu auto-advance MAKSIMAL 1 kali,
-                    // sehingga tidak pernah lompat-lompat ke lagu terakhir saat track baru sedang dimuat!
                     if snap.status == PlaybackStatus::Ended && pb.last_ended_gen != Some(pb.generation) {
                         pb.last_ended_gen = Some(pb.generation);
                         true
@@ -332,6 +432,43 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                 let _ = advance_queue(&core, 1, 0);
             }
         });
+}
+
+fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expected_gen: u64) {
+    if let Some(raw_path) = track.id.strip_prefix("local::") {
+        let path = PathBuf::from(raw_path);
+        if path.is_file() {
+            core.audio.preload_next(AudioInput::LocalFile {
+                path,
+                codec_hint: track.codec.clone(),
+            });
+        }
+        return;
+    }
+    if let Ok(Some(local)) = core.store.get_cached_track_path(&track.id) {
+        core.audio.preload_next(AudioInput::LocalFile {
+            path: local,
+            codec_hint: track.codec.clone(),
+        });
+        return;
+    }
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return;
+    };
+    let tid = track.id.clone();
+    let codec = track.codec.clone();
+    let core_c = core.clone();
+    core.rt.spawn(async move {
+        if let Ok(stream) = cli.track_stream(&tid).await {
+            if core_c.playback.lock().unwrap().generation == expected_gen {
+                let url = cli.resolve_asset_url(&stream.url);
+                core_c.audio.preload_next(AudioInput::HttpUrl {
+                    url,
+                    codec_hint: codec,
+                });
+            }
+        }
+    });
 }
 
 fn dedup_queue(tracks: Vec<PlayerTrack>, idx: usize) -> (Vec<PlayerTrack>, usize) {
@@ -360,6 +497,7 @@ fn start_track_on_engine(
 
     // Transisikan status mesin audio ke `Loading` secara SINKRON sebelum request HTTP dimulai,
     // sehingga supervisor tidak pernah membaca status `Ended` lama dari lagu sebelumnya!
+    core.audio.clear_next();
     core.audio.mark_loading();
 
     // 1. File musik lokal (`local::<path>`)
@@ -470,6 +608,8 @@ fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> any
         pb.generation = pb.generation.wrapping_add(1);
         pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
+        pb.preloaded_for_gen = None;
+        pb.preloaded_next_idx = None;
         (pb.queue[idx].clone(), pb.generation)
     };
 
@@ -560,6 +700,8 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
     });
     match res {
         Ok((cli, acct)) => {
+            // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
+            reset_playback_for_account_change(&core);
             let _ = core.store.upsert_account(acct.clone(), true);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(acct.clone());
@@ -597,6 +739,8 @@ pub fn op_login_token(server: &str, token: &str) -> String {
     });
     match res {
         Ok((cli, acct)) => {
+            // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
+            reset_playback_for_account_change(&core);
             let _ = core.store.upsert_account(acct.clone(), true);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(acct.clone());
@@ -933,6 +1077,8 @@ pub fn op_play_queue(tracks_json: &str, index: i32, start_pos_ms: u64) -> String
         pb.generation = pb.generation.wrapping_add(1);
         pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
+        pb.preloaded_for_gen = None;
+        pb.preloaded_next_idx = None;
         pb.generation
     };
     if let Err(e) = start_track_on_engine(&core, &track, start_pos_ms, gen) {
@@ -959,6 +1105,8 @@ pub fn op_play_queue_index(index: i32) -> String {
         pb.generation = pb.generation.wrapping_add(1);
         pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
+        pb.preloaded_for_gen = None;
+        pb.preloaded_next_idx = None;
         (pb.queue[idx].clone(), pb.generation)
     };
     if let Err(e) = start_track_on_engine(&core, &track, 0, gen) {
@@ -1123,7 +1271,10 @@ pub fn op_set_shuffle(on: bool) -> String {
         } else {
             pb.shuffle_order.clear();
         }
+        pb.preloaded_for_gen = None;
+        pb.preloaded_next_idx = None;
     }
+    core.audio.clear_next();
     ok_json(on)
 }
 
@@ -1132,7 +1283,13 @@ pub fn op_set_repeat(on: bool) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    core.playback.lock().unwrap().repeat_on = on;
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.repeat_on = on;
+        pb.preloaded_for_gen = None;
+        pb.preloaded_next_idx = None;
+    }
+    core.audio.clear_next();
     ok_json(on)
 }
 
@@ -1437,17 +1594,7 @@ pub fn op_switch_account(account_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    // Hentikan pemutaran lagu aktif secara bersih saat berpindah akun
-    core.audio.stop();
-    {
-        let mut pb = core.playback.lock().unwrap();
-        pb.queue.clear();
-        pb.queue_index = None;
-        pb.shuffle_order.clear();
-        pb.generation = pb.generation.wrapping_add(1);
-        pb.last_ended_gen = None;
-        pb.released_resume_pos_ms = None;
-    }
+    reset_playback_for_account_change(&core);
     match core.store.switch_active_account(account_id) {
         Ok(Some(acct)) => {
             if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
@@ -1708,9 +1855,14 @@ pub fn op_enqueue_next(track_json: &str) -> String {
                 let cur = pb.queue_index.unwrap_or(0);
                 pb.shuffle_order = build_shuffle_order(len, cur, current_seed());
             }
+            pb.preloaded_for_gen = None;
+            pb.preloaded_next_idx = None;
             None
         }
     };
+    if should_start.is_none() {
+        core.audio.clear_next();
+    }
     if let Some((trk, gen)) = should_start {
         if let Err(e) = start_track_on_engine(&core, &trk, 0, gen) {
             return err_json(e.to_string());

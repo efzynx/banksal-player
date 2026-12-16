@@ -20,16 +20,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,11 +61,11 @@ import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatHzKhz
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.SettingsSubpage
+import id.banksal.player.ui.SleepTimerMode
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
-import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.SettingSwitchRow
 import id.banksal.player.ui.components.SettingsCategoryRow
 import id.banksal.player.ui.theme.AvailableColorSchemes
@@ -83,7 +83,13 @@ fun SettingsScreen(
     onTogglePlay: () -> Unit,
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
-    onLogout: () -> Unit,
+    onSetEqEnabled: (Boolean) -> Unit = {},
+    onSetEqPreset: (String) -> Unit = {},
+    onSetEqPreamp: (Float) -> Unit = {},
+    onSetEqBand: (Int, Float) -> Unit = { _, _ -> },
+    onStartSleepMinutes: (Int) -> Unit = {},
+    onStartSleepEndOfTrack: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
     isBatteryOptimizationIgnored: Boolean = true,
     onRequestBatteryOptimization: () -> Unit = {},
 ) {
@@ -100,7 +106,6 @@ fun SettingsScreen(
             SettingsSubpage.ROOT -> SettingsRoot(
                 state = state,
                 onNavigateSubpage = onNavigateSubpage,
-                onLogout = onLogout,
             )
 
             SettingsSubpage.AUDIO -> SettingsAudioPage(
@@ -108,6 +113,14 @@ fun SettingsScreen(
                 onUpdateSettings = onUpdateSettings,
                 onSelectDac = onSelectDac,
                 onRefreshDac = onRefreshDac,
+            )
+
+            SettingsSubpage.EQUALIZER -> EqualizerScreen(
+                state = state,
+                onSetEqEnabled = onSetEqEnabled,
+                onSetEqPreset = onSetEqPreset,
+                onSetEqPreamp = onSetEqPreamp,
+                onSetEqBand = onSetEqBand,
             )
 
             SettingsSubpage.PIPELINE -> SettingsPipelinePage(
@@ -132,6 +145,9 @@ fun SettingsScreen(
                 onTogglePlay = onTogglePlay,
                 onStopPlayback = onStopPlayback,
                 onClearCache = onClearCache,
+                onStartSleepMinutes = onStartSleepMinutes,
+                onStartSleepEndOfTrack = onStartSleepEndOfTrack,
+                onCancelSleepTimer = onCancelSleepTimer,
                 isBatteryOptimizationIgnored = isBatteryOptimizationIgnored,
                 onRequestBatteryOptimization = onRequestBatteryOptimization,
             )
@@ -145,87 +161,27 @@ fun SettingsScreen(
 private fun SettingsRoot(
     state: MainUiState,
     onNavigateSubpage: (SettingsSubpage) -> Unit,
-    onLogout: () -> Unit,
 ) {
-    val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val acct = state.account
-    val q = state.vaultQuota
     val snap = state.player.snapshot
     val s = state.settings
-
-    // Account + Vault Quota Card
-    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(c.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = acct?.username?.ifBlank { "BANKSAL" } ?: str.notLoggedIn,
-                        color = c.ink,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${acct?.serverUrl.orEmpty()} · ${acct?.tier.orEmpty()}",
-                        color = c.soft,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                RoundIconButton(
-                    icon = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = str.logoutDesc,
-                    onClick = onLogout,
-                    size = 38.dp,
-                )
-            }
-
-            val quotaRatio = if (q.quotaBytes > 0) {
-                (q.usedBytes.toFloat() / q.quotaBytes.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-            BanksalMeterBar(
-                label = str.vaultQuotaLabel,
-                valueText = if (q.quotaBytes > 0) {
-                    "${formatBytes(q.usedBytes)} / ${formatBytes(q.quotaBytes)}"
-                } else {
-                    formatBytes(q.usedBytes)
-                },
-                ratio = quotaRatio,
-                fillColor = c.vault,
-            )
-        }
-    }
 
     val themeLabel = when (s.theme) {
         "dark" -> str.themeDark
         "light" -> str.themeLight
         else -> str.themeAuto
+    }
+
+    val eqBypass = snap.bitPerfectActive || s.exclusiveBitPerfect
+    val eqBadge = when {
+        eqBypass -> "Bypass"
+        s.eqEnabled -> s.eqPreset.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        else -> str.offBadge
+    }
+    val eqSubtitle = when {
+        eqBypass -> if (str.isIndonesian) "Auto-bypass aktif untuk menjaga Bit-Perfect 1:1" else "Auto-bypassed to preserve Bit-Perfect 1:1"
+        s.eqEnabled -> if (str.isIndonesian) "10-Band Biquad IIR aktif · Preamp ${s.eqPreampDb} dB" else "10-Band Biquad IIR active · Preamp ${s.eqPreampDb} dB"
+        else -> if (str.isIndonesian) "Equalizer 10-Band ISO (31 Hz – 16 kHz) & preset" else "10-Band ISO Equalizer (31 Hz – 16 kHz) & presets"
     }
 
     SettingsCategoryRow(
@@ -235,6 +191,14 @@ private fun SettingsRoot(
         badge = if (snap.bitPerfectActive) "Bit-Perfect" else if (s.exclusiveBitPerfect) str.usbReadyBadge else str.sharedMode,
         badgeActive = snap.bitPerfectActive,
         onClick = { onNavigateSubpage(SettingsSubpage.AUDIO) },
+    )
+    SettingsCategoryRow(
+        icon = Icons.Rounded.Equalizer,
+        title = "Equalizer 10-Band",
+        subtitle = eqSubtitle,
+        badge = eqBadge,
+        badgeActive = s.eqEnabled && !eqBypass,
+        onClick = { onNavigateSubpage(SettingsSubpage.EQUALIZER) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.GraphicEq,
@@ -535,7 +499,17 @@ private fun SettingsPipelinePage(
                 highlight = !snap.resampling && snap.outputSampleRate > 0,
             )
             PipelineSpecRow(str.pipelineOsMixer, snap.osMixerStatus, highlight = snap.bitPerfectActive)
-            PipelineSpecRow(str.pipelineVolume, snap.volumeStatus)
+            PipelineSpecRow(str.pipelineVolume, snap.volumeStatus, highlight = snap.uacHwVolume)
+            PipelineSpecRow("DSP Equalizer", snap.eqStatus.ifBlank { "Bypassed" }, highlight = snap.bitPerfectActive)
+            PipelineSpecRow(
+                "Gapless Pre-Buffer",
+                if (snap.gaplessReady) {
+                    if (str.isIndonesian) "Siap (Transisi 0 ms)" else "Ready (0 ms Transition)"
+                } else {
+                    if (str.isIndonesian) "Standby" else "Standby"
+                },
+                highlight = snap.gaplessReady,
+            )
             PipelineSpecRow(str.pipelineBuffer, "${snap.bufferMs} ms (${snap.bufferFrames} frames)")
             Spacer(Modifier.height(4.dp))
             Button(
@@ -818,12 +792,110 @@ private fun SettingsPlaybackPage(
     onTogglePlay: () -> Unit,
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
+    onStartSleepMinutes: (Int) -> Unit,
+    onStartSleepEndOfTrack: () -> Unit,
+    onCancelSleepTimer: () -> Unit,
     isBatteryOptimizationIgnored: Boolean,
     onRequestBatteryOptimization: () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val snap = state.player.snapshot
+
+    // Sleep Timer Card (Fase 7)
+    BanksalCard(
+        modifier = Modifier.fillMaxWidth(),
+        radius = 20.dp,
+        borderColor = if (state.sleepTimerMode != SleepTimerMode.OFF) c.accentBorder else c.border,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bedtime,
+                        contentDescription = null,
+                        tint = if (state.sleepTimerMode != SleepTimerMode.OFF) c.accent else c.soft,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Sleep Timer",
+                        color = c.ink,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                val timerBadge = when (state.sleepTimerMode) {
+                    SleepTimerMode.OFF -> str.offBadge
+                    SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir Lagu" else "End of Track"
+                    SleepTimerMode.COUNTDOWN -> {
+                        val m = state.sleepTimerRemainingSecs / 60
+                        val sec = state.sleepTimerRemainingSecs % 60
+                        String.format(java.util.Locale.US, "%02d:%02d", m, sec)
+                    }
+                }
+                Text(
+                    text = timerBadge,
+                    color = if (state.sleepTimerMode != SleepTimerMode.OFF) c.accent else c.soft,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = if (str.isIndonesian) {
+                    "Fade-out lembut 5 detik lalu jeda otomatis & lepas USB DAC agar baterai tetap awet."
+                } else {
+                    "Gentle 5-second fade-out then auto-pause & release USB DAC to save battery."
+                },
+                color = c.soft,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(15, 30, 45, 60).forEach { mins ->
+                    val active = state.sleepTimerMode == SleepTimerMode.COUNTDOWN &&
+                        state.sleepTimerRemainingSecs in ((mins - 1) * 60 + 1)..(mins * 60)
+                    PillChip(
+                        label = "${mins}m",
+                        active = active,
+                        onClick = { onStartSleepMinutes(mins) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillChip(
+                    label = if (str.isIndonesian) "Akhir Lagu Ini" else "End of Track",
+                    active = state.sleepTimerMode == SleepTimerMode.END_OF_TRACK,
+                    onClick = onStartSleepEndOfTrack,
+                    modifier = Modifier.weight(1f),
+                )
+                PillChip(
+                    label = if (str.isIndonesian) "Matikan" else "Turn Off",
+                    active = state.sleepTimerMode == SleepTimerMode.OFF,
+                    onClick = onCancelSleepTimer,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
 
     BanksalCard(
         modifier = Modifier.fillMaxWidth(),
