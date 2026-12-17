@@ -78,6 +78,16 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeClearUpcomingQueue(): String
     @JvmStatic private external fun nativeGetLyricOffset(trackId: String): String
     @JvmStatic private external fun nativeSetLyricOffset(trackId: String, offsetMs: Long): String
+    @JvmStatic private external fun nativeListOutputProfiles(): String
+    @JvmStatic private external fun nativeSaveOutputProfile(profileJson: String): String
+    @JvmStatic private external fun nativeDeleteOutputProfile(profileKey: String): String
+    @JvmStatic private external fun nativeActivateOutputProfile(
+        profileKey: String,
+        displayName: String,
+        outputKind: String,
+        directHwId: String,
+    ): String
+    @JvmStatic private external fun nativeUsbDacDetached(): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -218,4 +228,18 @@ object BanksalNativeBridge {
     fun clearUpcomingQueue(): Result<PlayerStatePayload> = decode(nativeClearUpcomingQueue())
     fun getLyricOffset(trackId: String): Result<Long> = decode(nativeGetLyricOffset(trackId))
     fun setLyricOffset(trackId: String, offsetMs: Long): Result<Long> = decode(nativeSetLyricOffset(trackId, offsetMs))
+
+    fun listOutputProfiles(): Result<List<OutputDeviceProfile>> = decode(nativeListOutputProfiles())
+    fun saveOutputProfile(profile: OutputDeviceProfile): Result<OutputDeviceProfile> =
+        decode(nativeSaveOutputProfile(json.encodeToString(profile)))
+    fun deleteOutputProfile(profileKey: String): Result<List<OutputDeviceProfile>> =
+        decode(nativeDeleteOutputProfile(profileKey))
+    fun activateOutputProfile(
+        profileKey: String,
+        displayName: String,
+        outputKind: String,
+        directHwId: String = "",
+    ): Result<ActivateOutputProfilePayload> =
+        decode(nativeActivateOutputProfile(profileKey, displayName, outputKind, directHwId))
+    fun usbDacDetached(): Result<PlayerStatePayload> = decode(nativeUsbDacDetached())
 }

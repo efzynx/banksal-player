@@ -21,7 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Usb
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.core.AppSettings
+import id.banksal.player.core.OutputDeviceProfile
 import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatHzKhz
 import id.banksal.player.core.formatMs
@@ -91,6 +95,8 @@ fun SettingsScreen(
     onStartSleepMinutes: (Int) -> Unit = {},
     onStartSleepEndOfTrack: () -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
+    onActivateOutputProfile: (OutputDeviceProfile) -> Unit = {},
+    onDeleteOutputProfile: (String) -> Unit = {},
     isBatteryOptimizationIgnored: Boolean = true,
     onRequestBatteryOptimization: () -> Unit = {},
 ) {
@@ -114,6 +120,8 @@ fun SettingsScreen(
                 onUpdateSettings = onUpdateSettings,
                 onSelectDac = onSelectDac,
                 onRefreshDac = onRefreshDac,
+                onActivateOutputProfile = onActivateOutputProfile,
+                onDeleteOutputProfile = onDeleteOutputProfile,
             )
 
             SettingsSubpage.EQUALIZER -> EqualizerScreen(
@@ -246,6 +254,8 @@ private fun SettingsAudioPage(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSelectDac: (String) -> Unit,
     onRefreshDac: () -> Unit,
+    onActivateOutputProfile: (OutputDeviceProfile) -> Unit,
+    onDeleteOutputProfile: (String) -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -462,6 +472,157 @@ private fun SettingsAudioPage(
                 selected = s.replayGainMode,
                 onSelect = { v -> onUpdateSettings { it.copy(replayGainMode = v) } },
             )
+        }
+    }
+
+    // ── Hotplug Otomatis USB DAC & Profil Per-Perangkat Output (Fase 9) ─────
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        val isId = str.isIndonesian
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isId) "Hotplug & Profil Output" else "Hotplug & Device Profiles",
+                    color = c.ink,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                if (state.activeOutputRouteLabel.isNotBlank()) {
+                    Text(
+                        text = state.activeOutputRouteLabel,
+                        color = c.vault,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = if (isId) "Auto-Switch USB DAC saat Dicolok" else "Auto-Switch on USB DAC Attach",
+                subtitle = if (isId) {
+                    "Otomatis meminta izin USB & beralih ke USB Direct Bit-Perfect saat DAC dicolok."
+                } else {
+                    "Automatically prompt USB permission & switch to USB Direct Bit-Perfect when plugged in."
+                },
+                checked = s.usbHotplugAutoSwitch,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(usbHotplugAutoSwitch = v) } },
+                accentVault = true,
+            )
+            SettingSwitchRow(
+                title = if (isId) "Jeda Aman saat USB DAC Dicabut" else "Safe Auto-Pause on DAC Unplug",
+                subtitle = if (isId) {
+                    "Otomatis menjeda pemutaran ketika kabel DAC tercabut agar suara tidak kaget lewat speaker."
+                } else {
+                    "Automatically pause playback when USB DAC is unplugged to prevent loud speaker blasts."
+                },
+                checked = s.usbDetachAutoPause,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(usbDetachAutoPause = v) } },
+            )
+            SettingSwitchRow(
+                title = if (isId) "Profil Otomatis Per-Perangkat" else "Per-Device Audio Profiles",
+                subtitle = if (isId) {
+                    "Simpan dan terapkan otomatis volume aman, mode Bit-Perfect, serta preset EQ per perangkat."
+                } else {
+                    "Remember and auto-apply safe volume, Bit-Perfect mode, and EQ preset per device."
+                },
+                checked = s.outputProfilesEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(outputProfilesEnabled = v) } },
+                accentVault = true,
+            )
+
+            if (state.outputProfiles.isNotEmpty()) {
+                HorizontalDivider(color = c.border)
+                Text(
+                    text = if (isId) "Profil Tersimpan (Otomatis diperbarui saat volume/audio diubah)" else "Saved Profiles (Auto-synced on volume/audio change)",
+                    color = c.soft,
+                    fontSize = 11.sp,
+                )
+                state.outputProfiles.forEach { prof ->
+                    val isActive = s.activeOutputProfileKey == prof.profileKey
+                    val icon = when (prof.outputKind) {
+                        "usb_dac" -> Icons.Rounded.Usb
+                        "bluetooth" -> Icons.Rounded.BluetoothAudio
+                        "wired" -> Icons.Rounded.Headphones
+                        else -> Icons.Rounded.Speaker
+                    }
+                    val volPct = (prof.safeVolume * 100f).toInt().coerceIn(0, 100)
+                    val summaryParts = buildList {
+                        add(if (prof.exclusiveBitPerfect) "Bit-Perfect" else "Shared")
+                        add("Vol $volPct%")
+                        if (!prof.exclusiveBitPerfect && prof.eqEnabled) {
+                            add("EQ ${prof.eqPreset}")
+                        }
+                    }.joinToString(" · ")
+
+                    BanksalCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onActivateOutputProfile(prof) },
+                        radius = 14.dp,
+                        borderColor = if (isActive) c.vault else c.border,
+                        borderWidth = if (isActive) 1.5.dp else 1.dp,
+                        elevation = 0.dp,
+                        backgroundColor = if (isActive) c.surface else c.lowest,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isActive) c.vaultSoft else c.base),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (isActive) c.vault else c.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = prof.displayName.ifBlank { prof.profileKey },
+                                    color = if (isActive) c.vault else c.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = summaryParts,
+                                    color = c.soft,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = if (isId) "Hapus profil" else "Delete profile",
+                                tint = c.placeholder,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { onDeleteOutputProfile(prof.profileKey) },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

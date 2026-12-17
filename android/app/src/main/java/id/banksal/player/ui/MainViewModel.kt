@@ -2,6 +2,8 @@ package id.banksal.player.ui
 
 import android.app.Application
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
@@ -16,12 +18,15 @@ import id.banksal.player.core.BanksalNativeBridge
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
 import id.banksal.player.core.DacDeviceInfo
+import id.banksal.player.core.DetectedOutputRoute
 import id.banksal.player.core.LyricLine
+import id.banksal.player.core.OutputDeviceProfile
 import id.banksal.player.core.PlayerStatePayload
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.ProfileStatsPayload
 import id.banksal.player.core.SavedAccount
+import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.core.VaultQuota
 import java.io.File
 import java.util.UUID
@@ -88,7 +93,7 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.5.0",
+    val appVersion: String = "0.6.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val isPullRefreshing: Boolean = false,
@@ -144,6 +149,8 @@ data class MainUiState(
     val offlineTotalBytes: Long = 0L,
     val cacheDir: String = "",
     val dacDevices: List<DacDeviceInfo> = emptyList(),
+    val outputProfiles: List<OutputDeviceProfile> = emptyList(),
+    val activeOutputRouteLabel: String = "",
 
     // Pemutar & Lirik
     val player: PlayerStatePayload = PlayerStatePayload(),
@@ -170,6 +177,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var sleepTimerJob: Job? = null
     private var sleepEndTrackId: String? = null
     private var volumeHudJob: Job? = null
+    private var routeDebounceJob: Job? = null
+    private var lastHotplugKey: String? = null
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -192,6 +201,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshOffline()
                 refreshDacDevices()
+                refreshOutputProfiles()
+                syncDetectedOutputRouteOnStart(payload.settings)
                 if (payload.account != null) {
                     loadServerLibrary()
                     loadVaultQuota()
@@ -1971,13 +1982,236 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDacDevice(hwId: String) {
         updateSettings { it.copy(directDacDevice = hwId) }
+        val dev = _ui.value.dacDevices.firstOrNull { it.hwId == hwId }
         if (hwId.startsWith("usb_direct:")) {
             viewModelScope.launch(Dispatchers.IO) {
                 BanksalNativeBridge.requestUsbPermission(hwId)
-                    .onSuccess { refreshDacDevices() }
+                    .onSuccess {
+                        refreshDacDevices()
+                        if (dev != null && dev.profileKey.isNotBlank()) {
+                            activateOutputRoute(
+                                DetectedOutputRoute(
+                                    profileKey = dev.profileKey,
+                                    displayName = dev.name.removePrefix("USB Direct (UAC) · "),
+                                    outputKind = "usb_dac",
+                                    directHwId = dev.hwId,
+                                    hasUsbPermission = true,
+                                ),
+                                showToast = true,
+                            )
+                        }
+                    }
                     .onFailure { err ->
                         _ui.update { it.copy(statusMessage = err.message) }
                     }
+            }
+        } else if (dev != null && dev.profileKey.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                activateOutputRoute(
+                    DetectedOutputRoute(
+                        profileKey = dev.profileKey,
+                        displayName = dev.name,
+                        outputKind = if (dev.isUsb) "usb_dac" else "speaker",
+                        directHwId = dev.hwId,
+                        hasUsbPermission = true,
+                    ),
+                    showToast = false,
+                )
+            }
+        }
+    }
+
+    // ── USB Hotplug Otomatis & Profil Per-Perangkat Output (Fase 9) ──────────
+
+    fun refreshOutputProfiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.listOutputProfiles().onSuccess { list ->
+                _ui.update { it.copy(outputProfiles = list) }
+            }
+        }
+    }
+
+    fun saveOutputProfile(profile: OutputDeviceProfile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.saveOutputProfile(profile).onSuccess { saved ->
+                val list = BanksalNativeBridge.listOutputProfiles().getOrDefault(emptyList())
+                val st = BanksalNativeBridge.getPlayerState().getOrNull()
+                val cfg = BanksalNativeBridge.getSettings().getOrNull()
+                _ui.update { s ->
+                    s.copy(
+                        outputProfiles = list,
+                        settings = cfg ?: s.settings,
+                        player = st ?: s.player,
+                        statusMessage = "Profil \"${saved.displayName}\" diperbarui.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteOutputProfile(profileKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.deleteOutputProfile(profileKey).onSuccess { list ->
+                val cfg = BanksalNativeBridge.getSettings().getOrNull()
+                _ui.update { s ->
+                    s.copy(
+                        outputProfiles = list,
+                        settings = cfg ?: s.settings,
+                        statusMessage = "Profil output dihapus.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun activateSavedProfile(profile: OutputDeviceProfile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val matchingUsb = if (profile.outputKind == "usb_dac") {
+                _ui.value.dacDevices.firstOrNull { it.profileKey == profile.profileKey }?.hwId ?: "auto"
+            } else {
+                ""
+            }
+            activateOutputRoute(
+                DetectedOutputRoute(
+                    profileKey = profile.profileKey,
+                    displayName = profile.displayName,
+                    outputKind = profile.outputKind,
+                    directHwId = matchingUsb,
+                    hasUsbPermission = true,
+                ),
+                showToast = true,
+            )
+        }
+    }
+
+    private fun syncDetectedOutputRouteOnStart(currentSettings: AppSettings) {
+        val usbRoute = UsbDacHotplugManager.inspectConnectedUsbDac(getApplication())
+        if (usbRoute != null) {
+            lastHotplugKey = usbRoute.profileKey
+            _ui.update { it.copy(activeOutputRouteLabel = usbRoute.displayName) }
+            if (currentSettings.usbHotplugAutoSwitch) {
+                if (usbRoute.hasUsbPermission) {
+                    activateOutputRoute(usbRoute, showToast = false)
+                } else if (usbRoute.usbDevice != null) {
+                    UsbDacHotplugManager.requestUsbPermission(getApplication(), usbRoute.usbDevice)
+                }
+            }
+            return
+        }
+        val route = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
+        lastHotplugKey = route.profileKey
+        _ui.update { it.copy(activeOutputRouteLabel = route.displayName) }
+        if (currentSettings.outputProfilesEnabled && currentSettings.activeOutputProfileKey != route.profileKey) {
+            activateOutputRoute(route, showToast = false)
+        }
+    }
+
+    fun onUsbDeviceAttached(device: UsbDevice) {
+        val usbMgr = getApplication<Application>().getSystemService(android.content.Context.USB_SERVICE) as? UsbManager ?: return
+        val route = UsbDacHotplugManager.inspectUsbDevice(usbMgr, device) ?: return
+        lastHotplugKey = route.profileKey
+        _ui.update { it.copy(activeOutputRouteLabel = route.displayName) }
+        refreshDacDevices()
+
+        if (!_ui.value.settings.usbHotplugAutoSwitch) {
+            _ui.update { it.copy(statusMessage = "${route.displayName} terdeteksi.") }
+            return
+        }
+        if (route.hasUsbPermission) {
+            viewModelScope.launch(Dispatchers.IO) {
+                activateOutputRoute(route, showToast = true)
+            }
+        } else {
+            _ui.update { it.copy(statusMessage = "Izinkan akses USB untuk ${route.displayName}...") }
+            UsbDacHotplugManager.requestUsbPermission(getApplication(), device)
+        }
+    }
+
+    fun onUsbPermissionResult(device: UsbDevice, granted: Boolean) {
+        val usbMgr = getApplication<Application>().getSystemService(android.content.Context.USB_SERVICE) as? UsbManager ?: return
+        val route = UsbDacHotplugManager.inspectUsbDevice(usbMgr, device) ?: return
+        refreshDacDevices()
+        if (!granted) {
+            _ui.update { it.copy(statusMessage = "Izin USB DAC ditolak untuk ${route.displayName}.") }
+            return
+        }
+        if (_ui.value.settings.usbHotplugAutoSwitch || _ui.value.settings.directDacDevice == route.directHwId) {
+            viewModelScope.launch(Dispatchers.IO) {
+                activateOutputRoute(route, showToast = true)
+            }
+        }
+    }
+
+    fun onUsbDeviceDetached(device: UsbDevice) {
+        if (!UsbDacHotplugManager.isUacAudioDevice(device)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val st = BanksalNativeBridge.usbDacDetached().getOrNull()
+            BanksalPlaybackService.sync(getApplication())
+            refreshDacDevices()
+            val fallbackRoute = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
+            lastHotplugKey = fallbackRoute.profileKey
+            val pausedHint = if (_ui.value.settings.usbDetachAutoPause) {
+                "USB DAC dicabut — pemutaran dijeda aman."
+            } else {
+                "USB DAC dicabut — beralih ke ${fallbackRoute.displayName}."
+            }
+            if (_ui.value.settings.outputProfilesEnabled) {
+                activateOutputRoute(fallbackRoute, showToast = false)
+            }
+            _ui.update { s ->
+                s.copy(
+                    player = st ?: s.player,
+                    activeOutputRouteLabel = fallbackRoute.displayName,
+                    statusMessage = pausedHint,
+                )
+            }
+        }
+    }
+
+    fun onAudioOutputRouteChanged() {
+        routeDebounceJob?.cancel()
+        routeDebounceJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(350)
+            val route = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
+            if (route.profileKey == lastHotplugKey) return@launch
+            lastHotplugKey = route.profileKey
+            refreshDacDevices()
+            if (_ui.value.settings.outputProfilesEnabled) {
+                activateOutputRoute(route, showToast = route.outputKind != "speaker")
+            } else {
+                _ui.update { it.copy(activeOutputRouteLabel = route.displayName) }
+            }
+        }
+    }
+
+    private fun activateOutputRoute(route: DetectedOutputRoute, showToast: Boolean) {
+        BanksalNativeBridge.activateOutputProfile(
+            profileKey = route.profileKey,
+            displayName = route.displayName,
+            outputKind = route.outputKind,
+            directHwId = route.directHwId,
+        ).onSuccess { res ->
+            val profiles = BanksalNativeBridge.listOutputProfiles().getOrDefault(_ui.value.outputProfiles)
+            if (res.player.currentTrack != null) {
+                BanksalPlaybackService.sync(getApplication())
+            }
+            val toast = if (showToast) {
+                val volPct = (res.settings.volume * 100f).toInt()
+                if (res.settings.exclusiveBitPerfect) {
+                    "USB Direct aktif · ${route.displayName} (Vol $volPct%)"
+                } else {
+                    "Profil output · ${route.displayName} (Vol $volPct%)"
+                }
+            } else null
+
+            _ui.update { s ->
+                s.copy(
+                    settings = res.settings,
+                    player = res.player,
+                    outputProfiles = profiles,
+                    activeOutputRouteLabel = route.displayName,
+                    statusMessage = toast ?: s.statusMessage,
+                )
             }
         }
     }

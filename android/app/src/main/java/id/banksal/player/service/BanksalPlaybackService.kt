@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -30,6 +32,7 @@ import id.banksal.player.MainActivity
 import id.banksal.player.R
 import id.banksal.player.core.BanksalNativeBridge
 import id.banksal.player.core.PlayerStatePayload
+import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.widget.BanksalPlayerWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +141,25 @@ class BanksalPlaybackService : Service() {
         }
     }
 
+    private val usbDetachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            @Suppress("DEPRECATION")
+            val dev = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            if (!UsbDacHotplugManager.isUacAudioDevice(dev)) return
+            scope.launch(Dispatchers.IO) {
+                val st = BanksalNativeBridge.usbDacDetached().getOrNull()
+                if (st != null) {
+                    scope.launch(Dispatchers.Main) { applyState(st) }
+                }
+            }
+        }
+    }
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
@@ -212,13 +234,16 @@ class BanksalPlaybackService : Service() {
 
         val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         val controlFilter = IntentFilter(ACTION_MEDIA_CONTROL)
+        val usbDetachFilter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
                 registerReceiver(controlReceiver, controlFilter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(usbDetachReceiver, usbDetachFilter, Context.RECEIVER_EXPORTED)
             } else {
                 registerReceiver(noisyReceiver, noisyFilter)
                 registerReceiver(controlReceiver, controlFilter)
+                registerReceiver(usbDetachReceiver, usbDetachFilter)
             }
             receiversRegistered = true
         } catch (_: Throwable) {
@@ -286,6 +311,7 @@ class BanksalPlaybackService : Service() {
             try {
                 unregisterReceiver(noisyReceiver)
                 unregisterReceiver(controlReceiver)
+                unregisterReceiver(usbDetachReceiver)
             } catch (_: Throwable) {
             }
             receiversRegistered = false

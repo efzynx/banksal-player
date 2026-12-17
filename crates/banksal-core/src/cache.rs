@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use directories::{ProjectDirs, UserDirs};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::models::{AppSettings, CachedTrackEntry, LyricLine, PlayerTrack, SavedAccount};
+use crate::models::{
+    AppSettings, CachedTrackEntry, LyricLine, OutputDeviceProfile, PlayerTrack, SavedAccount,
+};
 
 /// Penyimpanan lokal SQLite + folder cache audio/cover offline (`banksal-core`).
 pub struct LocalStore {
@@ -82,6 +84,11 @@ impl LocalStore {
              CREATE TABLE IF NOT EXISTS lyric_offsets (
                  track_id TEXT PRIMARY KEY,
                  offset_ms INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS output_profiles (
+                 profile_key TEXT PRIMARY KEY,
+                 profile_json TEXT NOT NULL,
                  updated_at INTEGER NOT NULL
              );",
         )?;
@@ -317,6 +324,66 @@ impl LocalStore {
         Ok(clamped)
     }
 
+    pub fn list_output_profiles(&self) -> Result<Vec<OutputDeviceProfile>> {
+        let conn = self.conn.lock().expect("lock store");
+        let mut stmt = conn.prepare(
+            "SELECT profile_json FROM output_profiles ORDER BY updated_at DESC, profile_key ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let raw: String = r.get(0)?;
+            Ok(raw)
+        })?;
+        let mut out = Vec::new();
+        for raw in rows.flatten() {
+            if let Ok(p) = serde_json::from_str::<OutputDeviceProfile>(&raw) {
+                if !p.profile_key.is_empty() {
+                    out.push(p);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_output_profile(&self, profile_key: &str) -> Result<Option<OutputDeviceProfile>> {
+        let conn = self.conn.lock().expect("lock store");
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT profile_json FROM output_profiles WHERE profile_key = ?1",
+                params![profile_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(serde_json::from_str(&json).ok()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn upsert_output_profile(&self, mut profile: OutputDeviceProfile) -> Result<OutputDeviceProfile> {
+        profile.profile_key = profile.profile_key.trim().to_string();
+        profile.safe_volume = profile.safe_volume.clamp(0.0, 1.0);
+        profile.updated_at = now_epoch();
+        let json = serde_json::to_string(&profile)?;
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO output_profiles(profile_key, profile_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(profile_key) DO UPDATE SET
+               profile_json = excluded.profile_json,
+               updated_at = excluded.updated_at",
+            params![profile.profile_key, json, profile.updated_at],
+        )?;
+        Ok(profile)
+    }
+
+    pub fn delete_output_profile(&self, profile_key: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM output_profiles WHERE profile_key = ?1",
+            params![profile_key],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_audio_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("lock store");
         let paths: Vec<String> = {
@@ -521,6 +588,19 @@ mod tests {
         assert_eq!(store.get_lyric_offset_ms("trk-1").unwrap(), -400);
         assert_eq!(store.set_lyric_offset_ms("trk-1", 0).unwrap(), 0);
         assert_eq!(store.get_lyric_offset_ms("trk-1").unwrap(), 0);
+
+        let mut ja11 = OutputDeviceProfile::default_for("usb:2fc6:f001", "JadeAudio JA11", "usb_dac");
+        ja11.safe_volume = 0.35;
+        let saved_prof = store.upsert_output_profile(ja11).unwrap();
+        assert!(saved_prof.exclusive_bit_perfect);
+        assert!((saved_prof.safe_volume - 0.35).abs() < 0.001);
+        assert_eq!(store.list_output_profiles().unwrap().len(), 1);
+        assert_eq!(
+            store.get_output_profile("usb:2fc6:f001").unwrap().unwrap().display_name,
+            "JadeAudio JA11"
+        );
+        store.delete_output_profile("usb:2fc6:f001").unwrap();
+        assert!(store.list_output_profiles().unwrap().is_empty());
 
         store.clear_audio_cache().unwrap();
         assert_eq!(store.cache_total_bytes().unwrap(), (0, 0));

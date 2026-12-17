@@ -11,12 +11,19 @@ use std::time::Duration;
 use anyhow::{anyhow, Context};
 use banksal_core::{
     AlbumSummary, AppSettings, ArtistSummary, AudioEngine, AudioInput, AudioSnapshot,
-    BanksalClient, CachedTrackEntry, DacDeviceInfo, LocalStore, LyricLine, PlaybackStatus,
-    PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount, VaultQuota,
+    BanksalClient, CachedTrackEntry, DacDeviceInfo, LocalStore, LyricLine, OutputDeviceProfile,
+    PlaybackStatus, PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount, VaultQuota,
 };
 use serde::Serialize;
 
 // ── State Global Mobile Core ────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct ActivateOutputProfilePayload {
+    profile: OutputDeviceProfile,
+    settings: AppSettings,
+    player: PlayerStatePayload,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Default)]
 struct DownloadProgressItem {
@@ -1240,8 +1247,28 @@ pub fn op_set_volume(vol: f32) -> String {
         }
         core.audio.set_volume(v);
         let _ = core.store.save_settings(&s);
+        sync_active_output_profile(&core, &s);
     }
     ok_json(v)
+}
+
+fn sync_active_output_profile(core: &MobileCore, s: &AppSettings) {
+    if !s.output_profiles_enabled {
+        return;
+    }
+    let key = s.active_output_profile_key.trim();
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(Some(mut prof)) = core.store.get_output_profile(key) {
+        prof.exclusive_bit_perfect = s.exclusive_bit_perfect;
+        prof.bit_perfect_app_volume = s.bit_perfect_app_volume;
+        prof.bit_perfect_volume_mode = s.bit_perfect_volume_mode.clone();
+        prof.safe_volume = s.volume.clamp(0.0, 1.0);
+        prof.eq_enabled = s.eq_enabled;
+        prof.eq_preset = s.eq_preset.clone();
+        let _ = core.store.upsert_output_profile(prof);
+    }
 }
 
 pub fn op_set_muted(muted: bool) -> String {
@@ -1334,6 +1361,7 @@ pub fn op_save_settings(settings_json: &str) -> String {
             || guard.bit_perfect_volume_mode != new_s.bit_perfect_volume_mode;
         *guard = new_s.clone();
         let _ = core.store.save_settings(&guard);
+        sync_active_output_profile(&core, &guard);
         changed
     };
     apply_audio_settings(&core.audio, &new_s);
@@ -1351,9 +1379,197 @@ pub fn op_list_dac_devices() -> String {
         subtitle: "Pilih USB Direct (UAC) otomatis bila terhubung".to_string(),
         rates_label: "Auto".to_string(),
         is_usb: false,
+        profile_key: String::new(),
     }];
     devs.extend(AudioEngine::list_dac_devices());
     ok_json(devs)
+}
+
+pub fn op_list_output_profiles() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core.store.list_output_profiles() {
+        Ok(list) => ok_json(list),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_save_output_profile(profile_json: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let prof: OutputDeviceProfile = match serde_json::from_str(profile_json) {
+        Ok(p) => p,
+        Err(e) => return err_json(format!("JSON profil output tidak valid: {e}")),
+    };
+    if prof.profile_key.trim().is_empty() {
+        return err_json("Kunci profil output tidak boleh kosong");
+    }
+    let saved = match core.store.upsert_output_profile(prof) {
+        Ok(p) => p,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let maybe_reconf = {
+        let mut s = core.settings.lock().unwrap();
+        if s.output_profiles_enabled && s.active_output_profile_key == saved.profile_key {
+            let need = s.exclusive_bit_perfect != saved.exclusive_bit_perfect
+                || s.bit_perfect_volume_mode != saved.bit_perfect_volume_mode;
+            apply_profile_to_settings(&saved, &mut s);
+            let _ = core.store.save_settings(&s);
+            apply_audio_settings(&core.audio, &s);
+            if need {
+                Some(s.exclusive_bit_perfect)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(ex) = maybe_reconf {
+        core.audio.reconfigure_output(None, ex);
+    }
+    ok_json(saved)
+}
+
+pub fn op_delete_output_profile(profile_key: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    if let Err(e) = core.store.delete_output_profile(profile_key) {
+        return err_json(e.to_string());
+    }
+    {
+        let mut s = core.settings.lock().unwrap();
+        if s.active_output_profile_key == profile_key {
+            s.active_output_profile_key.clear();
+            let _ = core.store.save_settings(&s);
+        }
+    }
+    match core.store.list_output_profiles() {
+        Ok(list) => ok_json(list),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+fn apply_profile_to_settings(prof: &OutputDeviceProfile, s: &mut AppSettings) {
+    s.exclusive_bit_perfect = prof.exclusive_bit_perfect;
+    s.bit_perfect_app_volume = prof.bit_perfect_app_volume;
+    if !prof.bit_perfect_volume_mode.trim().is_empty() {
+        s.bit_perfect_volume_mode = prof.bit_perfect_volume_mode.clone();
+    }
+    s.volume = prof.safe_volume.clamp(0.0, 1.0);
+    s.eq_enabled = prof.eq_enabled;
+    if !prof.eq_preset.trim().is_empty() {
+        s.eq_preset = prof.eq_preset.clone();
+        if let Some((pre, bands)) = banksal_core::eq::EqConfig::preset_gains(&prof.eq_preset) {
+            s.eq_preamp_db = pre;
+            s.eq_bands = bands;
+        }
+    }
+}
+
+pub fn op_activate_output_profile(
+    profile_key: &str,
+    display_name: &str,
+    output_kind: &str,
+    direct_hw_id: &str,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let clean_key = profile_key.trim();
+    if clean_key.is_empty() {
+        return err_json("Kunci profil kosong");
+    }
+    let prof = match core.store.get_output_profile(clean_key) {
+        Ok(Some(mut existing)) => {
+            if !display_name.trim().is_empty() && existing.display_name != display_name.trim() {
+                existing.display_name = display_name.trim().to_string();
+                let _ = core.store.upsert_output_profile(existing.clone());
+            }
+            existing
+        }
+        _ => {
+            let def = OutputDeviceProfile::default_for(clean_key, display_name, output_kind);
+            core.store.upsert_output_profile(def.clone()).unwrap_or(def)
+        }
+    };
+
+    let (new_s, need_reconf) = {
+        let mut s = core.settings.lock().unwrap();
+        let prev_ex = s.exclusive_bit_perfect;
+        let prev_dac = s.direct_dac_device.clone();
+        let prev_vmode = s.bit_perfect_volume_mode.clone();
+        s.active_output_profile_key = prof.profile_key.clone();
+        if !direct_hw_id.trim().is_empty() {
+            s.direct_dac_device = direct_hw_id.trim().to_string();
+        }
+        if s.output_profiles_enabled {
+            apply_profile_to_settings(&prof, &mut s);
+        }
+        let _ = core.store.save_settings(&s);
+        let changed = prev_ex != s.exclusive_bit_perfect
+            || prev_dac != s.direct_dac_device
+            || prev_vmode != s.bit_perfect_volume_mode;
+        (s.clone(), changed)
+    };
+    apply_audio_settings(&core.audio, &new_s);
+
+    let snap = core.audio.snapshot();
+    let is_active_audio = matches!(
+        snap.status,
+        PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+    );
+    if need_reconf && is_active_audio {
+        core.audio
+            .reconfigure_output(None, new_s.exclusive_bit_perfect);
+    }
+
+    ok_json(ActivateOutputProfilePayload {
+        profile: prof,
+        settings: new_s,
+        player: build_player_state(&core),
+    })
+}
+
+pub fn op_usb_dac_detached() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let snap = core.audio.snapshot();
+    let auto_pause = core.settings.lock().unwrap().usb_detach_auto_pause;
+    let should_pause = auto_pause
+        && (snap.direct_exclusive_active
+            || matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Loading));
+
+    if should_pause {
+        let pos = snap.position_ms;
+        {
+            let mut pb = core.playback.lock().unwrap();
+            pb.generation = pb.generation.wrapping_add(1);
+            pb.released_resume_pos_ms = Some(pos);
+        }
+        core.audio.stop_and_release_sync();
+    } else if snap.direct_exclusive_active {
+        core.audio.reconfigure_output(None, false);
+    }
+
+    {
+        let mut s = core.settings.lock().unwrap();
+        if s.direct_dac_device.starts_with("usb_direct:") {
+            s.direct_dac_device = "auto".to_string();
+        }
+        let _ = core.store.save_settings(&s);
+        apply_audio_settings(&core.audio, &s);
+    }
+    ok_json(build_player_state(&core))
 }
 
 pub fn op_request_usb_permission(hw_id: &str) -> String {
@@ -2709,6 +2925,58 @@ mod android_jni {
     ) -> jstring {
         let tid = jstr(&mut env, track_id);
         ret_str(&env, op_set_lyric_offset(&tid, offset_ms))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListOutputProfiles(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_list_output_profiles())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSaveOutputProfile(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        profile_json: JString<'_>,
+    ) -> jstring {
+        let pj = jstr(&mut env, profile_json);
+        ret_str(&env, op_save_output_profile(&pj))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeleteOutputProfile(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        profile_key: JString<'_>,
+    ) -> jstring {
+        let pk = jstr(&mut env, profile_key);
+        ret_str(&env, op_delete_output_profile(&pk))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeActivateOutputProfile(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        profile_key: JString<'_>,
+        display_name: JString<'_>,
+        output_kind: JString<'_>,
+        direct_hw_id: JString<'_>,
+    ) -> jstring {
+        let pk = jstr(&mut env, profile_key);
+        let dn = jstr(&mut env, display_name);
+        let ok = jstr(&mut env, output_kind);
+        let hw = jstr(&mut env, direct_hw_id);
+        ret_str(&env, op_activate_output_profile(&pk, &dn, &ok, &hw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUsbDacDetached(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_usb_dac_detached())
     }
 }
 

@@ -453,9 +453,10 @@ impl AudioEngine {
                         if hw.is_usb { "USB Audio" } else { "Hardware" },
                         hw.hw_id
                     ),
-                    hw_id: hw.hw_id,
+                    hw_id: hw.hw_id.clone(),
                     rates_label: hw.rates_label,
                     is_usb: hw.is_usb,
+                    profile_key: format!("alsa:{}", hw.hw_id),
                 })
                 .collect();
         }
@@ -469,16 +470,20 @@ impl AudioEngine {
         {
             Self::list_output_devices()
                 .into_iter()
-                .map(|d| DacDeviceInfo {
-                    hw_id: d.name.clone(),
-                    name: d.name,
-                    subtitle: if d.is_default {
-                        "Default OS Endpoint".into()
-                    } else {
-                        "Hardware Output".into()
-                    },
-                    rates_label: "Direct".into(),
-                    is_usb: false,
+                .map(|d| {
+                    let profile_key = format!("desktop:{}", d.name);
+                    DacDeviceInfo {
+                        hw_id: d.name.clone(),
+                        name: d.name,
+                        subtitle: if d.is_default {
+                            "Default OS Endpoint".into()
+                        } else {
+                            "Hardware Output".into()
+                        },
+                        rates_label: "Direct".into(),
+                        is_usb: false,
+                        profile_key,
+                    }
                 })
                 .collect()
         }

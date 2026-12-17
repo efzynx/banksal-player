@@ -388,6 +388,11 @@ pub fn list_android_output_devices() -> Vec<DacDeviceInfo> {
                 subtitle: format!("{kind} · ID #{}", d.id),
                 rates_label,
                 is_usb,
+                profile_key: if is_usb {
+                    format!("aaudio_usb:{}", d.product_name.trim())
+                } else {
+                    format!("aaudio:{}:{}", kind.to_lowercase(), d.product_name.trim())
+                },
             }
         })
         .collect()
