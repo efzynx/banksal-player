@@ -390,18 +390,19 @@ pub fn list_usb_audio_devices() -> Vec<DacDeviceInfo> {
             .and_then(|v| v.z().ok())
             .unwrap_or(false);
 
+        let vid_hex = format!("{:04x}", vid & 0xFFFF);
+        let pid_hex = format!("{:04x}", pid & 0xFFFF);
         let _ = env.exception_clear();
         out.push(DacDeviceInfo {
             hw_id: format!("usb_direct:{dev_name}"),
             name: format!("USB Direct (UAC) · {prod_name}"),
             subtitle: format!(
-                "Bypass AudioFlinger · {:04x}:{:04x} · {}",
-                vid & 0xFFFF,
-                pid & 0xFFFF,
+                "Bypass AudioFlinger · {vid_hex}:{pid_hex} · {}",
                 if has_perm { "Izin USB aktif" } else { "Minta izin USB saat play" }
             ),
             rates_label: "Bit-Perfect UAC".to_string(),
             is_usb: true,
+            profile_key: format!("usb:{vid_hex}:{pid_hex}"),
         });
     }
 

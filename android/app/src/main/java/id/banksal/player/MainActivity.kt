@@ -1,10 +1,20 @@
 package id.banksal.player
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -93,6 +103,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import id.banksal.player.core.OfflineMusicStorage
+import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.ui.DockTab
 import id.banksal.player.ui.DownloadStage
 import id.banksal.player.ui.MainUiState
@@ -201,6 +212,68 @@ private fun BanksalRootApp(
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    // ── USB Hotplug (ATTACHED / DETACHED / PERMISSION) & Route Callback ───
+    DisposableEffect(ctx) {
+        val usbReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                @Suppress("DEPRECATION")
+                val dev = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                } ?: return
+                when (action) {
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> vm.onUsbDeviceAttached(dev)
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> vm.onUsbDeviceDetached(dev)
+                    UsbDacHotplugManager.ACTION_USB_PERMISSION -> {
+                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        vm.onUsbPermissionResult(dev, granted)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(UsbDacHotplugManager.ACTION_USB_PERMISSION)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                ctx.registerReceiver(usbReceiver, filter)
+            }
+        } catch (_: Throwable) {
+        }
+
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val devCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                vm.onAudioOutputRouteChanged()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                vm.onAudioOutputRouteChanged()
+            }
+        }
+        try {
+            am?.registerAudioDeviceCallback(devCallback, Handler(Looper.getMainLooper()))
+        } catch (_: Throwable) {
+        }
+
+        onDispose {
+            try {
+                ctx.unregisterReceiver(usbReceiver)
+            } catch (_: Throwable) {
+            }
+            try {
+                am?.unregisterAudioDeviceCallback(devCallback)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -714,6 +787,8 @@ private fun BanksalRootApp(
                         onStartSleepMinutes = vm::startSleepTimerMinutes,
                         onStartSleepEndOfTrack = vm::startSleepTimerEndOfTrack,
                         onCancelSleepTimer = vm::cancelSleepTimer,
+                        onActivateOutputProfile = vm::activateSavedProfile,
+                        onDeleteOutputProfile = vm::deleteOutputProfile,
                         isBatteryOptimizationIgnored = batteryOptIgnored,
                         onRequestBatteryOptimization = {
                             try {

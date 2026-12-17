@@ -65,11 +65,15 @@ data class AppSettings(
     @SerialName("eq_preset") val eqPreset: String = "flat",
     @SerialName("eq_preamp_db") val eqPreampDb: Float = 0f,
     @SerialName("eq_bands") val eqBands: List<Float> = List(10) { 0f },
+    @SerialName("usb_hotplug_auto_switch") val usbHotplugAutoSwitch: Boolean = true,
+    @SerialName("usb_detach_auto_pause") val usbDetachAutoPause: Boolean = true,
+    @SerialName("output_profiles_enabled") val outputProfilesEnabled: Boolean = true,
+    @SerialName("active_output_profile_key") val activeOutputProfileKey: String = "",
 )
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.5.0",
+    val version: String = "0.6.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -242,6 +246,28 @@ data class DacDeviceInfo(
     val subtitle: String = "",
     @SerialName("rates_label") val ratesLabel: String = "",
     @SerialName("is_usb") val isUsb: Boolean = false,
+    @SerialName("profile_key") val profileKey: String = "",
+)
+
+@Serializable
+data class OutputDeviceProfile(
+    @SerialName("profile_key") val profileKey: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("output_kind") val outputKind: String = "speaker",
+    @SerialName("exclusive_bit_perfect") val exclusiveBitPerfect: Boolean = false,
+    @SerialName("bit_perfect_app_volume") val bitPerfectAppVolume: Boolean = true,
+    @SerialName("bit_perfect_volume_mode") val bitPerfectVolumeMode: String = "auto",
+    @SerialName("safe_volume") val safeVolume: Float = 0.7f,
+    @SerialName("eq_enabled") val eqEnabled: Boolean = false,
+    @SerialName("eq_preset") val eqPreset: String = "flat",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class ActivateOutputProfilePayload(
+    val profile: OutputDeviceProfile = OutputDeviceProfile(),
+    val settings: AppSettings = AppSettings(),
+    val player: PlayerStatePayload = PlayerStatePayload(),
 )
 
 @Serializable

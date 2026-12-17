@@ -500,6 +500,10 @@ pub struct AppSettings {
     pub eq_preset: String,
     pub eq_preamp_db: f32,
     pub eq_bands: [f32; 10],
+    pub usb_hotplug_auto_switch: bool,
+    pub usb_detach_auto_pause: bool,
+    pub output_profiles_enabled: bool,
+    pub active_output_profile_key: String,
 }
 
 impl Default for AppSettings {
@@ -540,6 +544,10 @@ impl Default for AppSettings {
             eq_preset: "flat".to_string(),
             eq_preamp_db: 0.0,
             eq_bands: [0.0; 10],
+            usb_hotplug_auto_switch: true,
+            usb_detach_auto_pause: true,
+            output_profiles_enabled: true,
+            active_output_profile_key: String::new(),
         }
     }
 }
@@ -573,13 +581,60 @@ pub struct OutputDeviceInfo {
 }
 
 /// Informasi perangkat DAC hardware fisik untuk pemutaran Direct / Bit-Perfect.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DacDeviceInfo {
     pub hw_id: String,
     pub name: String,
     pub subtitle: String,
     pub rates_label: String,
     pub is_usb: bool,
+    #[serde(default)]
+    pub profile_key: String,
+}
+
+/// Profil otomatis per perangkat output (USB DAC, Bluetooth TWS, Kabel Audio, Speaker HP).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct OutputDeviceProfile {
+    pub profile_key: String,
+    pub display_name: String,
+    pub output_kind: String,
+    pub exclusive_bit_perfect: bool,
+    pub bit_perfect_app_volume: bool,
+    pub bit_perfect_volume_mode: String,
+    pub safe_volume: f32,
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub updated_at: i64,
+}
+
+impl OutputDeviceProfile {
+    /// Membuat profil bawaan yang aman sesuai jenis perangkat output.
+    pub fn default_for(profile_key: &str, display_name: &str, output_kind: &str) -> Self {
+        let kind = output_kind.trim().to_ascii_lowercase();
+        let is_usb = kind == "usb_dac";
+        Self {
+            profile_key: profile_key.trim().to_string(),
+            display_name: display_name.trim().to_string(),
+            output_kind: if kind.is_empty() { "speaker".to_string() } else { kind.clone() },
+            exclusive_bit_perfect: is_usb,
+            bit_perfect_app_volume: true,
+            bit_perfect_volume_mode: "auto".to_string(),
+            safe_volume: match kind.as_str() {
+                "usb_dac" => 0.40,
+                "bluetooth" => 0.70,
+                "wired" => 0.55,
+                _ => 0.70,
+            },
+            eq_enabled: kind == "bluetooth",
+            eq_preset: if kind == "bluetooth" {
+                "harman".to_string()
+            } else {
+                "flat".to_string()
+            },
+            updated_at: 0,
+        }
+    }
 }
 
 #[cfg(test)]

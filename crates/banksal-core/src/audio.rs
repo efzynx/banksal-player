@@ -453,9 +453,10 @@ impl AudioEngine {
                         if hw.is_usb { "USB Audio" } else { "Hardware" },
                         hw.hw_id
                     ),
-                    hw_id: hw.hw_id,
+                    hw_id: hw.hw_id.clone(),
                     rates_label: hw.rates_label,
                     is_usb: hw.is_usb,
+                    profile_key: format!("alsa:{}", hw.hw_id),
                 })
                 .collect();
         }
@@ -479,6 +480,7 @@ impl AudioEngine {
                     },
                     rates_label: "Direct".into(),
                     is_usb: false,
+                    profile_key: format!("desktop:{}", d.name),
                 })
                 .collect()
         }
