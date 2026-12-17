@@ -470,17 +470,20 @@ impl AudioEngine {
         {
             Self::list_output_devices()
                 .into_iter()
-                .map(|d| DacDeviceInfo {
-                    hw_id: d.name.clone(),
-                    name: d.name,
-                    subtitle: if d.is_default {
-                        "Default OS Endpoint".into()
-                    } else {
-                        "Hardware Output".into()
-                    },
-                    rates_label: "Direct".into(),
-                    is_usb: false,
-                    profile_key: format!("desktop:{}", d.name),
+                .map(|d| {
+                    let profile_key = format!("desktop:{}", d.name);
+                    DacDeviceInfo {
+                        hw_id: d.name.clone(),
+                        name: d.name,
+                        subtitle: if d.is_default {
+                            "Default OS Endpoint".into()
+                        } else {
+                            "Hardware Output".into()
+                        },
+                        rates_label: "Direct".into(),
+                        is_usb: false,
+                        profile_key,
+                    }
                 })
                 .collect()
         }
