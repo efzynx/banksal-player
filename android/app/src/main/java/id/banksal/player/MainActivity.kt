@@ -2,9 +2,11 @@ package id.banksal.player
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -14,7 +16,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -129,10 +133,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private val vm: MainViewModel by viewModels()
+    private var playbackServiceBound = false
+    private val taskServiceConn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            playbackServiceBound = true
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            playbackServiceBound = false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        try {
+            bindService(
+                Intent(this, id.banksal.player.service.BanksalPlaybackService::class.java),
+                taskServiceConn,
+                Context.BIND_AUTO_CREATE,
+            )
+        } catch (_: Throwable) {
+        }
         if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
             vm.setNowPlayingOpen(true)
         }
@@ -147,6 +169,17 @@ class MainActivity : ComponentActivity() {
                 BanksalRootApp(state = state, vm = vm)
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (playbackServiceBound) {
+            try {
+                unbindService(taskServiceConn)
+            } catch (_: Throwable) {
+            }
+            playbackServiceBound = false
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -288,6 +321,23 @@ private fun BanksalRootApp(
         if (uris.isNotEmpty()) vm.uploadVaultUris(uris)
     }
 
+    val autoeqFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val displayName = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }?.removeSuffix(".txt")?.trim().orEmpty()
+                val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (text.isNotBlank()) {
+                    vm.importAutoEqTxt(text, displayName)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     val audioPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -379,7 +429,7 @@ private fun BanksalRootApp(
         DockTab.SETTINGS -> when (state.settingsSubpage) {
             SettingsSubpage.ROOT -> str.navSettings
             SettingsSubpage.AUDIO -> str.settingsAudioTitle
-            SettingsSubpage.EQUALIZER -> "Equalizer 10-Band"
+            SettingsSubpage.EQUALIZER -> "Equalizer & DSP Pro"
             SettingsSubpage.PIPELINE -> str.settingsPipelineTitle
             SettingsSubpage.LOCAL -> str.settingsLocalTitle
             SettingsSubpage.APPEARANCE -> str.settingsAppearanceTitle
@@ -788,7 +838,17 @@ private fun BanksalRootApp(
                         onStartSleepEndOfTrack = vm::startSleepTimerEndOfTrack,
                         onCancelSleepTimer = vm::cancelSleepTimer,
                         onActivateOutputProfile = vm::activateSavedProfile,
+                        onSaveOutputProfile = vm::saveOutputProfile,
                         onDeleteOutputProfile = vm::deleteOutputProfile,
+                        onEjectUsbDac = vm::ejectUsbDac,
+                        onSetEqMode = vm::setEqMode,
+                        onPickAutoEqFile = { autoeqFilePicker.launch(arrayOf("text/plain", "text/*", "*/*")) },
+                        onImportAutoEqText = vm::importAutoEqTxt,
+                        onTogglePeqFilter = vm::togglePeqFilter,
+                        onSetPeqFilterGain = vm::setPeqFilterGain,
+                        onSetBalanceLrDb = vm::setBalanceLrDb,
+                        onSetCrossfeedEnabled = vm::setCrossfeedEnabled,
+                        onSetCrossfeedLevel = vm::setCrossfeedLevel,
                         isBatteryOptimizationIgnored = batteryOptIgnored,
                         onRequestBatteryOptimization = {
                             try {

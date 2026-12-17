@@ -17,6 +17,7 @@ import android.hardware.usb.UsbManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -105,6 +106,7 @@ class BanksalPlaybackService : Service() {
         }
     }
 
+    private val taskBinder = Binder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pollJob: Job? = null
 
@@ -291,17 +293,26 @@ class BanksalPlaybackService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Saat aplikasi dihapus dari Recent Apps, lepaskan USB DAC secara sinkron agar
-        // aplikasi lain langsung bisa mengeluarkan suara tanpa cabut kabel DAC.
+        // Saat aplikasi ditutup sepenuhnya dari Recent Apps, lepaskan USB DAC secara sinkron
+        // (jika opsi autoEjectDacOnClose aktif) agar aplikasi lain langsung berbunyi tanpa cabut kabel.
         try {
-            BanksalNativeBridge.stopAndRelease()
+            val shouldEject = BanksalNativeBridge.getSettings().getOrNull()?.autoEjectDacOnClose ?: true
+            if (shouldEject) {
+                BanksalNativeBridge.ejectUsbDac()
+            } else {
+                BanksalNativeBridge.stopAndRelease()
+            }
         } catch (_: Throwable) {
+            try {
+                BanksalNativeBridge.stopAndRelease()
+            } catch (_: Throwable) {
+            }
         }
         shutdownSelf()
         super.onTaskRemoved(rootIntent)
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder = taskBinder
 
     override fun onDestroy() {
         pollJob?.cancel()

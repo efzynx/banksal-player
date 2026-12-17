@@ -566,6 +566,13 @@ fun TrackMetadataDialog(
                         if (track.channels > 0) "${track.channels} ch (${if (track.channels == 1) "Mono" else "Stereo"})" else "—",
                     )
                     PipelineSpecRow(str.metaFileSize, if (track.sizeBytes > 0) formatBytes(track.sizeBytes) else "—")
+                    if (track.replayGainTrackDb != null || track.replayGainAlbumDb != null) {
+                        val rgText = buildList {
+                            track.replayGainTrackDb?.let { add("Track ${String.format(java.util.Locale.US, "%+.1f", it)} dB") }
+                            track.replayGainAlbumDb?.let { add("Album ${String.format(java.util.Locale.US, "%+.1f", it)} dB") }
+                        }.joinToString(" · ")
+                        PipelineSpecRow("ReplayGain", rgText, highlight = true)
+                    }
                     HorizontalDivider(color = c.border)
                     PipelineSpecRow(str.metaSource, scopeLabel, highlight = isLocal || track.scope == "personal")
                     PipelineSpecRow(

@@ -14,12 +14,12 @@ use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::eq::{EqConfig, TenBandEqualizer};
-use crate::models::{DacDeviceInfo, OutputDeviceInfo};
+use crate::models::{DacDeviceInfo, OutputDeviceInfo, ReplayGainInfo};
 
 /// Status pemutaran mesin audio murni Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -107,6 +107,8 @@ pub struct AudioSnapshot {
     pub usb_sync_mode: String,
     pub usb_bus_speed: String,
     pub output_device: String,
+    pub replay_gain_status: String,
+    pub dsp_fx_status: String,
     pub last_error: Option<String>,
 }
 
@@ -235,6 +237,10 @@ pub(crate) struct SharedState {
     pub(crate) played_frames: AtomicU64,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
+    pub(crate) replay_gain_mode: Mutex<String>,
+    pub(crate) replay_gain_info: Mutex<ReplayGainInfo>,
+    pub(crate) replay_gain_bypass_bp: AtomicBool,
+    pub(crate) crossfade_secs: AtomicU32,
     pub(crate) buffer_ms: AtomicU32,
     pub(crate) muted: AtomicBool,
     eq_config: Mutex<EqConfig>,
@@ -252,6 +258,7 @@ struct PreloadedDecoder {
     src_channels: usize,
     duration_ms: u64,
     codec_label: String,
+    rg_info: ReplayGainInfo,
 }
 
 impl SharedState {
@@ -297,6 +304,10 @@ impl SharedState {
             played_frames: AtomicU64::new(0),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+            replay_gain_mode: Mutex::new("album".to_string()),
+            replay_gain_info: Mutex::new(ReplayGainInfo::default()),
+            replay_gain_bypass_bp: AtomicBool::new(true),
+            crossfade_secs: AtomicU32::new(0),
             buffer_ms: AtomicU32::new(64),
             muted: AtomicBool::new(muted),
             eq_config: Mutex::new(EqConfig::default()),
@@ -304,6 +315,22 @@ impl SharedState {
             gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
         }
+    }
+
+    fn refresh_replay_gain(&self) -> (f32, String) {
+        let mode = self
+            .replay_gain_mode
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "album".to_string());
+        let info = self
+            .replay_gain_info
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_default();
+        let (lin, label) = compute_replay_gain_linear(info, &mode);
+        self.replay_gain_bits.store(lin.to_bits(), Ordering::Relaxed);
+        (lin, label)
     }
 
     fn set_status(&self, st: PlaybackStatus) {
@@ -527,13 +554,22 @@ impl AudioEngine {
     }
 
     pub fn set_replay_gain_mode(&self, mode: &str) {
-        let gain: f32 = match mode.to_ascii_lowercase().as_str() {
-            "off" | "mati" => 1.0,
-            _ => 0.7079, // -3 dB headroom untuk mencegah clipping antar-track
-        };
+        if let Ok(mut guard) = self.shared.replay_gain_mode.lock() {
+            *guard = mode.trim().to_ascii_lowercase();
+        }
+        self.shared.refresh_replay_gain();
+    }
+
+    pub fn set_replay_gain_bypass_bit_perfect(&self, bypass: bool) {
         self.shared
-            .replay_gain_bits
-            .store(gain.to_bits(), Ordering::Relaxed);
+            .replay_gain_bypass_bp
+            .store(bypass, Ordering::Relaxed);
+    }
+
+    pub fn set_crossfade_secs(&self, secs: u32) {
+        self.shared
+            .crossfade_secs
+            .store(secs.min(10), Ordering::Relaxed);
     }
 
     pub fn set_channel_mode(&self, mode: &str) {
@@ -604,7 +640,7 @@ impl AudioEngine {
     pub fn stop_and_release_sync(&self) {
         let (ack_tx, ack_rx) = mpsc::channel();
         if self.tx.send(EngineCmd::StopAndRelease(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_millis(600));
+            let _ = ack_rx.recv_timeout(Duration::from_millis(2000));
         }
     }
 
@@ -691,8 +727,14 @@ impl AudioEngine {
         let vol_pct = (f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)) * 100.0).round() as i32;
         let resampling = src_rate != out_rate;
         let ch_mode = ChannelMode::from_u32(self.shared.channel_mode.load(Ordering::Relaxed));
-        let bit_perfect_active =
-            direct_exclusive && !resampling && src_ch == out_ch && ch_mode != ChannelMode::Mono;
+        let bypass_rg_bp = self.shared.replay_gain_bypass_bp.load(Ordering::Relaxed);
+        let (rg_lin, rg_raw_status) = self.shared.refresh_replay_gain();
+        let rg_active_in_bp = direct_exclusive && !bypass_rg_bp && app_vol && (rg_lin - 1.0).abs() > 1e-4;
+        let bit_perfect_active = direct_exclusive
+            && !resampling
+            && src_ch == out_ch
+            && ch_mode != ChannelMode::Mono
+            && !rg_active_in_bp;
 
         let uac_hw_vol = self.shared.uac_hw_volume_active.load(Ordering::Relaxed) && direct_exclusive;
         let hw_db = self.shared.uac_hw_volume_db_q88.load(Ordering::Relaxed) as f32 / 256.0;
@@ -716,12 +758,41 @@ impl AudioEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let eq_status = if direct_exclusive || exclusive {
+        let is_excl = direct_exclusive || exclusive;
+        let eq_status = if is_excl {
             "Bypassed (Bit-Perfect 1:1)".to_string()
-        } else if eq_cfg.enabled && !eq_cfg.is_effectively_flat() {
-            format!("Aktif (10-Band · {})", eq_cfg.preset)
+        } else if eq_cfg.enabled && eq_cfg.is_peq_mode() && !eq_cfg.is_eq_effectively_flat() {
+            format!("Aktif (PEQ · {} filter)", eq_cfg.active_peq_count())
+        } else if eq_cfg.enabled && !eq_cfg.is_eq_effectively_flat() {
+            format!("Aktif (10-Band GEQ · {})", eq_cfg.preset)
         } else {
             "Nonaktif".to_string()
+        };
+        let replay_gain_status = if is_excl && bypass_rg_bp {
+            "Bypassed (Bit-Perfect 1:1)".to_string()
+        } else {
+            rg_raw_status
+        };
+        let dsp_fx_status = if is_excl {
+            "Bypassed (Bit-Perfect 1:1)".to_string()
+        } else {
+            let mut parts = Vec::new();
+            if eq_cfg.crossfeed_enabled && eq_cfg.crossfeed_level > 0.01 {
+                parts.push(format!("Crossfeed {}%", (eq_cfg.crossfeed_level * 100.0).round() as i32));
+            }
+            if eq_cfg.balance_lr_db.abs() >= 0.05 {
+                let side = if eq_cfg.balance_lr_db > 0.0 { "R" } else { "L" };
+                parts.push(format!("Bal {side} {:.1} dB", eq_cfg.balance_lr_db.abs()));
+            }
+            let cf_secs = self.shared.crossfade_secs.load(Ordering::Relaxed);
+            if cf_secs > 0 {
+                parts.push(format!("Crossfade {cf_secs}s"));
+            }
+            if parts.is_empty() {
+                "Bypassed (Netral)".to_string()
+            } else {
+                parts.join(" · ")
+            }
         };
         let gapless_ready = self
             .shared
@@ -832,6 +903,8 @@ impl AudioEngine {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default(),
+            replay_gain_status,
+            dsp_fx_status,
             last_error: self.shared.last_error.lock().ok().and_then(|g| g.clone()),
         }
     }
@@ -890,6 +963,14 @@ struct ActiveDecoder {
     src_channels: usize,
     dst_rate: u32,
     dst_channels: usize,
+    duration_ms: u64,
+    decoded_src_frames: u64,
+    pending_cross_rate_next: Option<Box<PreloadedDecoder>>,
+    crossfade_next: Option<Box<PreloadedDecoder>>,
+    crossfade_leftover: VecDeque<f32>,
+    crossfade_total_frames: u64,
+    crossfade_done_frames: u64,
+    crossfade_next_src_frames: u64,
     equalizer: TenBandEqualizer,
     shared: Arc<SharedState>,
     pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
@@ -1038,6 +1119,11 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     }
                     EngineCmd::Stop => {
                         active = None;
+                        if let Ok(mut guard) = shared.preloaded_next.lock() {
+                            *guard = None;
+                        }
+                        shared.exclusive_active.store(false, Ordering::Relaxed);
+                        shared.direct_exclusive_active.store(false, Ordering::Relaxed);
                         #[cfg(target_os = "linux")]
                         crate::linux_alsa::release_card_reservation();
                         shared.position_ms.store(0, Ordering::Relaxed);
@@ -1049,6 +1135,12 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             sink.set_android_usb_reset_on_drop(true);
                         }
                         active = None;
+                        if let Ok(mut guard) = shared.preloaded_next.lock() {
+                            *guard = None;
+                        }
+                        shared.exclusive_active.store(false, Ordering::Relaxed);
+                        shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                        shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
                         #[cfg(target_os = "linux")]
                         crate::linux_alsa::release_card_reservation();
                         shared.set_status(PlaybackStatus::Paused);
@@ -1099,8 +1191,44 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     q.eof && q.samples.is_empty()
                 };
                 if finished {
-                    active = None;
-                    shared.set_status(PlaybackStatus::Ended);
+                    if let Some(next_pre) = dec.pending_cross_rate_next.take() {
+                        let excl_bp = shared.exclusive_active.load(Ordering::Relaxed);
+                        let staying_usb_direct = {
+                            let pref = shared
+                                .direct_dac_device
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            excl_bp
+                                && (pref.is_empty()
+                                    || pref.eq_ignore_ascii_case("auto")
+                                    || pref.starts_with("usb_direct:"))
+                        };
+                        if let Some(sink) = dec._sink.as_ref() {
+                            sink.set_android_usb_reset_on_drop(!staying_usb_direct);
+                        }
+                        active = None;
+                        match start_playback_from_preloaded(
+                            *next_pre,
+                            preferred_dev.clone(),
+                            excl_bp,
+                            0,
+                            &shared,
+                        ) {
+                            Ok(new_dec) => {
+                                active = Some(new_dec);
+                                shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Err(err) => {
+                                shared.set_error(Some(err.to_string()));
+                                shared.set_status(PlaybackStatus::Error);
+                            }
+                        }
+                    } else {
+                        active = None;
+                        shared.set_status(PlaybackStatus::Ended);
+                    }
                 } else {
                     let frames = {
                         let (lock, _) = &*dec.pcm;
@@ -1123,28 +1251,29 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     shared.position_ms.store(ms, Ordering::Relaxed);
                 }
                 Ok(false) => {
-                    // True Gapless 0 ms: bila dekoder track berikutnya sudah siap dan sample rate + channel identik,
-                    // sambung langsung ke stream output aktif tanpa menutup/membuka ulang DAC maupun AAudio.
-                    let next_opt = shared.preloaded_next.lock().ok().and_then(|mut g| g.take());
-                    if let Some(pre) = next_opt {
-                        if pre.src_rate == dec.src_rate && pre.src_channels == dec.src_channels {
-                            dec.format = pre.format;
-                            dec.decoder = pre.decoder;
-                            dec.track_id = pre.track_id;
-                            dec.src_bit_depth = pre.src_bit_depth;
-                            dec.equalizer.reset_states();
-                            if let Ok(mut q) = dec.pcm.0.lock() {
-                                q.played_frames = 0;
-                                q.eof = false;
-                            }
-                            shared.position_ms.store(0, Ordering::Relaxed);
-                            shared.duration_ms.store(pre.duration_ms, Ordering::Relaxed);
-                            shared.source_bit_depth.store(pre.src_bit_depth, Ordering::Relaxed);
-                            if let Ok(mut guard) = shared.codec_name.lock() {
-                                *guard = pre.codec_label;
-                            }
-                            shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
+                    // Prioritas 1: Jika sedang dalam crossfade Shared Mode dengan track berikutnya
+                    if let Some(cf_next) = dec.crossfade_next.take() {
+                        if cf_next.src_rate == dec.src_rate && cf_next.src_channels == dec.src_channels {
+                            promote_preloaded_same_rate(dec, *cf_next, &shared, dec.crossfade_next_src_frames);
+                            dec.crossfade_leftover.clear();
+                            dec.crossfade_done_frames = 0;
+                            dec.crossfade_total_frames = 0;
+                            dec.crossfade_next_src_frames = 0;
                             continue;
+                        } else {
+                            dec.pending_cross_rate_next = Some(cf_next);
+                        }
+                    } else {
+                        // True Gapless: same-rate 0 ms swap in-place, atau cross-rate pre-buffered
+                        // promotion tepat saat ekor PCM selesai diputar tanpa re-download HTTP.
+                        let next_opt = shared.preloaded_next.lock().ok().and_then(|mut g| g.take());
+                        if let Some(pre) = next_opt {
+                            if pre.src_rate == dec.src_rate && pre.src_channels == dec.src_channels {
+                                promote_preloaded_same_rate(dec, pre, &shared, 0);
+                                continue;
+                            } else {
+                                dec.pending_cross_rate_next = Some(Box::new(pre));
+                            }
                         }
                     }
                     let (lock, cvar) = &*dec.pcm;
@@ -1268,7 +1397,7 @@ fn open_preloaded_decoder(
         hint.with_extension(container_ext);
     }
 
-    let probed = symphonia::default::get_probe().format(
+    let mut probed = symphonia::default::get_probe().format(
         &hint,
         mss,
         &FormatOptions {
@@ -1277,6 +1406,16 @@ fn open_preloaded_decoder(
         },
         &MetadataOptions::default(),
     )?;
+
+    let mut rg_info = ReplayGainInfo::default();
+    if let Some(meta) = probed.metadata.get() {
+        if let Some(rev) = meta.current() {
+            extract_replay_gain_from_rev(rev, &mut rg_info);
+        }
+    }
+    if let Some(rev) = probed.format.metadata().current() {
+        extract_replay_gain_from_rev(rev, &mut rg_info);
+    }
 
     let format = probed.format;
     let track = format
@@ -1318,7 +1457,40 @@ fn open_preloaded_decoder(
         src_channels,
         duration_ms,
         codec_label,
+        rg_info,
     })
+}
+
+fn promote_preloaded_same_rate(
+    dec: &mut ActiveDecoder,
+    pre: PreloadedDecoder,
+    shared: &Arc<SharedState>,
+    next_src_frames_consumed: u64,
+) {
+    dec.format = pre.format;
+    dec.decoder = pre.decoder;
+    dec.track_id = pre.track_id;
+    dec.src_bit_depth = pre.src_bit_depth;
+    dec.duration_ms = pre.duration_ms;
+    dec.decoded_src_frames = next_src_frames_consumed;
+    dec.equalizer.reset_states();
+    let dst_frames = (next_src_frames_consumed * dec.dst_rate as u64) / pre.src_rate.max(1) as u64;
+    let start_pos_ms = (next_src_frames_consumed * 1000) / pre.src_rate.max(1) as u64;
+    if let Ok(mut q) = dec.pcm.0.lock() {
+        q.played_frames = dst_frames;
+        q.eof = false;
+    }
+    if let Ok(mut guard) = shared.replay_gain_info.lock() {
+        *guard = pre.rg_info;
+    }
+    shared.refresh_replay_gain();
+    shared.position_ms.store(start_pos_ms, Ordering::Relaxed);
+    shared.duration_ms.store(pre.duration_ms, Ordering::Relaxed);
+    shared.source_bit_depth.store(pre.src_bit_depth, Ordering::Relaxed);
+    if let Ok(mut guard) = shared.codec_name.lock() {
+        *guard = pre.codec_label;
+    }
+    shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
 }
 
 fn start_playback(
@@ -1331,8 +1503,24 @@ fn start_playback(
     if let Ok(mut guard) = shared.preloaded_next.lock() {
         *guard = None;
     }
-    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
     let pre = open_preloaded_decoder(input, shared)?;
+    start_playback_from_preloaded(
+        pre,
+        preferred_device,
+        exclusive_bit_perfect,
+        start_pos_ms,
+        shared,
+    )
+}
+
+fn start_playback_from_preloaded(
+    pre: PreloadedDecoder,
+    preferred_device: Option<String>,
+    exclusive_bit_perfect: bool,
+    start_pos_ms: u64,
+    shared: &Arc<SharedState>,
+) -> anyhow::Result<ActiveDecoder> {
+    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
     let PreloadedDecoder {
         format,
         decoder,
@@ -1342,7 +1530,13 @@ fn start_playback(
         src_channels,
         duration_ms,
         codec_label,
+        rg_info,
     } = pre;
+
+    if let Ok(mut guard) = shared.replay_gain_info.lock() {
+        *guard = rg_info;
+    }
+    shared.refresh_replay_gain();
 
     let ch_mode = ChannelMode::from_u32(shared.channel_mode.load(Ordering::Relaxed));
     let desired_channels: u16 = match ch_mode {
@@ -1393,6 +1587,14 @@ fn start_playback(
         src_channels,
         dst_rate,
         dst_channels,
+        duration_ms,
+        decoded_src_frames: 0,
+        pending_cross_rate_next: None,
+        crossfade_next: None,
+        crossfade_leftover: VecDeque::new(),
+        crossfade_total_frames: 0,
+        crossfade_done_frames: 0,
+        crossfade_next_src_frames: 0,
         equalizer: TenBandEqualizer::new(),
         shared: shared.clone(),
         pcm,
@@ -1824,6 +2026,7 @@ fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {
             Ok(decoded) => {
                 let spec = *decoded.spec();
                 let frames = decoded.frames();
+                dec.decoded_src_frames += frames as u64;
                 let mut sbuf = SampleBuffer::<f32>::new(frames as u64, spec);
                 sbuf.copy_interleaved_ref(decoded);
                 let ch_mode = ChannelMode::from_u32(dec.shared.channel_mode.load(Ordering::Relaxed));
@@ -1835,12 +2038,52 @@ fn decode_next_packet(dec: &mut ActiveDecoder) -> anyhow::Result<bool> {
                     dec.dst_channels,
                     ch_mode,
                 );
-                // Aturan Emas Bit-Perfect: EQ 10-band otomatis di-bypass penuh saat Exclusive Bit-Perfect aktif
+                // Aturan Emas Bit-Perfect: semua DSP (EQ/PEQ/Crossfeed/Balance/Crossfade)
+                // otomatis di-bypass penuh saat Exclusive Bit-Perfect aktif.
                 let is_exclusive = dec.shared.direct_exclusive_active.load(Ordering::Relaxed)
                     || dec.shared.exclusive_active.load(Ordering::Relaxed);
                 if !is_exclusive {
+                    let cf_secs = dec.shared.crossfade_secs.load(Ordering::Relaxed);
+                    if cf_secs > 0 {
+                        let cf_ms = (cf_secs as u64) * 1000;
+                        let dec_pos_ms = (dec.decoded_src_frames * 1000) / dec.src_rate.max(1) as u64;
+                        if dec.duration_ms > cf_ms + 3000
+                            && dec.duration_ms.saturating_sub(dec_pos_ms) <= cf_ms
+                        {
+                            if dec.crossfade_next.is_none() {
+                                if let Some(pre) = dec
+                                    .shared
+                                    .preloaded_next
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut g| g.take())
+                                {
+                                    dec.crossfade_total_frames =
+                                        (cf_secs as u64 * dec.dst_rate as u64).max(1);
+                                    dec.crossfade_done_frames = 0;
+                                    dec.crossfade_next_src_frames = 0;
+                                    dec.crossfade_leftover.clear();
+                                    dec.crossfade_next = Some(Box::new(pre));
+                                }
+                            }
+                            if let Some(ref mut cf_next) = dec.crossfade_next {
+                                apply_shared_crossfade(
+                                    &mut out_samples,
+                                    dec.dst_rate,
+                                    dec.dst_channels,
+                                    ch_mode,
+                                    cf_next,
+                                    &mut dec.crossfade_leftover,
+                                    dec.crossfade_total_frames,
+                                    &mut dec.crossfade_done_frames,
+                                    &mut dec.crossfade_next_src_frames,
+                                );
+                            }
+                        }
+                    }
+
                     if let Ok(eq_cfg) = dec.shared.eq_config.lock() {
-                        if eq_cfg.enabled {
+                        if !eq_cfg.is_effectively_flat() {
                             let cfg_clone = eq_cfg.clone();
                             drop(eq_cfg);
                             dec.equalizer.process_interleaved(
@@ -1878,6 +2121,11 @@ fn seek_decoder(
         },
     )?;
     dec.decoder.reset();
+    dec.decoded_src_frames = (ms * dec.src_rate.max(1) as u64) / 1000;
+    dec.pending_cross_rate_next = None;
+    dec.crossfade_next = None;
+    dec.crossfade_leftover.clear();
+    dec.crossfade_done_frames = 0;
     let target_frames = (ms * dec.dst_rate as u64) / 1000;
     let (lock, _) = &*dec.pcm;
     let mut q = lock.lock().unwrap();
@@ -2058,7 +2306,12 @@ fn fill_audio_buffer<T: Copy>(
         0.0
     } else if shared.exclusive_active.load(Ordering::Relaxed) {
         if shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
-            f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
+            let rg = if shared.replay_gain_bypass_bp.load(Ordering::Relaxed) {
+                1.0
+            } else {
+                f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
+            };
+            f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)) * rg
         } else {
             1.0
         }
@@ -2294,6 +2547,161 @@ impl MediaSource for ProgressiveHttpSource {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_shared_crossfade(
+    out_samples: &mut [f32],
+    dst_rate: u32,
+    dst_ch: usize,
+    ch_mode: ChannelMode,
+    next: &mut PreloadedDecoder,
+    leftover: &mut VecDeque<f32>,
+    total_cf_frames: u64,
+    done_cf_frames: &mut u64,
+    next_src_frames: &mut u64,
+) {
+    let ch = dst_ch.max(1);
+    let frames = out_samples.len() / ch;
+    while leftover.len() < frames * ch {
+        match next.format.next_packet() {
+            Ok(pkt) => {
+                if pkt.track_id() != next.track_id {
+                    continue;
+                }
+                if let Ok(decoded) = next.decoder.decode(&pkt) {
+                    let spec = *decoded.spec();
+                    let nframes = decoded.frames();
+                    *next_src_frames += nframes as u64;
+                    let mut sbuf = SampleBuffer::<f32>::new(nframes as u64, spec);
+                    sbuf.copy_interleaved_ref(decoded);
+                    let resampled = route_and_resample_interleaved(
+                        sbuf.samples(),
+                        spec.rate.max(1),
+                        spec.channels.count().max(1),
+                        dst_rate,
+                        ch,
+                        ch_mode,
+                    );
+                    leftover.extend(resampled);
+                }
+            }
+            Err(SymphoniaError::ResetRequired) => next.decoder.reset(),
+            Err(_) => break,
+        }
+    }
+
+    let denom = total_cf_frames.max(1) as f32;
+    for f in 0..frames {
+        let t = (*done_cf_frames as f32 / denom).clamp(0.0, 1.0);
+        let phase = t * std::f32::consts::FRAC_PI_2;
+        let g_out = phase.cos();
+        let g_in = phase.sin();
+        *done_cf_frames += 1;
+        let base = f * ch;
+        for c in 0..ch {
+            let s_in = leftover.pop_front().unwrap_or(0.0);
+            out_samples[base + c] = (out_samples[base + c] * g_out + s_in * g_in).clamp(-1.0, 1.0);
+        }
+    }
+}
+
+pub fn parse_replay_gain_db(raw: &str) -> Option<f32> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches("dB")
+        .trim_end_matches("db")
+        .trim_end_matches("DB")
+        .replace(',', ".")
+        .trim()
+        .to_string();
+    cleaned.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_r128_gain_db(raw: &str) -> Option<f32> {
+    let q78 = raw.trim().parse::<i32>().ok()?;
+    // RFC 7845 / EBU R128 referensi -23 LUFS vs ReplayGain -18 LUFS (+5 dB)
+    Some((q78 as f32 / 256.0) + 5.0)
+}
+
+pub fn extract_replay_gain_from_rev(rev: &MetadataRevision, info: &mut ReplayGainInfo) {
+    for tag in rev.tags() {
+        let key_up = tag.key.trim().to_ascii_uppercase();
+        let val = tag.value.to_string();
+        match tag.std_key {
+            Some(StandardTagKey::ReplayGainTrackGain) => {
+                if info.track_gain_db.is_none() {
+                    info.track_gain_db = parse_replay_gain_db(&val);
+                }
+            }
+            Some(StandardTagKey::ReplayGainAlbumGain) => {
+                if info.album_gain_db.is_none() {
+                    info.album_gain_db = parse_replay_gain_db(&val);
+                }
+            }
+            Some(StandardTagKey::ReplayGainTrackPeak) => {
+                if info.track_peak.is_none() {
+                    info.track_peak = val.trim().replace(',', ".").parse::<f32>().ok().filter(|p| *p > 0.0);
+                }
+            }
+            Some(StandardTagKey::ReplayGainAlbumPeak) => {
+                if info.album_peak.is_none() {
+                    info.album_peak = val.trim().replace(',', ".").parse::<f32>().ok().filter(|p| *p > 0.0);
+                }
+            }
+            _ => {
+                if key_up.contains("REPLAYGAIN_TRACK_GAIN") && info.track_gain_db.is_none() {
+                    info.track_gain_db = parse_replay_gain_db(&val);
+                } else if key_up.contains("REPLAYGAIN_ALBUM_GAIN") && info.album_gain_db.is_none() {
+                    info.album_gain_db = parse_replay_gain_db(&val);
+                } else if key_up.contains("REPLAYGAIN_TRACK_PEAK") && info.track_peak.is_none() {
+                    info.track_peak = val.trim().replace(',', ".").parse::<f32>().ok().filter(|p| *p > 0.0);
+                } else if key_up.contains("REPLAYGAIN_ALBUM_PEAK") && info.album_peak.is_none() {
+                    info.album_peak = val.trim().replace(',', ".").parse::<f32>().ok().filter(|p| *p > 0.0);
+                } else if key_up.contains("R128_TRACK_GAIN") && info.track_gain_db.is_none() {
+                    info.track_gain_db = parse_r128_gain_db(&val);
+                } else if key_up.contains("R128_ALBUM_GAIN") && info.album_gain_db.is_none() {
+                    info.album_gain_db = parse_r128_gain_db(&val);
+                }
+            }
+        }
+    }
+}
+
+pub fn compute_replay_gain_linear(info: ReplayGainInfo, mode: &str) -> (f32, String) {
+    let m = mode.trim().to_ascii_lowercase();
+    if m == "off" || m == "mati" {
+        return (1.0, "Nonaktif".to_string());
+    }
+    let is_track = m == "track";
+    let (gain_opt, peak_opt, kind_lbl) = if is_track {
+        (
+            info.track_gain_db.or(info.album_gain_db),
+            info.track_peak.or(info.album_peak),
+            "Track",
+        )
+    } else {
+        (
+            info.album_gain_db.or(info.track_gain_db),
+            info.album_peak.or(info.track_peak),
+            "Album",
+        )
+    };
+    let Some(gain_db) = gain_opt else {
+        return (1.0, "Standby (Tanpa tag RG)".to_string());
+    };
+    let clamped_db = gain_db.clamp(-24.0, 18.0);
+    let raw_lin = 10.0_f32.powf(clamped_db / 20.0);
+    if let Some(pk) = peak_opt.filter(|&p| p > 0.0 && raw_lin * p > 0.99) {
+        let safe_lin = (0.99 / pk).clamp(0.01, 4.0);
+        let eff_db = 20.0 * safe_lin.log10();
+        (
+            safe_lin,
+            format!("{eff_db:+.1} dB ({kind_lbl} · Anti-Clip {pk:.2})"),
+        )
+    } else {
+        (raw_lin, format!("{clamped_db:+.1} dB ({kind_lbl})"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2338,5 +2746,28 @@ mod tests {
         assert_eq!(normalize_container_hint("FLAC"), "flac");
         assert_eq!(normalize_container_hint("opus"), "ogg");
         assert_eq!(normalize_container_hint("unknown"), "");
+    }
+
+    #[test]
+    fn replay_gain_parser_and_anticlip_work() {
+        assert!((parse_replay_gain_db("-6.42 dB").unwrap() - (-6.42)).abs() < 0.01);
+        assert!((parse_r128_gain_db("-512").unwrap() - 3.0).abs() < 0.01);
+        let info = ReplayGainInfo {
+            track_gain_db: Some(6.0),
+            track_peak: Some(0.95),
+            album_gain_db: Some(-4.0),
+            album_peak: Some(0.98),
+        };
+        // Track mode dengan +6 dB & peak 0.95 bakal > 1.0 -> anti-clipping batasi lin <= 0.99 / 0.95
+        let (lin_trk, lbl_trk) = compute_replay_gain_linear(info, "track");
+        assert!((lin_trk * 0.95) <= 0.991);
+        assert!(lbl_trk.contains("Anti-Clip"));
+        // Album mode -4 dB
+        let (lin_alb, lbl_alb) = compute_replay_gain_linear(info, "album");
+        assert!((lin_alb - 10.0_f32.powf(-4.0 / 20.0)).abs() < 0.005);
+        assert!(lbl_alb.contains("Album"));
+        // Off
+        let (lin_off, _) = compute_replay_gain_linear(info, "off");
+        assert!((lin_off - 1.0).abs() < 1e-6);
     }
 }

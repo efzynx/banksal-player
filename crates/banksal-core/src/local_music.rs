@@ -223,8 +223,10 @@ fn probe_local_track(path: &Path, store: Option<&LocalStore>) -> Option<PlayerTr
     let mut year = 0i32;
     let mut has_lyrics = false;
     let mut cover_bytes: Option<Vec<u8>> = None;
+    let mut rg_info = crate::models::ReplayGainInfo::default();
 
     let mut consume_meta = |rev: &symphonia::core::meta::MetadataRevision| {
+        crate::audio::extract_replay_gain_from_rev(rev, &mut rg_info);
         for tag in rev.tags() {
             let val = tag.value.to_string();
             let v = val.trim();
@@ -351,6 +353,8 @@ fn probe_local_track(path: &Path, store: Option<&LocalStore>) -> Option<PlayerTr
         cover_hash,
         scope: "local".to_string(),
         has_lyrics,
+        replay_gain_track_db: rg_info.track_gain_db,
+        replay_gain_album_db: rg_info.album_gain_db,
         ..Default::default()
     })
 }

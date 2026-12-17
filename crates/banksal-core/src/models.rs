@@ -162,6 +162,10 @@ pub struct PlayerTrack {
     pub favorite: bool,
     #[serde(default)]
     pub added_at: i64,
+    #[serde(default)]
+    pub replay_gain_track_db: Option<f32>,
+    #[serde(default)]
+    pub replay_gain_album_db: Option<f32>,
 }
 
 impl PlayerTrack {
@@ -502,8 +506,17 @@ pub struct AppSettings {
     pub eq_bands: [f32; 10],
     pub usb_hotplug_auto_switch: bool,
     pub usb_detach_auto_pause: bool,
+    pub auto_eject_dac_on_close: bool,
     pub output_profiles_enabled: bool,
     pub active_output_profile_key: String,
+    pub crossfade_secs: u32,
+    pub replay_gain_bypass_bit_perfect: bool,
+    pub eq_mode: String,
+    pub peq_profile_name: String,
+    pub peq_filters: Vec<PeqFilter>,
+    pub balance_lr_db: f32,
+    pub crossfeed_enabled: bool,
+    pub crossfeed_level: f32,
 }
 
 impl Default for AppSettings {
@@ -546,10 +559,69 @@ impl Default for AppSettings {
             eq_bands: [0.0; 10],
             usb_hotplug_auto_switch: true,
             usb_detach_auto_pause: true,
+            auto_eject_dac_on_close: true,
             output_profiles_enabled: true,
             active_output_profile_key: String::new(),
+            crossfade_secs: 0,
+            replay_gain_bypass_bit_perfect: true,
+            eq_mode: "geq".to_string(),
+            peq_profile_name: String::new(),
+            peq_filters: Vec::new(),
+            balance_lr_db: 0.0,
+            crossfeed_enabled: false,
+            crossfeed_level: 0.35,
         }
     }
+}
+
+/// Jenis filter Parametric EQ untuk IEM/Headphone (kompatibel AutoEQ / Squiglink).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PeqFilterType {
+    #[default]
+    Peaking,
+    LowShelf,
+    HighShelf,
+}
+
+/// Satu filter biquad Parametric EQ.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PeqFilter {
+    pub enabled: bool,
+    pub filter_type: PeqFilterType,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+impl Default for PeqFilter {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filter_type: PeqFilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.41,
+        }
+    }
+}
+
+/// Hasil parsing teks profil AutoEQ `.txt`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AutoEqParseResult {
+    pub name: String,
+    pub preamp_db: f32,
+    pub filters: Vec<PeqFilter>,
+}
+
+/// Tag ReplayGain standar (ID3/Vorbis/MP4/R128) yang dibaca langsung dari metadata file.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub struct ReplayGainInfo {
+    pub track_gain_db: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub album_peak: Option<f32>,
 }
 
 /// Akun tersimpan untuk fitur Switch Akun di Profil (`N04` & `N05`).
