@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Eject
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -46,12 +49,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +104,17 @@ fun SettingsScreen(
     onStartSleepEndOfTrack: () -> Unit = {},
     onCancelSleepTimer: () -> Unit = {},
     onActivateOutputProfile: (OutputDeviceProfile) -> Unit = {},
+    onSaveOutputProfile: (OutputDeviceProfile) -> Unit = {},
     onDeleteOutputProfile: (String) -> Unit = {},
+    onEjectUsbDac: () -> Unit = {},
+    onSetEqMode: (String) -> Unit = {},
+    onPickAutoEqFile: () -> Unit = {},
+    onImportAutoEqText: (String, String) -> Unit = { _, _ -> },
+    onTogglePeqFilter: (Int, Boolean) -> Unit = { _, _ -> },
+    onSetPeqFilterGain: (Int, Float) -> Unit = { _, _ -> },
+    onSetBalanceLrDb: (Float) -> Unit = {},
+    onSetCrossfeedEnabled: (Boolean) -> Unit = {},
+    onSetCrossfeedLevel: (Float) -> Unit = {},
     isBatteryOptimizationIgnored: Boolean = true,
     onRequestBatteryOptimization: () -> Unit = {},
 ) {
@@ -121,7 +139,9 @@ fun SettingsScreen(
                 onSelectDac = onSelectDac,
                 onRefreshDac = onRefreshDac,
                 onActivateOutputProfile = onActivateOutputProfile,
+                onSaveOutputProfile = onSaveOutputProfile,
                 onDeleteOutputProfile = onDeleteOutputProfile,
+                onEjectUsbDac = onEjectUsbDac,
             )
 
             SettingsSubpage.EQUALIZER -> EqualizerScreen(
@@ -130,6 +150,14 @@ fun SettingsScreen(
                 onSetEqPreset = onSetEqPreset,
                 onSetEqPreamp = onSetEqPreamp,
                 onSetEqBand = onSetEqBand,
+                onSetEqMode = onSetEqMode,
+                onPickAutoEqFile = onPickAutoEqFile,
+                onImportAutoEqText = onImportAutoEqText,
+                onTogglePeqFilter = onTogglePeqFilter,
+                onSetPeqFilterGain = onSetPeqFilterGain,
+                onSetBalanceLrDb = onSetBalanceLrDb,
+                onSetCrossfeedEnabled = onSetCrossfeedEnabled,
+                onSetCrossfeedLevel = onSetCrossfeedLevel,
             )
 
             SettingsSubpage.PIPELINE -> SettingsPipelinePage(
@@ -255,7 +283,9 @@ private fun SettingsAudioPage(
     onSelectDac: (String) -> Unit,
     onRefreshDac: () -> Unit,
     onActivateOutputProfile: (OutputDeviceProfile) -> Unit,
+    onSaveOutputProfile: (OutputDeviceProfile) -> Unit,
     onDeleteOutputProfile: (String) -> Unit,
+    onEjectUsbDac: () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -472,10 +502,29 @@ private fun SettingsAudioPage(
                 selected = s.replayGainMode,
                 onSelect = { v -> onUpdateSettings { it.copy(replayGainMode = v) } },
             )
+            SettingSwitchRow(
+                title = if (str.isIndonesian) "Bypass ReplayGain saat Bit-Perfect 1:1" else "Bypass ReplayGain in Bit-Perfect 1:1",
+                subtitle = if (str.isIndonesian) {
+                    "Jaga PCM tetap murni 1:1 tanpa koreksi gain saat USB Direct Bit-Perfect aktif."
+                } else {
+                    "Keep PCM 100% untouched without ReplayGain scaling during Bit-Perfect 1:1."
+                },
+                checked = s.replayGainBypassBitPerfect,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(replayGainBypassBitPerfect = v) } },
+                accentVault = true,
+            )
+            ChipSettingGroup(
+                label = if (str.isIndonesian) "Crossfade (Mode Shared)" else "Crossfade (Shared Mode)",
+                options = listOf("0" to "Off", "2" to "2 s", "4" to "4 s", "6" to "6 s", "10" to "10 s"),
+                selected = s.crossfadeSecs.toString(),
+                onSelect = { v -> onUpdateSettings { it.copy(crossfadeSecs = v.toIntOrNull() ?: 0) } },
+            )
         }
     }
 
     // ── Hotplug Otomatis USB DAC & Profil Per-Perangkat Output (Fase 9) ─────
+    var editingProfile by remember { mutableStateOf<OutputDeviceProfile?>(null) }
+
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         val isId = str.isIndonesian
         Column(
@@ -528,6 +577,17 @@ private fun SettingsAudioPage(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(usbDetachAutoPause = v) } },
             )
             SettingSwitchRow(
+                title = if (isId) "Auto-Eject USB DAC saat Tutup App" else "Auto-Eject USB DAC on App Close",
+                subtitle = if (isId) {
+                    "Otomatis lepas USB DAC ke sistem Android saat app dihapus dari Recent Apps agar app lain langsung berbunyi."
+                } else {
+                    "Release USB DAC back to Android OS automatically when swiping app from Recents."
+                },
+                checked = s.autoEjectDacOnClose,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoEjectDacOnClose = v) } },
+                accentVault = true,
+            )
+            SettingSwitchRow(
                 title = if (isId) "Profil Otomatis Per-Perangkat" else "Per-Device Audio Profiles",
                 subtitle = if (isId) {
                     "Simpan dan terapkan otomatis volume aman, mode Bit-Perfect, serta preset EQ per perangkat."
@@ -539,10 +599,28 @@ private fun SettingsAudioPage(
                 accentVault = true,
             )
 
+            OutlinedButton(
+                onClick = onEjectUsbDac,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, c.borderSolid),
+            ) {
+                Icon(Icons.Rounded.Eject, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isId) "Eject / Lepas USB DAC Sekarang" else "Eject / Release USB DAC Now",
+                    color = c.ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
             if (state.outputProfiles.isNotEmpty()) {
                 HorizontalDivider(color = c.border)
                 Text(
-                    text = if (isId) "Profil Tersimpan (Otomatis diperbarui saat volume/audio diubah)" else "Saved Profiles (Auto-synced on volume/audio change)",
+                    text = if (isId) "Profil Tersimpan (Tap pilih · Ikon pensil untuk edit manual)" else "Saved Profiles (Tap to apply · Pencil to edit manually)",
                     color = c.soft,
                     fontSize = 11.sp,
                 )
@@ -612,6 +690,14 @@ private fun SettingsAudioPage(
                                 )
                             }
                             Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = if (isId) "Edit profil" else "Edit profile",
+                                tint = c.accent,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { editingProfile = prof },
+                            )
+                            Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = if (isId) "Hapus profil" else "Delete profile",
                                 tint = c.placeholder,
@@ -625,6 +711,168 @@ private fun SettingsAudioPage(
             }
         }
     }
+
+    editingProfile?.let { target ->
+        EditOutputProfileDialog(
+            profile = target,
+            isIndonesian = str.isIndonesian,
+            onDismiss = { editingProfile = null },
+            onSave = { updated ->
+                onSaveOutputProfile(updated)
+                editingProfile = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun EditOutputProfileDialog(
+    profile: OutputDeviceProfile,
+    isIndonesian: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (OutputDeviceProfile) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    var name by remember(profile.profileKey) { mutableStateOf(profile.displayName) }
+    var exclusive by remember(profile.profileKey) { mutableStateOf(profile.exclusiveBitPerfect) }
+    var appVol by remember(profile.profileKey) { mutableStateOf(profile.bitPerfectAppVolume) }
+    var volMode by remember(profile.profileKey) { mutableStateOf(profile.bitPerfectVolumeMode.ifBlank { "auto" }) }
+    var safeVol by remember(profile.profileKey) { mutableFloatStateOf(profile.safeVolume.coerceIn(0f, 1f)) }
+    var eqEnabled by remember(profile.profileKey) { mutableStateOf(profile.eqEnabled) }
+    var eqPreset by remember(profile.profileKey) { mutableStateOf(profile.eqPreset.ifBlank { "flat" }) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = {
+            Text(
+                text = if (isIndonesian) "Edit Profil Perangkat" else "Edit Device Profile",
+                color = c.ink,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (isIndonesian) "Nama Perangkat" else "Device Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SettingSwitchRow(
+                    title = "Exclusive Bit-Perfect",
+                    subtitle = if (isIndonesian) "Bypass AudioFlinger ke DAC" else "Bypass AudioFlinger to DAC",
+                    checked = exclusive,
+                    onCheckedChange = { exclusive = it },
+                    accentVault = true,
+                )
+                if (exclusive) {
+                    SettingSwitchRow(
+                        title = if (isIndonesian) "Kontrol Volume Aplikasi & Tombol HP" else "In-App & Hardware Volume Control",
+                        subtitle = if (isIndonesian) "Atur volume lewat chip DAC / 32-bit" else "Adjust via DAC chip / 32-bit",
+                        checked = appVol,
+                        onCheckedChange = { appVol = it },
+                    )
+                    if (appVol) {
+                        ChipSettingGroup(
+                            label = if (isIndonesian) "Mode Volume DAC" else "DAC Volume Mode",
+                            options = listOf("auto" to "Auto", "uac_hw" to "HW Chip", "sw_32bit" to "SW 32-bit"),
+                            selected = volMode,
+                            onSelect = { volMode = it },
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (isIndonesian) "Volume Aman Awal" else "Safe Default Volume",
+                            color = c.soft,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${(safeVol * 100f).roundToInt()}%",
+                            color = c.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Slider(
+                        value = safeVol,
+                        onValueChange = { safeVol = (it * 20f).roundToInt() / 20f },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.accent,
+                            activeTrackColor = c.accent,
+                            inactiveTrackColor = c.lowest,
+                        ),
+                    )
+                }
+                SettingSwitchRow(
+                    title = if (isIndonesian) "Equalizer (Mode Shared)" else "Equalizer (Shared Mode)",
+                    subtitle = if (isIndonesian) "Aktif otomatis saat tidak Bit-Perfect" else "Active when not in Bit-Perfect",
+                    checked = eqEnabled,
+                    onCheckedChange = { eqEnabled = it },
+                )
+                if (eqEnabled) {
+                    ChipSettingGroup(
+                        label = "Preset EQ",
+                        options = listOf(
+                            "flat" to "Flat",
+                            "harman" to "Harman",
+                            "warm_vocal" to "Vocal",
+                            "bass_boost" to "Bass",
+                            "acoustic" to "Acoustic",
+                        ),
+                        selected = eqPreset,
+                        onSelect = { eqPreset = it },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        profile.copy(
+                            displayName = name.trim().ifBlank { profile.profileKey },
+                            exclusiveBitPerfect = exclusive,
+                            bitPerfectAppVolume = appVol,
+                            bitPerfectVolumeMode = volMode,
+                            safeVolume = safeVol.coerceIn(0f, 1f),
+                            eqEnabled = eqEnabled,
+                            eqPreset = eqPreset,
+                        ),
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+            ) {
+                Text(if (isIndonesian) "Simpan" else "Save", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isIndonesian) "Batal" else "Cancel", color = c.soft)
+            }
+        },
+    )
 }
 
 @Composable
@@ -912,6 +1160,16 @@ private fun SettingsPipelinePage(
             DetailedPipelineSpecRow(
                 label = "DSP Equalizer",
                 value = snap.eqStatus.ifBlank { "Bypassed" },
+                highlight = snap.bitPerfectActive,
+            )
+            DetailedPipelineSpecRow(
+                label = "ReplayGain",
+                value = snap.replayGainStatus.ifBlank { "Standby" },
+                highlight = snap.bitPerfectActive,
+            )
+            DetailedPipelineSpecRow(
+                label = if (isId) "DSP Spasial & Crossfade" else "Spatial DSP & Crossfade",
+                value = snap.dspFxStatus.ifBlank { "Bypassed" },
                 highlight = snap.bitPerfectActive,
             )
             DetailedPipelineSpecRow(

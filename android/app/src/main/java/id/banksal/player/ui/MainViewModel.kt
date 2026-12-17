@@ -682,6 +682,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ── Parametric EQ / AutoEQ, Crossfeed & Balance L/R (Fase 10) ───────────
+
+    fun setEqMode(mode: String) {
+        val norm = if (mode.equals("peq", ignoreCase = true)) "peq" else "geq"
+        updateSettings { it.copy(eqMode = norm) }
+    }
+
+    fun importAutoEqTxt(rawText: String, profileName: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.parseAutoEq(rawText, profileName).onSuccess { res ->
+                updateSettings { s ->
+                    s.copy(
+                        eqEnabled = true,
+                        eqMode = "peq",
+                        eqPreset = "custom",
+                        eqPreampDb = res.preampDb.coerceIn(-18f, 12f),
+                        peqProfileName = res.name,
+                        peqFilters = res.filters.take(12),
+                    )
+                }
+                _ui.update {
+                    it.copy(
+                        statusMessage = "AutoEQ \"${res.name}\" dimuat (${res.filters.size} filter).",
+                    )
+                }
+            }.onFailure { err ->
+                _ui.update { it.copy(statusMessage = err.message ?: "Gagal membaca file AutoEQ.") }
+            }
+        }
+    }
+
+    fun togglePeqFilter(index: Int, enabled: Boolean) {
+        updateSettings { s ->
+            if (index !in s.peqFilters.indices) return@updateSettings s
+            val updated = s.peqFilters.toMutableList()
+            updated[index] = updated[index].copy(enabled = enabled)
+            s.copy(peqFilters = updated, eqMode = "peq", eqPreset = "custom")
+        }
+    }
+
+    fun setPeqFilterGain(index: Int, gainDb: Float) {
+        updateSettings { s ->
+            if (index !in s.peqFilters.indices) return@updateSettings s
+            val updated = s.peqFilters.toMutableList()
+            updated[index] = updated[index].copy(gainDb = gainDb.coerceIn(-18f, 18f))
+            s.copy(peqFilters = updated, eqMode = "peq", eqPreset = "custom")
+        }
+    }
+
+    fun setBalanceLrDb(db: Float) {
+        updateSettings { it.copy(balanceLrDb = db.coerceIn(-6f, 6f)) }
+    }
+
+    fun setCrossfeedEnabled(enabled: Boolean) {
+        updateSettings { it.copy(crossfeedEnabled = enabled) }
+    }
+
+    fun setCrossfeedLevel(level: Float) {
+        updateSettings { it.copy(crossfeedLevel = level.coerceIn(0f, 1f)) }
+    }
+
     // ── Koleksi (Favorit & Playlist) ─────────────────────────────────────────
 
     fun refreshCollections() {
@@ -2045,6 +2106,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusMessage = "Profil \"${saved.displayName}\" diperbarui.",
                     )
                 }
+            }.onFailure { err ->
+                _ui.update { it.copy(statusMessage = err.message ?: "Gagal menyimpan profil output.") }
+            }
+        }
+    }
+
+    fun ejectUsbDac() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val st = BanksalNativeBridge.ejectUsbDac().getOrNull()
+            BanksalPlaybackService.sync(getApplication())
+            refreshDacDevices()
+            _ui.update { s ->
+                s.copy(
+                    player = st ?: s.player,
+                    statusMessage = "USB DAC dilepas kembali ke sistem Android (Shared Audio).",
+                )
             }
         }
     }

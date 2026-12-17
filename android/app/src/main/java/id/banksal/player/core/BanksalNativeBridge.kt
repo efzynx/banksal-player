@@ -88,6 +88,8 @@ object BanksalNativeBridge {
         directHwId: String,
     ): String
     @JvmStatic private external fun nativeUsbDacDetached(): String
+    @JvmStatic private external fun nativeEjectUsbDac(): String
+    @JvmStatic private external fun nativeParseAutoEq(rawText: String, profileName: String): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -242,4 +244,7 @@ object BanksalNativeBridge {
     ): Result<ActivateOutputProfilePayload> =
         decode(nativeActivateOutputProfile(profileKey, displayName, outputKind, directHwId))
     fun usbDacDetached(): Result<PlayerStatePayload> = decode(nativeUsbDacDetached())
+    fun ejectUsbDac(): Result<PlayerStatePayload> = decode(nativeEjectUsbDac())
+    fun parseAutoEq(rawText: String, profileName: String = ""): Result<AutoEqParseResult> =
+        decode(nativeParseAutoEq(rawText, profileName))
 }

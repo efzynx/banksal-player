@@ -247,11 +247,18 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
     audio.set_bit_perfect_volume_mode(&s.bit_perfect_volume_mode);
     audio.set_buffer_ms(s.buffer_ms);
     audio.set_replay_gain_mode(&s.replay_gain_mode);
+    audio.set_replay_gain_bypass_bit_perfect(s.replay_gain_bypass_bit_perfect);
+    audio.set_crossfade_secs(s.crossfade_secs);
     audio.set_eq_config(banksal_core::eq::EqConfig {
         enabled: s.eq_enabled,
+        mode: s.eq_mode.clone(),
         preset: s.eq_preset.clone(),
         preamp_db: s.eq_preamp_db,
         bands: s.eq_bands,
+        peq_filters: s.peq_filters.clone(),
+        balance_lr_db: s.balance_lr_db,
+        crossfeed_enabled: s.crossfeed_enabled,
+        crossfeed_level: s.crossfeed_level,
     });
 }
 
@@ -1489,7 +1496,7 @@ pub fn op_activate_output_profile(
     }
     let prof = match core.store.get_output_profile(clean_key) {
         Ok(Some(mut existing)) => {
-            if !display_name.trim().is_empty() && existing.display_name != display_name.trim() {
+            if existing.display_name.trim().is_empty() && !display_name.trim().is_empty() {
                 existing.display_name = display_name.trim().to_string();
                 let _ = core.store.upsert_output_profile(existing.clone());
             }
@@ -2978,6 +2985,54 @@ mod android_jni {
     ) -> jstring {
         ret_str(&env, op_usb_dac_detached())
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeEjectUsbDac(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_eject_usb_dac())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeParseAutoEq(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        raw_text: JString<'_>,
+        profile_name: JString<'_>,
+    ) -> jstring {
+        let raw = jstr(&mut env, raw_text);
+        let name = jstr(&mut env, profile_name);
+        ret_str(&env, op_parse_autoeq(&raw, &name))
+    }
+}
+
+pub fn op_eject_usb_dac() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    core.audio.clear_next();
+    let pos = core.audio.snapshot().position_ms;
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.generation = pb.generation.wrapping_add(1);
+        pb.preloaded_next_idx = None;
+        pb.preloaded_for_gen = None;
+        if pb.queue_index.is_some() {
+            pb.released_resume_pos_ms = Some(pos);
+        }
+    }
+    core.audio.stop_and_release_sync();
+    ok_json(build_player_state(&core))
+}
+
+pub fn op_parse_autoeq(raw_text: &str, profile_name: &str) -> String {
+    let res = banksal_core::eq::parse_autoeq_txt(raw_text, profile_name);
+    if res.filters.is_empty() {
+        return err_json("Tidak ada baris Filter Parametric EQ valid yang ditemukan pada teks AutoEQ");
+    }
+    ok_json(res)
 }
 
 #[cfg(test)]

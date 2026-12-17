@@ -29,6 +29,22 @@ data class VaultQuota(
 )
 
 @Serializable
+data class PeqFilter(
+    val enabled: Boolean = true,
+    @SerialName("filter_type") val filterType: String = "peaking",
+    @SerialName("freq_hz") val freqHz: Float = 1000f,
+    @SerialName("gain_db") val gainDb: Float = 0f,
+    val q: Float = 1.41f,
+)
+
+@Serializable
+data class AutoEqParseResult(
+    val name: String = "",
+    @SerialName("preamp_db") val preampDb: Float = 0f,
+    val filters: List<PeqFilter> = emptyList(),
+)
+
+@Serializable
 data class AppSettings(
     @SerialName("output_device") val outputDevice: String = "",
     @SerialName("direct_dac_device") val directDacDevice: String = "auto",
@@ -67,13 +83,22 @@ data class AppSettings(
     @SerialName("eq_bands") val eqBands: List<Float> = List(10) { 0f },
     @SerialName("usb_hotplug_auto_switch") val usbHotplugAutoSwitch: Boolean = true,
     @SerialName("usb_detach_auto_pause") val usbDetachAutoPause: Boolean = true,
+    @SerialName("auto_eject_dac_on_close") val autoEjectDacOnClose: Boolean = true,
     @SerialName("output_profiles_enabled") val outputProfilesEnabled: Boolean = true,
     @SerialName("active_output_profile_key") val activeOutputProfileKey: String = "",
+    @SerialName("crossfade_secs") val crossfadeSecs: Int = 0,
+    @SerialName("replay_gain_bypass_bit_perfect") val replayGainBypassBitPerfect: Boolean = true,
+    @SerialName("eq_mode") val eqMode: String = "geq",
+    @SerialName("peq_profile_name") val peqProfileName: String = "",
+    @SerialName("peq_filters") val peqFilters: List<PeqFilter> = emptyList(),
+    @SerialName("balance_lr_db") val balanceLrDb: Float = 0f,
+    @SerialName("crossfeed_enabled") val crossfeedEnabled: Boolean = false,
+    @SerialName("crossfeed_level") val crossfeedLevel: Float = 0.35f,
 )
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.6.0",
+    val version: String = "0.7.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
@@ -107,6 +132,8 @@ data class PlayerTrack(
     @SerialName("lyrics_synced") val lyricsSynced: Boolean = false,
     val favorite: Boolean = false,
     @SerialName("added_at") val addedAt: Long = 0,
+    @SerialName("replay_gain_track_db") val replayGainTrackDb: Float? = null,
+    @SerialName("replay_gain_album_db") val replayGainAlbumDb: Float? = null,
 ) {
     val isHiRes: Boolean
         get() = bitDepth >= 24 || sampleRate > 48000 || quality.contains("hi", ignoreCase = true)
@@ -308,6 +335,8 @@ data class AudioSnapshot(
     @SerialName("usb_sync_mode") val usbSyncMode: String = "",
     @SerialName("usb_bus_speed") val usbBusSpeed: String = "",
     @SerialName("output_device") val outputDevice: String = "",
+    @SerialName("replay_gain_status") val replayGainStatus: String = "Nonaktif",
+    @SerialName("dsp_fx_status") val dspFxStatus: String = "Flat",
     @SerialName("last_error") val lastError: String? = null,
 ) {
     val isPlaying: Boolean get() = status == "playing"
