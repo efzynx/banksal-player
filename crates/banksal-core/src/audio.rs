@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
@@ -241,6 +241,8 @@ pub(crate) struct SharedState {
     pub(crate) replay_gain_info: Mutex<ReplayGainInfo>,
     pub(crate) replay_gain_bypass_bp: AtomicBool,
     pub(crate) crossfade_secs: AtomicU32,
+    pub(crate) stream_active: AtomicBool,
+    pub(crate) released_by_idle: AtomicBool,
     pub(crate) buffer_ms: AtomicU32,
     pub(crate) muted: AtomicBool,
     eq_config: Mutex<EqConfig>,
@@ -308,6 +310,8 @@ impl SharedState {
             replay_gain_info: Mutex::new(ReplayGainInfo::default()),
             replay_gain_bypass_bp: AtomicBool::new(true),
             crossfade_secs: AtomicU32::new(0),
+            stream_active: AtomicBool::new(false),
+            released_by_idle: AtomicBool::new(false),
             buffer_ms: AtomicU32::new(64),
             muted: AtomicBool::new(muted),
             eq_config: Mutex::new(EqConfig::default()),
@@ -652,6 +656,14 @@ impl AudioEngine {
         let _ = self.tx.send(EngineCmd::SetDevice(dev));
     }
 
+    pub fn is_stream_active(&self) -> bool {
+        self.shared.stream_active.load(Ordering::SeqCst)
+    }
+
+    pub fn take_released_by_idle(&self) -> bool {
+        self.shared.released_by_idle.swap(false, Ordering::SeqCst)
+    }
+
     /// Menukar jalur output aktif (`ALSA Direct` <-> `CPAL Shared`) atau DAC/Channel secara live
     /// tanpa memutus unduhan stream HTTP maupun mengulang lagu.
     pub fn reconfigure_output(
@@ -981,8 +993,12 @@ struct ActiveDecoder {
 fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
     let mut active: Option<ActiveDecoder> = None;
     let mut preferred_dev: Option<String> = None;
+    let mut paused_since: Option<Instant> = None;
 
     loop {
+        shared
+            .stream_active
+            .store(active.is_some(), Ordering::SeqCst);
         if let Some(ref mut dec) = active {
             // Drain pending commands without blocking playback decoding.
             while let Ok(cmd) = rx.try_recv() {
@@ -1111,19 +1127,29 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     }
                     EngineCmd::Pause => {
                         dec.paused.store(true, Ordering::Relaxed);
+                        paused_since.get_or_insert_with(Instant::now);
                         shared.set_status(PlaybackStatus::Paused);
                     }
                     EngineCmd::Resume => {
                         dec.paused.store(false, Ordering::Relaxed);
+                        paused_since = None;
+                        shared.released_by_idle.store(false, Ordering::SeqCst);
                         shared.set_status(PlaybackStatus::Playing);
                     }
                     EngineCmd::Stop => {
+                        if let Some(sink) = active.as_ref().and_then(|d| d._sink.as_ref()) {
+                            sink.set_android_usb_reset_on_drop(true);
+                        }
                         active = None;
+                        paused_since = None;
                         if let Ok(mut guard) = shared.preloaded_next.lock() {
                             *guard = None;
                         }
+                        shared.stream_active.store(false, Ordering::SeqCst);
+                        shared.released_by_idle.store(false, Ordering::SeqCst);
                         shared.exclusive_active.store(false, Ordering::Relaxed);
                         shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                        shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
                         #[cfg(target_os = "linux")]
                         crate::linux_alsa::release_card_reservation();
                         shared.position_ms.store(0, Ordering::Relaxed);
@@ -1135,9 +1161,11 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             sink.set_android_usb_reset_on_drop(true);
                         }
                         active = None;
+                        paused_since = None;
                         if let Ok(mut guard) = shared.preloaded_next.lock() {
                             *guard = None;
                         }
+                        shared.stream_active.store(false, Ordering::SeqCst);
                         shared.exclusive_active.store(false, Ordering::Relaxed);
                         shared.direct_exclusive_active.store(false, Ordering::Relaxed);
                         shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
@@ -1163,9 +1191,34 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
             };
 
             if dec.paused.load(Ordering::Relaxed) {
+                let since = paused_since.get_or_insert_with(Instant::now);
+                // Ala BitChord IDLE_RELEASE: bila USB DAC Direct dijeda >= 8 detik,
+                // kembalikan DAC secara otomatis ke OS Android agar app lain langsung berbunyi
+                // tanpa menutup BANKSAL atau mencabut kabel.
+                let is_android_usb_direct = cfg!(target_os = "android")
+                    && dec
+                        ._sink
+                        .as_ref()
+                        .map(ActiveOutputSink::is_alsa_direct)
+                        .unwrap_or(false);
+                if is_android_usb_direct && since.elapsed() >= Duration::from_secs(8) {
+                    if let Some(sink) = dec._sink.as_ref() {
+                        sink.set_android_usb_reset_on_drop(true);
+                    }
+                    active = None;
+                    paused_since = None;
+                    shared.stream_active.store(false, Ordering::SeqCst);
+                    shared.released_by_idle.store(true, Ordering::SeqCst);
+                    shared.exclusive_active.store(false, Ordering::Relaxed);
+                    shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
+                    shared.set_status(PlaybackStatus::Paused);
+                    continue;
+                }
                 thread::sleep(Duration::from_millis(25));
                 continue;
             }
+            paused_since = None;
 
             // Jaga buffer PCM sesuai setelan buffer_ms (minimum 120 ms agar tidak underrun).
             let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(120) as usize;
@@ -1604,6 +1657,8 @@ fn start_playback_from_preloaded(
     if start_pos_ms > 0 {
         let _ = seek_decoder(&mut active_dec, start_pos_ms, shared);
     }
+    shared.released_by_idle.store(false, Ordering::SeqCst);
+    shared.stream_active.store(true, Ordering::SeqCst);
     shared.set_status(PlaybackStatus::Playing);
 
     Ok(active_dec)
@@ -1729,6 +1784,19 @@ fn open_output_sink(
         }
 
         if direct_opened.is_none() {
+            // Seperti DIRECT_HANDBACK_MS di BitChord: jika USB Direct baru saja melepas DAC,
+            // tunggu hingga Android AudioService mengikat ulang USB_HEADSET sebelum membuka AAudio.
+            if !want_usb_direct
+                && crate::android_usb_uac::ms_since_last_release() < 3000
+                && !crate::android_usb_uac::list_usb_audio_devices().is_empty()
+            {
+                let deadline = Instant::now() + Duration::from_millis(2400);
+                while !crate::android_aaudio::has_usb_audio_output_device()
+                    && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(60));
+                }
+            }
             match crate::android_aaudio::open_android_stream(
                 src_rate,
                 src_bit_depth,

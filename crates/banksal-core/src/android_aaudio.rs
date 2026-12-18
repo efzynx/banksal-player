@@ -348,6 +348,13 @@ fn describe_device(device_id: i32) -> String {
     "Android Default Output".to_string()
 }
 
+pub fn has_usb_audio_output_device() -> bool {
+    AudioDeviceInfo::request(AudioDeviceDirection::Output)
+        .unwrap_or_default()
+        .into_iter()
+        .any(|d| device_kind_and_usb(d.device_type).1)
+}
+
 pub fn list_android_output_devices() -> Vec<DacDeviceInfo> {
     let mut devices = AudioDeviceInfo::request(AudioDeviceDirection::Output).unwrap_or_default();
     devices.retain(|d| {
