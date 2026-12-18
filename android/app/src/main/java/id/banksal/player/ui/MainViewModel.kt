@@ -1,6 +1,7 @@
 package id.banksal.player.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -125,6 +126,9 @@ data class MainUiState(
     // Pustaka
     val scope: String = "all",
     val searchQuery: String = "",
+    val sortMode: BrowseSortMode = BrowseSortMode.DEFAULT,
+    val hiResOnly: Boolean = false,
+    val searchHistory: List<String> = emptyList(),
     val libraryLoading: Boolean = false,
     val serverTracks: List<PlayerTrack> = emptyList(),
     val serverArtists: List<ArtistSummary> = emptyList(),
@@ -184,7 +188,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
+    private val uiPrefs by lazy {
+        getApplication<Application>().getSharedPreferences("banksal_ui_prefs", Context.MODE_PRIVATE)
+    }
+
     init {
+        loadSavedSearchHistory()
         bootstrap()
         startStatePolling()
     }
@@ -536,6 +545,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadServerLibrary()
             }
         }
+    }
+
+    fun setSortMode(mode: BrowseSortMode) {
+        if (_ui.value.sortMode == mode) return
+        _ui.update { it.copy(sortMode = mode) }
+        rebuildVisibleLibrary()
+    }
+
+    fun toggleHiResOnly() {
+        _ui.update { it.copy(hiResOnly = !it.hiResOnly) }
+        rebuildVisibleLibrary()
+    }
+
+    fun commitSearchHistory(query: String = _ui.value.searchQuery) {
+        val next = recordSearchHistory(_ui.value.searchHistory, query)
+        if (next == _ui.value.searchHistory) return
+        _ui.update { it.copy(searchHistory = next) }
+        saveSearchHistory(next)
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        val next = _ui.value.searchHistory.filterNot { it.equals(query, ignoreCase = true) }
+        _ui.update { it.copy(searchHistory = next) }
+        saveSearchHistory(next)
+    }
+
+    fun clearSearchHistory() {
+        if (_ui.value.searchHistory.isEmpty()) return
+        _ui.update { it.copy(searchHistory = emptyList()) }
+        saveSearchHistory(emptyList())
+    }
+
+    private fun loadSavedSearchHistory() {
+        val raw = uiPrefs.getString("search_history_json", null) ?: return
+        val parsed = runCatching {
+            val arr = org.json.JSONArray(raw)
+            List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }.take(8)
+        }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) {
+            _ui.update { it.copy(searchHistory = parsed) }
+        }
+    }
+
+    private fun saveSearchHistory(list: List<String>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(it) }
+        uiPrefs.edit().putString("search_history_json", arr.toString()).apply()
     }
 
     fun refreshLibrary() {
@@ -1271,7 +1327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         }
 
-        val tracks = buildList {
+        val rawTracks = buildList {
             if (scope != "local") {
                 addAll(st.serverTracks.filter { match(it.title, it.artist, it.album) })
             }
@@ -1279,6 +1335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 addAll(filteredLocal)
             }
         }
+        val tracks = filterAndSortTracks(rawTracks, st.sortMode, st.hiResOnly)
 
         val localAlbumMap = linkedMapOf<Pair<String, String>, AlbumSummary>()
         val localArtistMap = linkedMapOf<String, Pair<ArtistSummary, MutableSet<String>>>()
@@ -1320,7 +1377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) to pair.second
         }
 
-        val albums = buildList {
+        val rawAlbums = buildList {
             if (scope != "local") {
                 addAll(st.serverAlbums.filter { match("", it.artist, it.album) })
             }
@@ -1328,6 +1385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 addAll(localAlbumMap.values.sortedBy { it.album.lowercase() })
             }
         }
+        val albums = filterAndSortAlbums(rawAlbums, rawTracks, st.sortMode, st.hiResOnly)
 
         val artistMerged = linkedMapOf<String, ArtistSummary>()
         if (scope != "local") {
