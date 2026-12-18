@@ -1,5 +1,6 @@
 package id.banksal.player.ui.screens
 
+import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -9,21 +10,28 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -86,6 +94,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -106,6 +115,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -114,6 +126,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.core.AudioSnapshot
@@ -130,6 +143,8 @@ import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
 import id.banksal.player.ui.theme.CoverColorExtractor
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -180,6 +195,18 @@ fun NowPlayingSheet(
     var showSleepModal by remember { mutableStateOf(false) }
     var showOffsetModal by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val isLandscapeLayout = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenWidthDp >= 600
+
+    // Gestur swipe-down untuk menutup NowPlayingSheet ke Mini Player tanpa konflik scroll inner panel
+    var sheetDragY by remember { mutableFloatStateOf(0f) }
+    val closeThresholdPx = with(density) { 88.dp.toPx() }
+    val animatedSheetOffsetY by animateFloatAsState(
+        targetValue = sheetDragY.coerceAtLeast(0f),
+        animationSpec = if (sheetDragY == 0f) spring(stiffness = Spring.StiffnessMediumLow) else tween(0),
+        label = "sheetDragY",
+    )
 
     val durationMs = snap.durationMs.coerceAtLeast(track?.durationMs ?: 0L).coerceAtLeast(1L)
     val livePosMs = snap.positionMs.coerceIn(0L, durationMs)
@@ -245,6 +272,11 @@ fun NowPlayingSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = animatedSheetOffsetY
+                val dismissProgress = (animatedSheetOffsetY / (closeThresholdPx * 3f)).coerceIn(0f, 0.25f)
+                alpha = 1f - dismissProgress
+            }
             .background(c.canvas)
             .drawBehind {
                 // 1. Gradasi atas mengikuti indikator kualitas / Bit-Perfect
@@ -295,27 +327,55 @@ fun NowPlayingSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = if (isLandscapeLayout) 20.dp else 18.dp, vertical = if (isLandscapeLayout) 6.dp else 10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // ── Header bar ──────────────────────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RoundIconButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Tutup pemutar",
-                    onClick = {
-                        if (panel != NowPlayingPanel.WHEEL) {
-                            panel = NowPlayingPanel.WHEEL
-                        } else {
-                            onClose()
-                        }
+            // ── Header bar (swipe-down di area header untuk menutup pemutar) ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount ->
+                                sheetDragY = (sheetDragY + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                if (sheetDragY >= closeThresholdPx) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onClose()
+                                }
+                                sheetDragY = 0f
+                            },
+                            onDragCancel = { sheetDragY = 0f },
+                        )
                     },
-                    size = 38.dp,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isLandscapeLayout) 4.dp else 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(c.borderSolid),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Tutup pemutar",
+                        onClick = {
+                            if (!isLandscapeLayout && panel != NowPlayingPanel.WHEEL) {
+                                panel = NowPlayingPanel.WHEEL
+                            } else {
+                                onClose()
+                            }
+                        },
+                        size = 38.dp,
+                    )
 
                 Surface(
                     modifier = Modifier
@@ -361,296 +421,361 @@ fun NowPlayingSheet(
                     onClick = onToggleTheme,
                     size = 38.dp,
                 )
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (isLandscapeLayout) 6.dp else 8.dp))
 
-            // ── Body by Panel ───────────────────────────────────────────────
-            when (panel) {
-                NowPlayingPanel.WHEEL -> {
+            val handleSheetDragDelta: (Float) -> Unit = { dy ->
+                sheetDragY = (sheetDragY + dy).coerceAtLeast(0f)
+            }
+            val handleSheetDragEnd = {
+                if (sheetDragY >= closeThresholdPx) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onClose()
+                }
+                sheetDragY = 0f
+            }
+
+            if (isLandscapeLayout) {
+                // ── Tata Letak Lanskap / Tablet 2-Kolom ─────────────────────
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Kolom Kiri: Cover Art (Swipe/Double-Tap) + Info Lagu + Seek & Volume
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                            .weight(0.46f)
+                            .fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Cover Art + Subtle Glow Border
-                        Box(
+                        InteractiveCoverArtCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                modifier = Modifier
-                                    .widthIn(max = 280.dp)
-                                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                                    .clickable(enabled = track != null) { track?.let(onInspectTrack) },
-                                shape = RoundedCornerShape(26.dp),
-                                color = c.base,
-                                border = BorderStroke(
-                                    1.2.dp,
-                                    if (showCoverGlow) {
-                                        animatedCoverGlow.copy(alpha = 0.52f)
-                                    } else {
-                                        c.border
-                                    },
-                                ),
-                                shadowElevation = 14.dp,
-                            ) {
-                                CoverThumb(
-                                    coverPath = coverPath,
-                                    size = 280.dp,
-                                    cornerRadius = 26.dp,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
+                                .padding(vertical = 4.dp),
+                            track = track,
+                            coverPath = coverPath,
+                            showCoverGlow = showCoverGlow,
+                            animatedCoverGlow = animatedCoverGlow,
+                            reduceMotion = state.settings.reduceMotion,
+                            maxCardSize = 230.dp,
+                            onInspectTrack = onInspectTrack,
+                            onToggleFavorite = onToggleFavorite,
+                            onNext = onNext,
+                            onPrev = onPrev,
+                            onSheetVerticalDrag = handleSheetDragDelta,
+                            onSheetVerticalEnd = handleSheetDragEnd,
+                        )
 
-                        // Title & Artist (tap untuk inspeksi metadata lengkap)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = track != null) { track?.let(onInspectTrack) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = track?.title?.ifBlank { str.noTrackYet } ?: str.noTrackYet,
-                                color = c.ink,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = track?.artist?.ifBlank { str.pickTrackHint }
-                                    ?: str.pickTrackHint,
-                                color = c.soft,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
+                        TrackTitleAndSlidersBlock(
+                            state = state,
+                            track = track,
+                            snap = snap,
+                            player = player,
+                            displayFraction = displayFraction,
+                            displayPosMs = displayPosMs,
+                            durationMs = durationMs,
+                            compact = true,
+                            onInspectTrack = onInspectTrack,
+                            onSeekDragging = { frac ->
+                                isSeeking = true
+                                seekFraction = frac
+                            },
+                            onSeekCommitted = {
+                                isSeeking = false
+                                onSeekMs((seekFraction * durationMs).toLong())
+                            },
+                            onOpenSleepModal = { showSleepModal = true },
+                            onUnlockBitPerfectVolume = onUnlockBitPerfectVolume,
+                            onToggleMute = onToggleMute,
+                            onSetVolume = onSetVolume,
+                        )
+                    }
 
-                        Spacer(Modifier.height(6.dp))
-
-                        // Seek Slider + Timestamps
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Slider(
-                                value = displayFraction,
-                                onValueChange = {
-                                    isSeeking = true
-                                    seekFraction = it
-                                },
-                                onValueChangeFinished = {
-                                    isSeeking = false
-                                    onSeekMs((seekFraction * durationMs).toLong())
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = c.accent,
-                                    activeTrackColor = c.vault,
-                                    inactiveTrackColor = c.highest,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(formatMs(displayPosMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                if (state.sleepTimerMode != SleepTimerMode.OFF) {
-                                    val sleepLabel = when (state.sleepTimerMode) {
-                                        SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir Lagu" else "End Track"
-                                        SleepTimerMode.COUNTDOWN -> {
-                                            val m = state.sleepTimerRemainingSecs / 60
-                                            val s = state.sleepTimerRemainingSecs % 60
-                                            String.format(java.util.Locale.US, "%d:%02d", m, s)
-                                        }
-                                        SleepTimerMode.OFF -> ""
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = c.accentSoft,
-                                        border = BorderStroke(1.dp, c.accentBorder),
-                                        modifier = Modifier.clickable { showSleepModal = true },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Timer,
-                                                contentDescription = "Sleep Timer",
-                                                tint = c.accent,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Text(
-                                                text = sleepLabel,
-                                                color = c.accent,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(formatMs(durationMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        // Volume Slider + Mute (dengan 1-tap unlock bila terkunci 0 dB untuk DAC tanpa knob)
-                        val volumeLocked = snap.bitPerfectActive && !state.settings.bitPerfectAppVolume
+                    // Kolom Kanan: Switcher Panel + Click-Wheel / Lirik / Antrean
+                    Column(
+                        modifier = Modifier
+                            .weight(0.54f)
+                            .fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Switcher Panel Ringkas Lanskap
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 2.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(c.lowest)
+                                .border(1.dp, c.border, RoundedCornerShape(11.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                imageVector = if (player.muted || player.volume <= 0.001f) {
-                                    Icons.AutoMirrored.Rounded.VolumeOff
-                                } else {
-                                    Icons.AutoMirrored.Rounded.VolumeUp
-                                },
-                                contentDescription = "Bisukan",
-                                tint = if (volumeLocked) c.vault else c.soft,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clickable {
-                                        if (volumeLocked) onUnlockBitPerfectVolume() else onToggleMute()
-                                    },
-                            )
-                            Slider(
-                                value = if (volumeLocked) 1f else if (player.muted) 0f else player.volume,
-                                onValueChange = { if (!volumeLocked) onSetVolume(it) },
-                                enabled = !volumeLocked,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = if (volumeLocked) c.vault else c.ink,
-                                    activeTrackColor = if (volumeLocked) c.vault else c.accent,
-                                    inactiveTrackColor = c.highest,
-                                    disabledThumbColor = c.vault,
-                                    disabledActiveTrackColor = c.vault.copy(alpha = 0.6f),
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(26.dp),
-                            )
-                            if (volumeLocked) {
+                            listOf(
+                                NowPlayingPanel.WHEEL to (if (str.isIndonesian) "Pemutar" else "Wheel"),
+                                NowPlayingPanel.LYRICS to str.lyricsTitle,
+                                NowPlayingPanel.QUEUE to (if (str.isIndonesian) "Antrean" else "Queue"),
+                            ).forEach { (p, label) ->
+                                val selected = panel == p
                                 Surface(
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = c.vaultSoft,
-                                    border = BorderStroke(1.dp, c.vaultBorder),
-                                    modifier = Modifier.clickable(onClick = onUnlockBitPerfectVolume),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            utilityMode = false
+                                            panel = p
+                                        },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) c.surface else Color.Transparent,
                                 ) {
-                                    Text(
-                                        text = if (str.isIndonesian) "Buka" else "Unlock",
-                                        color = c.vault,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (selected) {
+                                                    Modifier.border(1.dp, c.accentBorder, RoundedCornerShape(8.dp))
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) c.accent else c.soft,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                            } else {
-                                Text(
-                                    text = if (player.muted) {
-                                        "0%"
-                                    } else {
-                                        "${(player.volume * 100f).roundToInt()}%"
-                                    },
-                                    color = c.soft,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.width(38.dp),
-                                )
                             }
                         }
 
-                        // Circular Click-Wheel Dial
-                        ClickWheelDial(
-                            isPlaying = snap.isPlaying,
-                            isLoading = snap.isLoading,
-                            utilityMode = utilityMode,
-                            shuffleOn = player.shuffleOn,
-                            repeatOn = player.repeatOn,
-                            isFavorite = track?.favorite == true,
-                            isCached = player.currentCached,
-                            canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
-                            onToggleUtilityMode = { utilityMode = !utilityMode },
-                            onLongPressCenter = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showSleepModal = true
-                            },
+                        when (panel) {
+                            NowPlayingPanel.WHEEL -> {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val targetDial = minOf(216.dp, (maxHeight - 8.dp).coerceAtLeast(164.dp))
+                                    ClickWheelDial(
+                                        dialSize = targetDial,
+                                        isPlaying = snap.isPlaying,
+                                        isLoading = snap.isLoading,
+                                        utilityMode = utilityMode,
+                                        shuffleOn = player.shuffleOn,
+                                        repeatOn = player.repeatOn,
+                                        isFavorite = track?.favorite == true,
+                                        isCached = player.currentCached,
+                                        canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
+                                        onToggleUtilityMode = { utilityMode = !utilityMode },
+                                        onLongPressCenter = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showSleepModal = true
+                                        },
+                                        onTogglePlay = onTogglePlay,
+                                        onNext = onNext,
+                                        onPrev = onPrev,
+                                        onToggleShuffle = onToggleShuffle,
+                                        onToggleRepeat = onToggleRepeat,
+                                        onToggleFavorite = { track?.let(onToggleFavorite) },
+                                        onToggleCache = { track?.let(onToggleCache) },
+                                        onAddToPlaylist = { track?.let(onAddToPlaylist) },
+                                        onOpenLyrics = {
+                                            utilityMode = false
+                                            panel = NowPlayingPanel.LYRICS
+                                        },
+                                        onOpenQueue = {
+                                            utilityMode = false
+                                            panel = NowPlayingPanel.QUEUE
+                                        },
+                                    )
+                                }
+                            }
+
+                            NowPlayingPanel.QUEUE -> {
+                                QueuePanel(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    state = state,
+                                    onPlayQueueIndex = onPlayQueueIndex,
+                                    onRemoveQueueIndex = onRemoveQueueIndex,
+                                    onMoveQueueItem = onMoveQueueItem,
+                                    onClearUpcomingQueue = onClearUpcomingQueue,
+                                    onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
+                                    onBackToWheel = { panel = NowPlayingPanel.WHEEL },
+                                    onSwitchToLyrics = { panel = NowPlayingPanel.LYRICS },
+                                    onToggleShuffle = onToggleShuffle,
+                                    onOpenSleepTimer = { showSleepModal = true },
+                                    onTogglePlay = onTogglePlay,
+                                    onNext = onNext,
+                                    onPrev = onPrev,
+                                )
+                            }
+
+                            NowPlayingPanel.LYRICS -> {
+                                LyricsPanel(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    state = state,
+                                    coverPath = coverPath,
+                                    posMs = displayPosMs,
+                                    durationMs = durationMs,
+                                    onSeekMs = onSeekMs,
+                                    onBackToWheel = { panel = NowPlayingPanel.WHEEL },
+                                    onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
+                                    onSwitchLyricsSource = onSwitchLyricsSource,
+                                    onOpenOffsetModal = { showOffsetModal = true },
+                                    onOpenSleepTimer = { showSleepModal = true },
+                                    onTogglePlay = onTogglePlay,
+                                    onNext = onNext,
+                                    onPrev = onPrev,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ── Tata Letak Potret Standar ───────────────────────────────
+                when (panel) {
+                    NowPlayingPanel.WHEEL -> {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            InteractiveCoverArtCard(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                track = track,
+                                coverPath = coverPath,
+                                showCoverGlow = showCoverGlow,
+                                animatedCoverGlow = animatedCoverGlow,
+                                reduceMotion = state.settings.reduceMotion,
+                                maxCardSize = 280.dp,
+                                onInspectTrack = onInspectTrack,
+                                onToggleFavorite = onToggleFavorite,
+                                onNext = onNext,
+                                onPrev = onPrev,
+                                onSheetVerticalDrag = handleSheetDragDelta,
+                                onSheetVerticalEnd = handleSheetDragEnd,
+                            )
+
+                            TrackTitleAndSlidersBlock(
+                                state = state,
+                                track = track,
+                                snap = snap,
+                                player = player,
+                                displayFraction = displayFraction,
+                                displayPosMs = displayPosMs,
+                                durationMs = durationMs,
+                                compact = false,
+                                onInspectTrack = onInspectTrack,
+                                onSeekDragging = { frac ->
+                                    isSeeking = true
+                                    seekFraction = frac
+                                },
+                                onSeekCommitted = {
+                                    isSeeking = false
+                                    onSeekMs((seekFraction * durationMs).toLong())
+                                },
+                                onOpenSleepModal = { showSleepModal = true },
+                                onUnlockBitPerfectVolume = onUnlockBitPerfectVolume,
+                                onToggleMute = onToggleMute,
+                                onSetVolume = onSetVolume,
+                            )
+
+                            // Circular Click-Wheel Dial
+                            ClickWheelDial(
+                                isPlaying = snap.isPlaying,
+                                isLoading = snap.isLoading,
+                                utilityMode = utilityMode,
+                                shuffleOn = player.shuffleOn,
+                                repeatOn = player.repeatOn,
+                                isFavorite = track?.favorite == true,
+                                isCached = player.currentCached,
+                                canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
+                                onToggleUtilityMode = { utilityMode = !utilityMode },
+                                onLongPressCenter = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showSleepModal = true
+                                },
+                                onTogglePlay = onTogglePlay,
+                                onNext = onNext,
+                                onPrev = onPrev,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleRepeat = onToggleRepeat,
+                                onToggleFavorite = { track?.let(onToggleFavorite) },
+                                onToggleCache = { track?.let(onToggleCache) },
+                                onAddToPlaylist = { track?.let(onAddToPlaylist) },
+                                onOpenLyrics = {
+                                    utilityMode = false
+                                    panel = NowPlayingPanel.LYRICS
+                                },
+                                onOpenQueue = {
+                                    utilityMode = false
+                                    panel = NowPlayingPanel.QUEUE
+                                },
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+
+                    NowPlayingPanel.QUEUE -> {
+                        QueuePanel(
+                            modifier = Modifier.weight(1f),
+                            state = state,
+                            onPlayQueueIndex = onPlayQueueIndex,
+                            onRemoveQueueIndex = onRemoveQueueIndex,
+                            onMoveQueueItem = onMoveQueueItem,
+                            onClearUpcomingQueue = onClearUpcomingQueue,
+                            onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
+                            onBackToWheel = { panel = NowPlayingPanel.WHEEL },
+                            onSwitchToLyrics = { panel = NowPlayingPanel.LYRICS },
+                            onToggleShuffle = onToggleShuffle,
+                            onOpenSleepTimer = { showSleepModal = true },
                             onTogglePlay = onTogglePlay,
                             onNext = onNext,
                             onPrev = onPrev,
-                            onToggleShuffle = onToggleShuffle,
-                            onToggleRepeat = onToggleRepeat,
-                            onToggleFavorite = { track?.let(onToggleFavorite) },
-                            onToggleCache = { track?.let(onToggleCache) },
-                            onAddToPlaylist = { track?.let(onAddToPlaylist) },
-                            onOpenLyrics = {
-                                utilityMode = false
-                                panel = NowPlayingPanel.LYRICS
-                            },
-                            onOpenQueue = {
-                                utilityMode = false
-                                panel = NowPlayingPanel.QUEUE
-                            },
                         )
-
-                        Spacer(Modifier.height(6.dp))
                     }
-                }
 
-                NowPlayingPanel.QUEUE -> {
-                    QueuePanel(
-                        modifier = Modifier.weight(1f),
-                        state = state,
-                        onPlayQueueIndex = onPlayQueueIndex,
-                        onRemoveQueueIndex = onRemoveQueueIndex,
-                        onMoveQueueItem = onMoveQueueItem,
-                        onClearUpcomingQueue = onClearUpcomingQueue,
-                        onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
-                        onBackToWheel = { panel = NowPlayingPanel.WHEEL },
-                        onSwitchToLyrics = { panel = NowPlayingPanel.LYRICS },
-                        onToggleShuffle = onToggleShuffle,
-                        onOpenSleepTimer = { showSleepModal = true },
-                        onTogglePlay = onTogglePlay,
-                        onNext = onNext,
-                        onPrev = onPrev,
-                    )
-                }
-
-                NowPlayingPanel.LYRICS -> {
-                    LyricsPanel(
-                        modifier = Modifier.weight(1f),
-                        state = state,
-                        coverPath = coverPath,
-                        posMs = displayPosMs,
-                        durationMs = durationMs,
-                        onSeekMs = onSeekMs,
-                        onBackToWheel = { panel = NowPlayingPanel.WHEEL },
-                        onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
-                        onSwitchLyricsSource = onSwitchLyricsSource,
-                        onOpenOffsetModal = { showOffsetModal = true },
-                        onOpenSleepTimer = { showSleepModal = true },
-                        onTogglePlay = onTogglePlay,
-                        onNext = onNext,
-                        onPrev = onPrev,
-                    )
+                    NowPlayingPanel.LYRICS -> {
+                        LyricsPanel(
+                            modifier = Modifier.weight(1f),
+                            state = state,
+                            coverPath = coverPath,
+                            posMs = displayPosMs,
+                            durationMs = durationMs,
+                            onSeekMs = onSeekMs,
+                            onBackToWheel = { panel = NowPlayingPanel.WHEEL },
+                            onSwitchToQueue = { panel = NowPlayingPanel.QUEUE },
+                            onSwitchLyricsSource = onSwitchLyricsSource,
+                            onOpenOffsetModal = { showOffsetModal = true },
+                            onOpenSleepTimer = { showSleepModal = true },
+                            onTogglePlay = onTogglePlay,
+                            onNext = onNext,
+                            onPrev = onPrev,
+                        )
+                    }
                 }
             }
         }
@@ -759,9 +884,372 @@ fun NowPlayingSheet(
     }
 }
 
+@Composable
+private fun InteractiveCoverArtCard(
+    modifier: Modifier,
+    track: PlayerTrack?,
+    coverPath: String?,
+    showCoverGlow: Boolean,
+    animatedCoverGlow: Color,
+    reduceMotion: Boolean,
+    maxCardSize: Dp,
+    onInspectTrack: (PlayerTrack) -> Unit,
+    onToggleFavorite: (PlayerTrack) -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSheetVerticalDrag: (Float) -> Unit,
+    onSheetVerticalEnd: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeSkipThresholdPx = with(density) { 68.dp.toPx() }
+
+    var coverDragX by remember(track?.id) { mutableFloatStateOf(0f) }
+    var dragAxis by remember(track?.id) { mutableIntStateOf(0) } // 0=undecided, 1=horizontal, 2=vertical
+    val animCoverX by animateFloatAsState(
+        targetValue = coverDragX,
+        animationSpec = if (coverDragX == 0f) spring(stiffness = Spring.StiffnessMediumLow) else tween(0),
+        label = "coverSwipeX",
+    )
+
+    var heartBurstToken by remember { mutableIntStateOf(0) }
+    var showHeartBurst by remember { mutableStateOf(false) }
+    var burstIsFavorited by remember { mutableStateOf(true) }
+    LaunchedEffect(heartBurstToken) {
+        if (heartBurstToken > 0) {
+            showHeartBurst = true
+            delay(650)
+            showHeartBurst = false
+        }
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        // Petunjuk arah saat menggeser sampul kiri / kanan
+        if (abs(animCoverX) > 22f) {
+            val goingNext = animCoverX < 0f
+            Surface(
+                shape = CircleShape,
+                color = c.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, c.accentBorder),
+                modifier = Modifier
+                    .align(if (goingNext) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 12.dp)
+                    .size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (goingNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                        contentDescription = null,
+                        tint = if (abs(coverDragX) >= swipeSkipThresholdPx) c.accent else c.soft,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .widthIn(max = maxCardSize)
+                .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                .graphicsLayer {
+                    translationX = animCoverX
+                    rotationZ = if (reduceMotion) 0f else (animCoverX / 45f).coerceIn(-6f, 6f)
+                }
+                .pointerInput(track?.id) {
+                    detectTapGestures(
+                        onTap = { track?.let(onInspectTrack) },
+                        onDoubleTap = {
+                            if (track != null && !track.id.startsWith("local::")) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                burstIsFavorited = !track.favorite
+                                heartBurstToken += 1
+                                onToggleFavorite(track)
+                            }
+                        },
+                    )
+                }
+                .pointerInput(track?.id) {
+                    detectDragGestures(
+                        onDragStart = { dragAxis = 0 },
+                        onDrag = { change, dragAmount ->
+                            if (dragAxis == 0) {
+                                dragAxis = if (abs(dragAmount.x) >= abs(dragAmount.y)) 1 else 2
+                            }
+                            if (dragAxis == 1) {
+                                change.consume()
+                                coverDragX = (coverDragX + dragAmount.x).coerceIn(-swipeSkipThresholdPx * 1.6f, swipeSkipThresholdPx * 1.6f)
+                            } else if (dragAxis == 2) {
+                                change.consume()
+                                onSheetVerticalDrag(dragAmount.y)
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragAxis == 1) {
+                                when {
+                                    coverDragX <= -swipeSkipThresholdPx -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onNext()
+                                    }
+                                    coverDragX >= swipeSkipThresholdPx -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onPrev()
+                                    }
+                                }
+                                coverDragX = 0f
+                            } else if (dragAxis == 2) {
+                                onSheetVerticalEnd()
+                            }
+                            dragAxis = 0
+                        },
+                        onDragCancel = {
+                            coverDragX = 0f
+                            if (dragAxis == 2) onSheetVerticalEnd()
+                            dragAxis = 0
+                        },
+                    )
+                },
+            shape = RoundedCornerShape(26.dp),
+            color = c.base,
+            border = BorderStroke(
+                1.2.dp,
+                if (showCoverGlow) {
+                    animatedCoverGlow.copy(alpha = 0.52f)
+                } else {
+                    c.border
+                },
+            ),
+            shadowElevation = 14.dp,
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CoverThumb(
+                    coverPath = coverPath,
+                    size = maxCardSize,
+                    cornerRadius = 26.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                AnimatedVisibility(
+                    visible = showHeartBurst,
+                    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.55f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                    exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.25f, animationSpec = tween(240)),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.48f),
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (burstIsFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (burstIsFavorited) c.accent else Color.White,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackTitleAndSlidersBlock(
+    state: MainUiState,
+    track: PlayerTrack?,
+    snap: AudioSnapshot,
+    player: id.banksal.player.core.PlayerStatePayload,
+    displayFraction: Float,
+    displayPosMs: Long,
+    durationMs: Long,
+    compact: Boolean,
+    onInspectTrack: (PlayerTrack) -> Unit,
+    onSeekDragging: (Float) -> Unit,
+    onSeekCommitted: () -> Unit,
+    onOpenSleepModal: () -> Unit,
+    onUnlockBitPerfectVolume: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSetVolume: (Float) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Title & Artist (tap untuk inspeksi metadata lengkap)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = track != null) { track?.let(onInspectTrack) }
+                .padding(horizontal = 6.dp, vertical = if (compact) 1.dp else 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 2.dp),
+        ) {
+            Text(
+                text = track?.title?.ifBlank { str.noTrackYet } ?: str.noTrackYet,
+                color = c.ink,
+                fontSize = if (compact) 16.sp else 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = track?.artist?.ifBlank { str.pickTrackHint } ?: str.pickTrackHint,
+                color = c.soft,
+                fontSize = if (compact) 12.sp else 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        if (!compact) {
+            Spacer(Modifier.height(6.dp))
+        }
+
+        // Seek Slider + Timestamps
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Slider(
+                value = displayFraction,
+                onValueChange = onSeekDragging,
+                onValueChangeFinished = onSeekCommitted,
+                colors = SliderDefaults.colors(
+                    thumbColor = c.accent,
+                    activeTrackColor = c.vault,
+                    inactiveTrackColor = c.highest,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 22.dp else 28.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(formatMs(displayPosMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                if (state.sleepTimerMode != SleepTimerMode.OFF) {
+                    val sleepLabel = when (state.sleepTimerMode) {
+                        SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Akhir Lagu" else "End Track"
+                        SleepTimerMode.COUNTDOWN -> {
+                            val m = state.sleepTimerRemainingSecs / 60
+                            val s = state.sleepTimerRemainingSecs % 60
+                            String.format(java.util.Locale.US, "%d:%02d", m, s)
+                        }
+                        SleepTimerMode.OFF -> ""
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.accentSoft,
+                        border = BorderStroke(1.dp, c.accentBorder),
+                        modifier = Modifier.clickable(onClick = onOpenSleepModal),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = "Sleep Timer",
+                                tint = c.accent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = sleepLabel,
+                                color = c.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    }
+                }
+                Text(formatMs(durationMs), color = c.soft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Volume Slider + Mute (dengan 1-tap unlock bila terkunci 0 dB untuk DAC tanpa knob)
+        val volumeLocked = snap.bitPerfectActive && !state.settings.bitPerfectAppVolume
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = if (compact) 2.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (player.muted || player.volume <= 0.001f) {
+                    Icons.AutoMirrored.Rounded.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Rounded.VolumeUp
+                },
+                contentDescription = "Bisukan",
+                tint = if (volumeLocked) c.vault else c.soft,
+                modifier = Modifier
+                    .size(if (compact) 18.dp else 20.dp)
+                    .clickable {
+                        if (volumeLocked) onUnlockBitPerfectVolume() else onToggleMute()
+                    },
+            )
+            Slider(
+                value = if (volumeLocked) 1f else if (player.muted) 0f else player.volume,
+                onValueChange = { if (!volumeLocked) onSetVolume(it) },
+                enabled = !volumeLocked,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (volumeLocked) c.vault else c.ink,
+                    activeTrackColor = if (volumeLocked) c.vault else c.accent,
+                    inactiveTrackColor = c.highest,
+                    disabledThumbColor = c.vault,
+                    disabledActiveTrackColor = c.vault.copy(alpha = 0.6f),
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(if (compact) 22.dp else 26.dp),
+            )
+            if (volumeLocked) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = c.vaultSoft,
+                    border = BorderStroke(1.dp, c.vaultBorder),
+                    modifier = Modifier.clickable(onClick = onUnlockBitPerfectVolume),
+                ) {
+                    Text(
+                        text = if (str.isIndonesian) "Buka" else "Unlock",
+                        color = c.vault,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = if (player.muted) {
+                        "0%"
+                    } else {
+                        "${(player.volume * 100f).roundToInt()}%"
+                    },
+                    color = c.soft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(38.dp),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ClickWheelDial(
+    dialSize: Dp = 216.dp,
     isPlaying: Boolean,
     isLoading: Boolean,
     utilityMode: Boolean,
@@ -785,7 +1273,7 @@ private fun ClickWheelDial(
 ) {
     val c = BanksalTheme.colors
     Surface(
-        modifier = Modifier.size(216.dp),
+        modifier = Modifier.size(dialSize),
         shape = CircleShape,
         color = c.surface,
         border = BorderStroke(1.dp, c.borderSolid),
@@ -848,7 +1336,8 @@ private fun ClickWheelDial(
                 // 6 Utility controls tersusun simetris heksagonal mengelilingi tombol tengah:
                 // Atas: Repeat | Kanan-Atas: Lirik | Kanan-Bawah: Antrean
                 // Bawah: Tambah ke Playlist | Kiri-Bawah: Offline | Kiri-Atas: Favorit
-                val r = 74.0
+                val scale = (dialSize.value / 216.0).coerceIn(0.75, 1.0)
+                val r = 74.0 * scale
                 fun hexOffset(deg: Double): Modifier {
                     val rad = Math.toRadians(deg)
                     return Modifier.offset(x = (r * cos(rad)).dp, y = (r * sin(rad)).dp)

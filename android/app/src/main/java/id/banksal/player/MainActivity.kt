@@ -833,6 +833,11 @@ private fun BanksalRootApp(
                         onDeletePlaylist = vm::deletePlaylist,
                         onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
                         onAddToPlaylist = vm::openAddToPlaylist,
+                        onSortModeChanged = vm::setSortMode,
+                        onToggleHiResOnly = vm::toggleHiResOnly,
+                        onCommitSearchHistory = vm::commitSearchHistory,
+                        onRemoveSearchHistory = vm::removeSearchHistoryItem,
+                        onClearSearchHistory = vm::clearSearchHistory,
                     )
 
                     DockTab.OFFLINE -> OfflineScreen(

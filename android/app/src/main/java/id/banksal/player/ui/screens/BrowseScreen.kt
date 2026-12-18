@@ -1,8 +1,14 @@
 package id.banksal.player.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +28,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,6 +47,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -55,11 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,6 +85,7 @@ import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.formatMs
+import id.banksal.player.ui.BrowseSortMode
 import id.banksal.player.ui.BrowseTab
 import id.banksal.player.ui.CollectionsSubtab
 import id.banksal.player.ui.DetailSheetState
@@ -107,12 +123,20 @@ fun BrowseScreen(
     onDeletePlaylist: (String) -> Unit = {},
     onRemoveFromPlaylist: (String, Int) -> Unit = { _, _ -> },
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
+    onSortModeChanged: (BrowseSortMode) -> Unit = {},
+    onToggleHiResOnly: () -> Unit = {},
+    onCommitSearchHistory: (String) -> Unit = {},
+    onRemoveSearchHistory: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val focusManager = LocalFocusManager.current
     val curTrack = state.player.currentTrack
     val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
     var scopeMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
 
     val scopeLabel = when (state.scope) {
         "local" -> str.scopeLocalShort
@@ -152,7 +176,16 @@ fun BrowseScreen(
                     singleLine = true,
                     textStyle = TextStyle(color = c.ink, fontSize = 13.sp),
                     cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            onCommitSearchHistory(state.searchQuery)
+                            focusManager.clearFocus()
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { searchFocused = it.isFocused },
                 )
             }
             if (state.searchQuery.isNotEmpty()) {
@@ -164,6 +197,78 @@ fun BrowseScreen(
                         .size(18.dp)
                         .clickable { onSearchChanged("") },
                 )
+            }
+        }
+
+        // Riwayat Pencarian (muncul saat kolom pencarian fokus & riwayat tersedia)
+        AnimatedVisibility(
+            visible = searchFocused && state.searchHistory.isNotEmpty() && state.detailSheet == null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = str.searchHistoryTitle,
+                    color = c.placeholder,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                state.searchHistory.forEach { entry ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                            .clickable {
+                                onSearchChanged(entry)
+                                onCommitSearchHistory(entry)
+                                focusManager.clearFocus()
+                            }
+                            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = c.soft,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = entry,
+                            color = c.ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Hapus riwayat $entry",
+                            tint = c.placeholder,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clickable { onRemoveSearchHistory(entry) },
+                        )
+                    }
+                }
+                if (state.searchHistory.size > 1) {
+                    Text(
+                        text = str.clearSearchHistoryLabel,
+                        color = c.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClearSearchHistory)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 
@@ -342,6 +447,147 @@ fun BrowseScreen(
             }
         }
 
+        // Baris Sorting & Filter Kualitas Hi-Res untuk Tracks / Albums
+        if (state.browseTab == BrowseTab.TRACKS || state.browseTab == BrowseTab.ALBUMS) {
+            val sortLabel = when (state.sortMode) {
+                BrowseSortMode.DEFAULT -> str.sortDefaultLabel
+                BrowseSortMode.TITLE_ASC -> str.sortTitleAzLabel
+                BrowseSortMode.ARTIST_ASC -> str.sortArtistAzLabel
+                BrowseSortMode.YEAR_DESC -> str.sortYearDescLabel
+                BrowseSortMode.QUALITY_DESC -> str.sortQualityDescLabel
+            }
+            val sortActive = state.sortMode != BrowseSortMode.DEFAULT
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sortActive) c.accentSoft else c.lowest)
+                            .border(
+                                width = 1.dp,
+                                color = if (sortActive) c.accentBorder else c.border,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable { sortMenuExpanded = true }
+                            .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Urutkan",
+                            tint = if (sortActive) c.accent else c.soft,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = sortLabel,
+                            color = if (sortActive) c.accent else c.ink,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = if (sortActive) c.accent else c.placeholder,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        containerColor = c.surface,
+                    ) {
+                        listOf(
+                            BrowseSortMode.DEFAULT to str.sortDefaultLabel,
+                            BrowseSortMode.TITLE_ASC to str.sortTitleAzLabel,
+                            BrowseSortMode.ARTIST_ASC to str.sortArtistAzLabel,
+                            BrowseSortMode.YEAR_DESC to str.sortYearDescLabel,
+                            BrowseSortMode.QUALITY_DESC to str.sortQualityDescLabel,
+                        ).forEach { (mode, title) ->
+                            val selected = state.sortMode == mode
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = title,
+                                        color = if (selected) c.accent else c.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSortModeChanged(mode)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Filter Cepat Hi-Res 24-bit
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (state.hiResOnly) c.vaultSoft else c.lowest)
+                        .border(
+                            width = 1.dp,
+                            color = if (state.hiResOnly) c.vaultBorder else c.border,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onToggleHiResOnly() }
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HighQuality,
+                        contentDescription = null,
+                        tint = if (state.hiResOnly) c.vault else c.soft,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = str.hiResFilterLabel,
+                        color = if (state.hiResOnly) c.vault else c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = if (state.hiResOnly) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                val countLabel = if (state.browseTab == BrowseTab.TRACKS) {
+                    str.songsCount(state.visibleTracks.size)
+                } else {
+                    str.albumsCount(state.visibleAlbums.size)
+                }
+                Text(
+                    text = countLabel,
+                    color = c.placeholder,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+
         if (state.libraryLoading && state.visibleTracks.isEmpty() && state.visibleAlbums.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
@@ -382,7 +628,12 @@ fun BrowseScreen(
                                     coverPath = state.coverPaths[track.coverHash],
                                     isActive = isActive,
                                     isAnimating = isActive && isActivelyPlaying,
-                                    onClick = { onPlayTrack(state.visibleTracks, idx) },
+                                    onClick = {
+                                        if (state.searchQuery.isNotBlank()) {
+                                            onCommitSearchHistory(state.searchQuery)
+                                        }
+                                        onPlayTrack(state.visibleTracks, idx)
+                                    },
                                 )
                             }
                         }
@@ -406,7 +657,12 @@ fun BrowseScreen(
                                 coverPath = state.coverPaths[artist.coverHash],
                                 isActive = isActive,
                                 isAnimating = isActive && isActivelyPlaying,
-                                onClick = { onOpenArtist(artist) },
+                                onClick = {
+                                    if (state.searchQuery.isNotBlank()) {
+                                        onCommitSearchHistory(state.searchQuery)
+                                    }
+                                    onOpenArtist(artist)
+                                },
                             )
                         }
                     }
@@ -433,7 +689,12 @@ fun BrowseScreen(
                                 coverPath = state.coverPaths[album.coverHash],
                                 isActive = isActive,
                                 isAnimating = isActive && isActivelyPlaying,
-                                onClick = { onOpenAlbum(album) },
+                                onClick = {
+                                    if (state.searchQuery.isNotBlank()) {
+                                        onCommitSearchHistory(state.searchQuery)
+                                    }
+                                    onOpenAlbum(album)
+                                },
                             )
                         }
                     }

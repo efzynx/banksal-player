@@ -98,7 +98,7 @@ data class AppSettings(
 
 @Serializable
 data class InitPayload(
-    val version: String = "0.7.0",
+    val version: String = "0.8.0",
     val settings: AppSettings = AppSettings(),
     val account: SavedAccount? = null,
 )
