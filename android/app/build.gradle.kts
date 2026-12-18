@@ -8,12 +8,12 @@ plugins {
 val appVersionName: String =
     providers.gradleProperty("banksalVersionName").orNull
         ?: System.getenv("BANKSAL_VERSION_NAME")
-        ?: "0.8.0"
+        ?: "0.7.0"
 
 val appVersionCode: Int =
     (providers.gradleProperty("banksalVersionCode").orNull
         ?: System.getenv("BANKSAL_VERSION_CODE"))?.toIntOrNull()
-        ?: 20008000
+        ?: 20007000
 
 android {
     namespace = "id.banksal.player"
