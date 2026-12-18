@@ -173,8 +173,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         val st = vm.ui.value
-        val shouldKeepBackground = st.settings.backgroundPlayback && st.player.snapshot.isPlaying
-        if (!isChangingConfigurations && !shouldKeepBackground) {
+        val shouldStopOnClose = st.settings.autoEjectDacOnClose ||
+            !(st.settings.backgroundPlayback && st.player.snapshot.isPlaying)
+        if (!isChangingConfigurations && shouldStopOnClose) {
             val t = Thread {
                 try {
                     id.banksal.player.core.BanksalNativeBridge.ejectUsbDac()
@@ -183,9 +184,10 @@ class MainActivity : ComponentActivity() {
             }
             t.start()
             try {
-                t.join(700)
+                t.join(900)
             } catch (_: Throwable) {
             }
+            id.banksal.player.service.BanksalPlaybackService.stop(applicationContext)
         }
         if (playbackServiceBound) {
             try {
@@ -395,6 +397,18 @@ private fun BanksalRootApp(
             else -> "dark"
         }
         vm.updateSettings { it.copy(theme = nextTheme) }
+    }
+
+    BackHandler(
+        enabled = !state.addAccountOpen &&
+            !state.nowPlayingOpen &&
+            !state.profileOpen &&
+            state.detailSheet == null &&
+            !(state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT) &&
+            state.settings.backgroundPlayback &&
+            (state.player.snapshot.isPlaying || state.player.snapshot.isLoading),
+    ) {
+        (ctx as? ComponentActivity)?.moveTaskToBack(true)
     }
 
     BackHandler(
