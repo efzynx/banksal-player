@@ -7,10 +7,10 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context};
 use jni::objects::{GlobalRef, JByteArray, JObject, JString, JValue};
@@ -106,9 +106,29 @@ const USBDEVFS_REAPURBNDELAY: libc::c_int =
     ioc(IOC_WRITE, b'U', 13, size_of::<*mut c_void>());
 const USBDEVFS_IOCTL: libc::c_int =
     ioc(IOC_READ | IOC_WRITE, b'U', 18, size_of::<UsbdevfsIoctl>());
-const USBDEVFS_RESET: libc::c_int = ioc(IOC_NONE, b'U', 20, 0);
 const USBDEVFS_CONNECT: libc::c_int = ioc(IOC_NONE, b'U', 23, 0);
 const USBDEVFS_GET_SPEED: libc::c_int = ioc(IOC_NONE, b'U', 31, 0);
+
+static LAST_USB_DIRECT_RELEASE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn mark_usb_direct_released() {
+    LAST_USB_DIRECT_RELEASE_MS.store(now_epoch_ms(), Ordering::SeqCst);
+}
+
+pub fn ms_since_last_release() -> u64 {
+    let last = LAST_USB_DIRECT_RELEASE_MS.load(Ordering::SeqCst);
+    if last == 0 {
+        return u64::MAX;
+    }
+    now_epoch_ms().saturating_sub(last)
+}
 
 // ── Metadata publik ─────────────────────────────────────────────────────────
 
@@ -133,13 +153,14 @@ struct UsbConnectionGuard {
 }
 
 impl UsbConnectionGuard {
-    fn release_and_close(&mut self, reset_bus_for_os: bool) {
+    fn release_and_close(&mut self, reattach_for_os: bool) {
         // 1. Kembalikan AudioStreaming ke Alternate Setting 0 (zero-bandwidth idle)
         let _ = usb_set_interface(self.fd, self.stream_iface, 0);
 
-        // 2. Release interface via Android UsbDeviceConnection
+        // 2. Lepas seluruh interface dalam urutan terbalik lewat UsbDeviceConnection
+        // (mengikuti pola bersih libusb di BitChord — TANPA USBDEVFS_RESET yang merusak snd-usb-audio!)
         if let Ok(mut env) = self.vm.attach_current_thread() {
-            for iface in &self.claimed_ifaces {
+            for iface in self.claimed_ifaces.iter().rev() {
                 let _ = env.call_method(
                     self.conn.as_obj(),
                     "releaseInterface",
@@ -150,29 +171,26 @@ impl UsbConnectionGuard {
             }
 
             // 3. Re-attach kernel driver `snd-usb-audio` agar audio sistem Android kembali normal
-            for &ifno in &self.claimed_iface_nums {
-                let mut cmd = UsbdevfsIoctl {
-                    ifno: ifno as i32,
-                    ioctl_code: USBDEVFS_CONNECT,
-                    data: std::ptr::null_mut(),
-                };
-                unsafe {
-                    libc::ioctl(self.fd, USBDEVFS_IOCTL, &mut cmd as *mut UsbdevfsIoctl);
+            if reattach_for_os {
+                for &ifno in &self.claimed_iface_nums {
+                    let mut cmd = UsbdevfsIoctl {
+                        ifno: ifno as i32,
+                        ioctl_code: USBDEVFS_CONNECT,
+                        data: std::ptr::null_mut(),
+                    };
+                    unsafe {
+                        libc::ioctl(self.fd, USBDEVFS_IOCTL, &mut cmd as *mut UsbdevfsIoctl);
+                    }
                 }
             }
 
-            // 4. Bila melepas DAC kembali ke OS Android (stop / matikan Bit-Perfect / hapus recent /
-            // pindah ke aplikasi lain), lakukan soft USB bus reset agar `snd-usb-audio` & AudioService
-            // langsung mengambil alih DAC tanpa perlu mencabut kabel USB DAC.
-            if reset_bus_for_os {
-                unsafe {
-                    libc::ioctl(self.fd, USBDEVFS_RESET);
-                }
-            }
-
-            // 5. Tutup UsbDeviceConnection (menutup fd secara bersih)
+            // 4. Tutup UsbDeviceConnection (menutup fd secara bersih agar AudioService Android
+            // segera mendeteksi AUDIO_DEVICE_OUT_USB_HEADSET tanpa mereset port USB)
             let _ = env.call_method(self.conn.as_obj(), "close", "()V", &[]);
             let _ = env.exception_clear();
+            if reattach_for_os {
+                mark_usb_direct_released();
+            }
         }
     }
 }
@@ -935,8 +953,16 @@ fn open_verified_dac_hw_volume(
                 ch,
             )
             .unwrap_or(max_q);
+            // Bila DAC tertinggal sangat senyap / bisu di dasar rentang (mis. sisa sesi -50 dB)
+            // dan DAC ini tak punya knob eksternal Android, kembalikan ke 0 dB penuh (`max_q`)
+            // saat kelak dilepas agar mode Shared / aplikasi lain tidak ikut senyap.
+            let safe_restore = if cur <= min_q.saturating_add(512) || cur <= -35 * 256 {
+                max_q
+            } else {
+                cur
+            };
             ranges_per_ch.push(rs);
-            original_q88.push(cur);
+            original_q88.push(safe_restore);
         }
         if !ok || ranges_per_ch.is_empty() {
             continue;
@@ -1661,10 +1687,15 @@ fn run_iso_streaming_loop(
         }
     }
 
-    // Pulihkan volume asli chip DAC saat melepas DAC kembali ke sistem Android
+    // Pulihkan volume & status unmute chip DAC saat melepas DAC kembali ke sistem Android
     if reset_on_drop.load(Ordering::Relaxed) {
         if let Some(ref sess) = hw_vol_sess {
             let _ = write_dac_hw_targets_verified(fd, sess, &sess.original_q88, false);
+        }
+        let mut mute_off = [0u8; 1];
+        if let Some(ref sess) = hw_vol_sess {
+            let w_index = ((sess.feature.unit_id as u16) << 8) | (sess.feature.ac_interface as u16);
+            let _ = usb_control_transfer(fd, 0x21, 0x01, 0x0100, w_index, &mut mute_off, 120);
         }
     }
 }

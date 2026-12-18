@@ -1136,11 +1136,22 @@ pub fn op_toggle_play() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let resume_pos = core.playback.lock().unwrap().released_resume_pos_ms.take();
+    let idle_released = core.audio.take_released_by_idle();
+    let snap = core.audio.snapshot();
     if let Some(pos) = resume_pos {
         let _ = advance_queue(&core, 0, pos);
         return ok_json(build_player_state(&core));
     }
-    match core.audio.snapshot().status {
+    if idle_released || !core.audio.is_stream_active() {
+        let pos = if snap.status == PlaybackStatus::Paused {
+            snap.position_ms
+        } else {
+            0
+        };
+        let _ = advance_queue(&core, 0, pos);
+        return ok_json(build_player_state(&core));
+    }
+    match snap.status {
         PlaybackStatus::Playing => core.audio.pause(),
         PlaybackStatus::Paused | PlaybackStatus::Loading => core.audio.resume(),
         _ => {
@@ -1165,11 +1176,22 @@ pub fn op_resume() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let resume_pos = core.playback.lock().unwrap().released_resume_pos_ms.take();
+    let idle_released = core.audio.take_released_by_idle();
+    let snap = core.audio.snapshot();
     if let Some(pos) = resume_pos {
         let _ = advance_queue(&core, 0, pos);
         return ok_json(build_player_state(&core));
     }
-    match core.audio.snapshot().status {
+    if idle_released || !core.audio.is_stream_active() {
+        let pos = if snap.status == PlaybackStatus::Paused {
+            snap.position_ms
+        } else {
+            0
+        };
+        let _ = advance_queue(&core, 0, pos);
+        return ok_json(build_player_state(&core));
+    }
+    match snap.status {
         PlaybackStatus::Paused | PlaybackStatus::Loading => core.audio.resume(),
         PlaybackStatus::Playing => {}
         _ => {
@@ -1437,7 +1459,11 @@ pub fn op_save_output_profile(profile_json: &str) -> String {
         }
     };
     if let Some(ex) = maybe_reconf {
-        core.audio.reconfigure_output(None, ex);
+        if core.audio.is_stream_active() {
+            core.audio.reconfigure_output(None, ex);
+        } else {
+            core.audio.stop_and_release_sync();
+        }
     }
     ok_json(saved)
 }

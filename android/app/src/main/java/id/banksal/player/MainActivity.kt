@@ -172,6 +172,21 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        val st = vm.ui.value
+        val shouldKeepBackground = st.settings.backgroundPlayback && st.player.snapshot.isPlaying
+        if (!isChangingConfigurations && !shouldKeepBackground) {
+            val t = Thread {
+                try {
+                    id.banksal.player.core.BanksalNativeBridge.ejectUsbDac()
+                } catch (_: Throwable) {
+                }
+            }
+            t.start()
+            try {
+                t.join(700)
+            } catch (_: Throwable) {
+            }
+        }
         if (playbackServiceBound) {
             try {
                 unbindService(taskServiceConn)
