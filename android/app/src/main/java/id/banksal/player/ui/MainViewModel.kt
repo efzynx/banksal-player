@@ -179,6 +179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var volumeHudJob: Job? = null
     private var routeDebounceJob: Job? = null
     private var lastHotplugKey: String? = null
+    @Volatile
+    private var suppressAutoRouteUntilMs: Long = 0L
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -2027,9 +2029,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = transform(_ui.value.settings)
         _ui.update { it.copy(settings = next) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.saveSettings(next).onFailure { err ->
-                _ui.update { it.copy(statusMessage = err.message) }
-            }
+            BanksalNativeBridge.saveSettings(next)
+                .onSuccess { saved ->
+                    val st = BanksalNativeBridge.getPlayerState().getOrNull()
+                    _ui.update { s ->
+                        s.copy(
+                            settings = saved,
+                            player = st ?: s.player,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message) }
+                }
         }
     }
 
@@ -2113,14 +2125,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun ejectUsbDac() {
+        suppressAutoRouteUntilMs = System.currentTimeMillis() + 6000L
         viewModelScope.launch(Dispatchers.IO) {
             val st = BanksalNativeBridge.ejectUsbDac().getOrNull()
+            // Pastikan opsi Bit-Perfect juga dimatikan saat Eject Manual agar tidak langsung
+            // mengambil alih USB DAC lagi saat Play atau ketika AudioDeviceCallback terpicu.
+            val curSettings = _ui.value.settings
+            val nextSettings = if (curSettings.exclusiveBitPerfect) {
+                val updated = curSettings.copy(exclusiveBitPerfect = false)
+                BanksalNativeBridge.saveSettings(updated).getOrDefault(updated)
+            } else {
+                curSettings
+            }
+            val currentRoute = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
+            lastHotplugKey = currentRoute.profileKey
             BanksalPlaybackService.sync(getApplication())
             refreshDacDevices()
             _ui.update { s ->
                 s.copy(
+                    settings = nextSettings,
                     player = st ?: s.player,
-                    statusMessage = "USB DAC dilepas kembali ke sistem Android (Shared Audio).",
+                    statusMessage = "USB DAC dilepas ke mode Shared Android (Bit-Perfect dinonaktifkan).",
                 )
             }
         }
@@ -2249,6 +2274,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         routeDebounceJob?.cancel()
         routeDebounceJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(350)
+            if (System.currentTimeMillis() < suppressAutoRouteUntilMs) return@launch
             val route = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
             if (route.profileKey == lastHotplugKey) return@launch
             lastHotplugKey = route.profileKey

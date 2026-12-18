@@ -289,12 +289,14 @@ class BanksalPlaybackService : Service() {
         if (cmd != CMD_SYNC) {
             runAction(cmd)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Saat aplikasi ditutup sepenuhnya dari Recent Apps, lepaskan USB DAC secara sinkron
-        // (jika opsi autoEjectDacOnClose aktif) agar aplikasi lain langsung berbunyi tanpa cabut kabel.
+        // Saat aplikasi ditutup / dibersihkan dari Recent Apps, hentikan polling & musik
+        // lalu lepaskan USB DAC secara sinkron ala BitChord agar mode Shared langsung pulih.
+        pollJob?.cancel()
+        pollJob = null
         try {
             val shouldEject = BanksalNativeBridge.getSettings().getOrNull()?.autoEjectDacOnClose ?: true
             if (shouldEject) {
@@ -595,6 +597,8 @@ class BanksalPlaybackService : Service() {
     }
 
     private fun shutdownSelf() {
+        pollJob?.cancel()
+        pollJob = null
         releaseWakeLock()
         abandonAudioFocus()
         mediaSession.setPlaybackState(
@@ -602,6 +606,7 @@ class BanksalPlaybackService : Service() {
                 .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
                 .build()
         )
+        mediaSession.isActive = false
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {

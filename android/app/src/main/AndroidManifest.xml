@@ -44,7 +44,6 @@
         <service
             android:name=".service.BanksalPlaybackService"
             android:exported="false"
-            android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
