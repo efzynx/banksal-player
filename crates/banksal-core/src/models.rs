@@ -636,6 +636,26 @@ pub struct SavedAccount {
     pub active: bool,
 }
 
+/// Hasil penghapusan track Personal Vault (`POST /api/v1/me/vault/delete`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct VaultDeleteResponse {
+    #[serde(default)]
+    pub deleted: i64,
+    #[serde(default)]
+    pub used_bytes: i64,
+}
+
+/// Override metadata track lokal (dipakai saat server belum mendukung `PATCH /api/v1/me/vault/tracks/{id}`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
+pub struct TrackMetaOverride {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    #[serde(default)]
+    pub track_no: i32,
+}
+
 /// Entri file audio tersimpan lokal di cache SQLite + disk (`N06`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedTrackEntry {

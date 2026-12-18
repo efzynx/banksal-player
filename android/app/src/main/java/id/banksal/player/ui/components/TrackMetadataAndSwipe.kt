@@ -32,17 +32,22 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -445,10 +450,16 @@ fun TrackMetadataDialog(
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
+    onEditVaultMetadata: ((title: String, artist: String, album: String, trackNo: Int) -> Unit)? = null,
+    onDeleteVaultTrack: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val isEn = str.cancelBtn == "Cancel"
     val isLocal = track.scope == "local" || track.id.startsWith("local::")
+    val isVault = track.scope == "personal" && !isLocal
+    var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val resolvedPath = localFilePath?.takeIf { it.isNotBlank() }
         ?: track.id.removePrefix("local::").takeIf { track.id.startsWith("local::") }
     val bitrateKbps = when {
@@ -634,7 +645,192 @@ fun TrackMetadataDialog(
                         }
                     }
                 }
+
+                if (isVault && (onEditVaultMetadata != null || onDeleteVaultTrack != null)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onEditVaultMetadata != null) {
+                            OutlinedButton(
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, c.accentBorder),
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (isEn) "Edit Metadata" else "Edit Metadata",
+                                    color = c.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (onDeleteVaultTrack != null) {
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, c.error.copy(alpha = 0.5f)),
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = c.error, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (isEn) "Delete Vault" else "Hapus Vault",
+                                    color = c.error,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+
+    if (showEditDialog && onEditVaultMetadata != null) {
+        VaultMetadataEditDialog(
+            track = track,
+            isEnglish = isEn,
+            onDismiss = { showEditDialog = false },
+            onSave = { ti, ar, al, no ->
+                showEditDialog = false
+                onEditVaultMetadata(ti, ar, al, no)
+            },
+        )
+    }
+
+    if (showDeleteConfirm && onDeleteVaultTrack != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = if (isEn) "Delete from Personal Vault?" else "Hapus dari Vault Pribadi?",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isEn) "\"${track.title}\" will be deleted from your Personal Vault and your quota will be recalculated."
+                    else "\"${track.title}\" akan dihapus dari Personal Vault dan kuota penyimpanan Anda akan diperbarui.",
+                    color = c.soft,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteVaultTrack()
+                        onDismiss()
+                    },
+                ) {
+                    Text(if (isEn) "Delete" else "Hapus", color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun VaultMetadataEditDialog(
+    track: PlayerTrack,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (title: String, artist: String, album: String, trackNo: Int) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    var title by remember(track.id) { mutableStateOf(track.title) }
+    var artist by remember(track.id) { mutableStateOf(track.artist) }
+    var album by remember(track.id) { mutableStateOf(track.album) }
+    var trackNoDraft by remember(track.id) { mutableStateOf(if (track.trackNo > 0) track.trackNo.toString() else "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = {
+            Text(
+                text = if (isEnglish) "Edit Vault Metadata" else "Edit Metadata Vault",
+                color = c.ink,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val fieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = c.accent,
+                    unfocusedBorderColor = c.borderSolid,
+                    focusedTextColor = c.ink,
+                    unfocusedTextColor = c.ink,
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(if (isEnglish) "Title" else "Judul") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text(if (isEnglish) "Artist" else "Artis") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Album") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = trackNoDraft,
+                    onValueChange = { trackNoDraft = it.filter { ch -> ch.isDigit() } },
+                    label = { Text(if (isEnglish) "Track Number" else "Nomor Track") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val t = title.trim()
+                    if (t.isNotEmpty()) {
+                        onSave(t, artist.trim(), album.trim(), trackNoDraft.toIntOrNull() ?: 0)
+                    }
+                },
+            ) {
+                Text(if (isEnglish) "Save" else "Simpan", color = c.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEnglish) "Cancel" else "Batal", color = c.soft)
+            }
+        },
+    )
 }

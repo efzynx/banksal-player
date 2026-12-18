@@ -14,7 +14,7 @@ use crate::models::{
     AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, FavoritesResponse,
     HistoryResponse, LyricsResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
     PlaylistSummary, PlaylistsResponse, SessionResponse, StreamResponse, TokenCreatedResponse,
-    TracksPage, VaultQuota,
+    TracksPage, VaultDeleteResponse, VaultQuota,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -568,6 +568,76 @@ impl BanksalClient {
         let url = self.endpoint("/api/v1/me/vault/quota")?;
         self.send_json::<VaultQuota, ()>(Method::GET, url, None)
             .await
+    }
+
+    /// Menghapus satu atau beberapa lagu Personal Vault (`POST /api/v1/me/vault/delete`).
+    pub async fn delete_vault_tracks(
+        &self,
+        track_ids: &[String],
+        delete_file: bool,
+    ) -> Result<VaultDeleteResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            track_ids: &'a [String],
+            delete_file: bool,
+        }
+        let url = self.endpoint("/api/v1/me/vault/delete")?;
+        self.send_json(
+            Method::POST,
+            url,
+            Some(&Body {
+                track_ids,
+                delete_file,
+            }),
+        )
+        .await
+    }
+
+    /// Memperbarui metadata dasar lagu Personal Vault (`PATCH /api/v1/me/vault/tracks/{id}`).
+    /// Mengembalikan `Ok(true)` jika tersinkron ke server, atau `Ok(false)` jika server
+    /// belum menyediakan endpoint tersebut (HTTP 404/405).
+    pub async fn update_vault_track_metadata(
+        &self,
+        track_id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        track_no: i32,
+    ) -> Result<bool, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            title: &'a str,
+            artist: &'a str,
+            album: &'a str,
+            track_no: i32,
+        }
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "me", "vault", "tracks", track_id]);
+        }
+        let resp = self
+            .send_raw(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    title,
+                    artist,
+                    album,
+                    track_no,
+                }),
+            )
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(true);
+        }
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            return Ok(false);
+        }
+        Err(parse_http_error(resp, status).await)
     }
 
     /// Mengunggah berkas audio (.flac/.m4a/.alac) ke Personal Vault menggunakan protokol chunked 3-langkah:
@@ -1169,5 +1239,57 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_path);
         assert!(stages.iter().any(|&(_, _, st)| st == "uploading"));
         assert_eq!(stages.last().map(|&(_, _, st)| st), Some("processing"));
+    }
+
+    #[tokio::test]
+    async fn delete_vault_tracks_and_metadata_patch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            // 1. POST /api/v1/me/vault/delete
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut b1 = [0u8; 4096];
+            let n1 = s1.read(&mut b1).await.unwrap();
+            let req1 = String::from_utf8_lossy(&b1[..n1]);
+            assert!(req1.contains("POST /api/v1/me/vault/delete"));
+            assert!(req1.contains("v-trk-1"));
+            assert!(req1.contains("\"delete_file\":true"));
+            let body1 = r#"{"deleted":1,"used_bytes":2048}"#;
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+
+            // 2. PATCH /api/v1/me/vault/tracks/v-trk-2 -> 404 (belum didukung server)
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut b2 = [0u8; 4096];
+            let n2 = s2.read(&mut b2).await.unwrap();
+            let req2 = String::from_utf8_lossy(&b2[..n2]);
+            assert!(req2.contains("PATCH /api/v1/me/vault/tracks/v-trk-2"));
+            let body2 = r#"{"error":"not found"}"#;
+            let resp2 = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body2.len(),
+                body2
+            );
+            s2.write_all(resp2.as_bytes()).await.unwrap();
+        });
+
+        let client = BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_v".into())).unwrap();
+        let del = client
+            .delete_vault_tracks(&["v-trk-1".into()], true)
+            .await
+            .unwrap();
+        assert_eq!(del.deleted, 1);
+        assert_eq!(del.used_bytes, 2048);
+
+        let synced = client
+            .update_vault_track_metadata("v-trk-2", "Baru", "Artis", "Album", 3)
+            .await
+            .unwrap();
+        assert!(!synced);
     }
 }

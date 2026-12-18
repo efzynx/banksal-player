@@ -29,8 +29,10 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,7 +42,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,10 +67,11 @@ import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.VaultMetadataEditDialog
 import id.banksal.player.ui.theme.BanksalTheme
 
 /**
- * Halaman Profil, Statistik Mendengar Nyata, Multi-Akun & Upload Personal Vault (Fase 6).
+ * Halaman Profil, Statistik Mendengar Nyata, Multi-Akun & Vault Manager Pro (Fase 6 & 12).
  */
 @Composable
 fun ProfileScreen(
@@ -72,6 +80,9 @@ fun ProfileScreen(
     onRefresh: () -> Unit,
     onPickVaultFiles: () -> Unit,
     onDismissUpload: (String) -> Unit,
+    onRetryUpload: (String) -> Unit = {},
+    onDeleteVaultTrack: (PlayerTrack) -> Unit = {},
+    onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit = { _, _, _, _, _ -> },
     onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
     onAddAccount: () -> Unit,
     onSwitchAccount: (String) -> Unit,
@@ -87,6 +98,8 @@ fun ProfileScreen(
     val quotaRatio = if (quota.quotaBytes > 0L) {
         (quota.usedBytes.toFloat() / quota.quotaBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    var editVaultTarget by remember { mutableStateOf<PlayerTrack?>(null) }
+    var deleteVaultTarget by remember { mutableStateOf<PlayerTrack?>(null) }
 
     Column(
         modifier = Modifier
@@ -243,7 +256,108 @@ fun ProfileScreen(
                                         task = task,
                                         isEnglish = isEn,
                                         onDismiss = { onDismissUpload(task.id) },
+                                        onRetry = { onRetryUpload(task.id) },
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Vault Manager Pro (Kelola File Personal Vault) ──────────────
+            if (state.vaultTracks.isNotEmpty() || state.vaultTracksLoading) {
+                item(key = "vault_manager") {
+                    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (isEn) "Personal Vault Files (${state.vaultTracks.size})" else "Kelola Lagu Vault (${state.vaultTracks.size})",
+                                    color = c.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                if (state.vaultTracksLoading) {
+                                    CircularProgressIndicator(
+                                        color = c.vault,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                } else if (state.vaultTracks.isNotEmpty()) {
+                                    RoundIconButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isEn) "Play all vault" else "Putar semua vault",
+                                        onClick = { onPlayTracks(state.vaultTracks, 0) },
+                                        size = 32.dp,
+                                        primary = true,
+                                    )
+                                }
+                            }
+
+                            state.vaultTracks.forEachIndexed { idx, vTrack ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.base)
+                                        .clickable { onPlayTracks(state.vaultTracks, idx) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CoverThumb(
+                                        coverPath = state.coverPaths[vTrack.coverHash],
+                                        size = 38.dp,
+                                        cornerRadius = 9.dp,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = vTrack.title,
+                                            color = c.ink,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${vTrack.artist.ifBlank { "—" }} · ${vTrack.shortSpec}",
+                                            color = c.soft,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { editVaultTarget = vTrack },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = if (isEn) "Edit metadata" else "Edit metadata",
+                                            tint = c.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deleteVaultTarget = vTrack },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = if (isEn) "Delete from vault" else "Hapus dari vault",
+                                            tint = c.error,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -552,6 +666,58 @@ fun ProfileScreen(
             }
         }
     }
+
+    val editTarget = editVaultTarget
+    if (editTarget != null) {
+        VaultMetadataEditDialog(
+            track = editTarget,
+            isEnglish = isEn,
+            onDismiss = { editVaultTarget = null },
+            onSave = { ti, ar, al, no ->
+                editVaultTarget = null
+                onEditVaultMetadata(editTarget, ti, ar, al, no)
+            },
+        )
+    }
+
+    val delTarget = deleteVaultTarget
+    if (delTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteVaultTarget = null },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = if (isEn) "Delete from Personal Vault?" else "Hapus dari Vault Pribadi?",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isEn) "\"${delTarget.title}\" will be removed from your Personal Vault and your quota will update automatically."
+                    else "\"${delTarget.title}\" akan dihapus dari Personal Vault dan kuota Anda akan diperbarui otomatis.",
+                    color = c.soft,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteVaultTarget = null
+                        onDeleteVaultTrack(delTarget)
+                    },
+                ) {
+                    Text(if (isEn) "Delete" else "Hapus", color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteVaultTarget = null }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -607,6 +773,7 @@ private fun VaultUploadProgressRow(
     task: VaultUploadTask,
     isEnglish: Boolean,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val frac = task.progressFraction
@@ -673,6 +840,16 @@ private fun VaultUploadProgressRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (task.stage == UploadStage.FAILED && task.localPath.isNotBlank()) {
+                IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = if (isEnglish) "Retry upload" else "Ulangi unggah",
+                        tint = c.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
             if (task.stage == UploadStage.DONE || task.stage == UploadStage.FAILED) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {

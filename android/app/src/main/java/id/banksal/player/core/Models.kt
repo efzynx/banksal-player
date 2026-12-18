@@ -29,6 +29,21 @@ data class VaultQuota(
 )
 
 @Serializable
+data class VaultDeleteResult(
+    val deleted: Int = 0,
+    @SerialName("used_bytes") val usedBytes: Long = 0,
+)
+
+@Serializable
+data class VaultMetadataUpdateResult(
+    @SerialName("synced_to_server") val syncedToServer: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("track_no") val trackNo: Int = 0,
+)
+
+@Serializable
 data class PeqFilter(
     val enabled: Boolean = true,
     @SerialName("filter_type") val filterType: String = "peaking",
