@@ -150,8 +150,21 @@ data class PlayerTrack(
     @SerialName("replay_gain_track_db") val replayGainTrackDb: Float? = null,
     @SerialName("replay_gain_album_db") val replayGainAlbumDb: Float? = null,
 ) {
+    val isLossless: Boolean
+        get() {
+            val c = codec.trim().lowercase()
+            return c.isEmpty() || c in setOf("flac", "alac", "wav", "aiff", "aif", "dsd", "dsf", "dff", "pcm")
+        }
+
     val isHiRes: Boolean
-        get() = bitDepth >= 24 || sampleRate > 48000 || quality.contains("hi", ignoreCase = true)
+        get() = isLossless && (bitDepth > 16 || sampleRate > 48000)
+
+    val displayQualityLabel: String
+        get() = when {
+            isHiRes -> "Hi-Res Lossless"
+            isLossless -> "Lossless"
+            else -> codec.uppercase().ifBlank { quality.ifBlank { "Lossy" } }
+        }
 
     val shortSpec: String
         get() = if (bitDepth > 0 && sampleRate > 0) {
@@ -279,6 +292,7 @@ data class ProfileStatsPayload(
     @SerialName("top_album_plays") val topAlbumPlays: Long = 0,
     @SerialName("top_artists") val topArtists: List<TopArtistStat> = emptyList(),
     @SerialName("top_songs") val topSongs: List<TopSongStat> = emptyList(),
+    @SerialName("history_capped") val historyCapped: Boolean = false,
 )
 
 @Serializable
@@ -406,6 +420,7 @@ fun formatBytesPrecise(bytes: Long): String {
 
 fun formatHzKhz(hz: Int): String {
     if (hz <= 0) return "—"
+    if (hz < 1000) return "$hz kHz"
     val khz = hz / 1000.0
     val rounded = kotlin.math.round(khz)
     return if (kotlin.math.abs(khz - rounded) < 0.05) {

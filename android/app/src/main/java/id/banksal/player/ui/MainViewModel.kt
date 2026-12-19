@@ -44,7 +44,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class DockTab { BROWSE, OFFLINE, SETTINGS }
+enum class DockTab { HOME, BROWSE, OFFLINE, SETTINGS }
 enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
 enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
 enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
@@ -97,7 +97,7 @@ data class DetailSheetState(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.6.0",
+    val appVersion: String = "0.8.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val isPullRefreshing: Boolean = false,
@@ -108,7 +108,7 @@ data class MainUiState(
     val statusMessage: String? = null,
 
     // Navigasi
-    val dockTab: DockTab = DockTab.BROWSE,
+    val dockTab: DockTab = DockTab.HOME,
     val browseTab: BrowseTab = BrowseTab.TRACKS,
     val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
     val nowPlayingOpen: Boolean = false,
@@ -229,6 +229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadVaultQuota()
                     refreshCollections()
                     refreshSavedAccounts()
+                    refreshProfileData()
                 }
                 if (payload.settings.localMusicEnabled && hasAudioStoragePermission()) {
                     scanLocalMusic()
@@ -368,6 +369,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (tab == DockTab.OFFLINE) refreshOffline()
+        if (tab == DockTab.HOME) {
+            if (_ui.value.profileStats.totalPlays == 0L && _ui.value.account != null) {
+                refreshProfileData()
+            }
+        }
+    }
+
+    fun openBrowseShortcut(scope: String = "all", tab: BrowseTab = BrowseTab.TRACKS, subtab: CollectionsSubtab? = null) {
+        _ui.update {
+            it.copy(
+                dockTab = DockTab.BROWSE,
+                browseTab = tab,
+                scope = scope,
+                detailSheet = null,
+                collectionsSubtab = subtab ?: it.collectionsSubtab,
+            )
+        }
+        rebuildVisibleLibrary()
+        if (scope == "local") {
+            if (_ui.value.localTracks.isEmpty() && _ui.value.settings.localMusicEnabled && hasAudioStoragePermission()) {
+                scanLocalMusic()
+            }
+        } else {
+            loadServerLibrary()
+        }
+        if (tab == BrowseTab.COLLECTIONS) {
+            refreshCollections()
+        }
     }
 
     fun setBrowseTab(tab: BrowseTab) {
@@ -619,6 +648,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pullToRefresh(tab: DockTab) {
         _ui.update { it.copy(isPullRefreshing = true) }
         when (tab) {
+            DockTab.HOME -> {
+                refreshLibrary()
+                refreshProfileData()
+            }
             DockTab.BROWSE -> refreshLibrary()
             DockTab.OFFLINE -> refreshOffline()
             DockTab.SETTINGS -> refreshDacDevices()

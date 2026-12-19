@@ -53,12 +53,18 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -139,69 +145,101 @@ fun BrowseScreen(
     val focusManager = LocalFocusManager.current
     val curTrack = state.player.currentTrack
     val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
-    var scopeMenuExpanded by remember { mutableStateOf(false) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
 
-    val scopeLabel = when (state.scope) {
-        "local" -> str.scopeLocalShort
-        "global" -> str.scopeGlobalShort
-        "personal" -> str.scopeVaultShort
-        else -> str.scopeAllShort
-    }
-    val scopeFiltered = state.scope != "all"
+    val hasActiveFilter = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
     val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Bar Pencarian
+        // Baris 1 Ringkas: Pencarian + 1 Tombol Popup Filter/Sort/Hi-Res
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(c.lowest)
-                .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
-                .padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Search, contentDescription = null, tint = c.placeholder, modifier = Modifier.size(18.dp))
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (state.searchQuery.isEmpty()) {
-                    Text(str.searchPlaceholder, color = c.placeholder, fontSize = 13.sp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.lowest)
+                    .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = c.placeholder, modifier = Modifier.size(18.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (state.searchQuery.isEmpty()) {
+                        Text(str.searchPlaceholder, color = c.placeholder, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchChanged,
+                        singleLine = true,
+                        textStyle = TextStyle(color = c.ink, fontSize = 13.sp),
+                        cursorBrush = SolidColor(c.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                onCommitSearchHistory(state.searchQuery)
+                                focusManager.clearFocus()
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused },
+                    )
                 }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChanged,
-                    singleLine = true,
-                    textStyle = TextStyle(color = c.ink, fontSize = 13.sp),
-                    cursorBrush = SolidColor(c.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            onCommitSearchHistory(state.searchQuery)
-                            focusManager.clearFocus()
-                        },
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { searchFocused = it.isFocused },
-                )
+                if (state.searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Bersihkan pencarian",
+                        tint = c.soft,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { onSearchChanged("") },
+                    )
+                }
             }
-            if (state.searchQuery.isNotEmpty()) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Bersihkan pencarian",
-                    tint = c.soft,
+
+            if (state.detailSheet == null && state.browseTab != BrowseTab.COLLECTIONS) {
+                Box(
                     modifier = Modifier
-                        .size(18.dp)
-                        .clickable { onSearchChanged("") },
-                )
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (hasActiveFilter) scopeAccent.copy(alpha = 0.14f) else c.lowest)
+                        .border(
+                            width = 1.dp,
+                            color = if (hasActiveFilter) scopeAccent.copy(alpha = 0.6f) else c.borderSolid,
+                            shape = RoundedCornerShape(13.dp),
+                        )
+                        .clickable { showFilterSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Filter & Urutkan",
+                        tint = if (hasActiveFilter) scopeAccent else c.soft,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    if (hasActiveFilter) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(7.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(scopeAccent),
+                        )
+                    }
+                }
             }
         }
 
@@ -361,86 +399,6 @@ fun BrowseScreen(
                 }
             }
 
-            if (state.browseTab != BrowseTab.COLLECTIONS) {
-                // Compact Interactive Scope Filter Dropdown
-                Box {
-                Row(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (scopeFiltered) scopeAccent.copy(alpha = 0.14f) else c.lowest)
-                        .border(
-                            width = 1.dp,
-                            color = if (scopeFiltered) scopeAccent.copy(alpha = 0.65f) else c.borderSolid,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        .clickable { scopeMenuExpanded = true }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FilterList,
-                        contentDescription = "Filter sumber",
-                        tint = if (scopeFiltered) scopeAccent else c.soft,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = scopeLabel,
-                        color = if (scopeFiltered) scopeAccent else c.ink,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = if (scopeFiltered) scopeAccent else c.placeholder,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = scopeMenuExpanded,
-                    onDismissRequest = { scopeMenuExpanded = false },
-                    containerColor = c.surface,
-                ) {
-                    listOf(
-                        "all" to str.scopeAllFull,
-                        "local" to str.scopeLocalFull,
-                        "global" to str.scopeGlobalFull,
-                        "personal" to str.scopeVaultFull,
-                    ).forEach { (key, title) ->
-                        val active = state.scope == key
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = title,
-                                    color = if (active) c.accent else c.ink,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            },
-                            trailingIcon = if (active) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = c.accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            } else null,
-                            onClick = {
-                                scopeMenuExpanded = false
-                                onScopeChanged(key)
-                            },
-                        )
-                    }
-                }
-            }
-            }
-
             if (state.browseTab != BrowseTab.COLLECTIONS && state.visibleTracks.isNotEmpty()) {
                 RoundIconButton(
                     icon = Icons.Rounded.PlayArrow,
@@ -452,145 +410,20 @@ fun BrowseScreen(
             }
         }
 
-        // Baris Sorting & Filter Kualitas Hi-Res untuk Tracks / Albums
-        if (state.browseTab == BrowseTab.TRACKS || state.browseTab == BrowseTab.ALBUMS) {
-            val sortLabel = when (state.sortMode) {
-                BrowseSortMode.DEFAULT -> str.sortDefaultLabel
-                BrowseSortMode.TITLE_ASC -> str.sortTitleAzLabel
-                BrowseSortMode.ARTIST_ASC -> str.sortArtistAzLabel
-                BrowseSortMode.YEAR_DESC -> str.sortYearDescLabel
-                BrowseSortMode.QUALITY_DESC -> str.sortQualityDescLabel
-            }
-            val sortActive = state.sortMode != BrowseSortMode.DEFAULT
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sortActive) c.accentSoft else c.lowest)
-                            .border(
-                                width = 1.dp,
-                                color = if (sortActive) c.accentBorder else c.border,
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            .clickable { sortMenuExpanded = true }
-                            .padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Sort,
-                            contentDescription = "Urutkan",
-                            tint = if (sortActive) c.accent else c.soft,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = sortLabel,
-                            color = if (sortActive) c.accent else c.ink,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = if (sortActive) c.accent else c.placeholder,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false },
-                        containerColor = c.surface,
-                    ) {
-                        listOf(
-                            BrowseSortMode.DEFAULT to str.sortDefaultLabel,
-                            BrowseSortMode.TITLE_ASC to str.sortTitleAzLabel,
-                            BrowseSortMode.ARTIST_ASC to str.sortArtistAzLabel,
-                            BrowseSortMode.YEAR_DESC to str.sortYearDescLabel,
-                            BrowseSortMode.QUALITY_DESC to str.sortQualityDescLabel,
-                        ).forEach { (mode, title) ->
-                            val selected = state.sortMode == mode
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = title,
-                                        color = if (selected) c.accent else c.ink,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                },
-                                trailingIcon = if (selected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = c.accent,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    onSortModeChanged(mode)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // Filter Cepat Hi-Res 24-bit
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (state.hiResOnly) c.vaultSoft else c.lowest)
-                        .border(
-                            width = 1.dp,
-                            color = if (state.hiResOnly) c.vaultBorder else c.border,
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                        .clickable { onToggleHiResOnly() }
-                        .padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.HighQuality,
-                        contentDescription = null,
-                        tint = if (state.hiResOnly) c.vault else c.soft,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = str.hiResFilterLabel,
-                        color = if (state.hiResOnly) c.vault else c.soft,
-                        fontSize = 11.sp,
-                        fontWeight = if (state.hiResOnly) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                val countLabel = if (state.browseTab == BrowseTab.TRACKS) {
-                    str.songsCount(state.visibleTracks.size)
-                } else {
-                    str.albumsCount(state.visibleAlbums.size)
-                }
-                Text(
-                    text = countLabel,
-                    color = c.placeholder,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
+        if (showFilterSheet) {
+            BrowseFilterPopupDialog(
+                state = state,
+                isEnglish = isEn,
+                onDismiss = { showFilterSheet = false },
+                onScopeChanged = onScopeChanged,
+                onSortModeChanged = onSortModeChanged,
+                onToggleHiResOnly = onToggleHiResOnly,
+                onResetAll = {
+                    onScopeChanged("all")
+                    onSortModeChanged(BrowseSortMode.DEFAULT)
+                    if (state.hiResOnly) onToggleHiResOnly()
+                },
+            )
         }
 
         if (state.libraryLoading && state.visibleTracks.isEmpty() && state.visibleAlbums.isEmpty()) {
@@ -730,6 +563,179 @@ fun BrowseScreen(
             }
         }
     }
+}
+
+@Composable
+private fun BrowseFilterPopupDialog(
+    state: MainUiState,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onScopeChanged: (String) -> Unit,
+    onSortModeChanged: (BrowseSortMode) -> Unit,
+    onToggleHiResOnly: () -> Unit,
+    onResetAll: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    val hasActive = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isEnglish) "Filter & Sort" else "Filter & Urutkan",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+                if (hasActive) {
+                    Text(
+                        text = if (isEnglish) "Reset" else "Atur ulang",
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onResetAll)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Sumber Pustaka
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isEnglish) "SOURCE" else "SUMBER PUSTAKA",
+                        color = c.placeholder,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    val scopeOptions = listOf(
+                        "all" to str.scopeAllShort,
+                        "local" to str.scopeLocalShort,
+                        "global" to str.scopeGlobalShort,
+                        "personal" to str.scopeVaultShort,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        scopeOptions.forEach { (key, label) ->
+                            val active = state.scope == key
+                            val tint = if (key == "local" || key == "personal") c.vault else c.accent
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) tint.copy(alpha = 0.14f) else c.base)
+                                    .border(
+                                        1.dp,
+                                        if (active) tint.copy(alpha = 0.65f) else c.border,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onScopeChanged(key) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) tint else c.soft,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+
+                // Urutkan
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isEnglish) "SORT BY" else "URUTKAN",
+                        color = c.placeholder,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    listOf(
+                        BrowseSortMode.DEFAULT to str.sortDefaultLabel,
+                        BrowseSortMode.TITLE_ASC to str.sortTitleAzLabel,
+                        BrowseSortMode.ARTIST_ASC to str.sortArtistAzLabel,
+                        BrowseSortMode.YEAR_DESC to str.sortYearDescLabel,
+                        BrowseSortMode.QUALITY_DESC to str.sortQualityDescLabel,
+                    ).forEach { (mode, label) ->
+                        val active = state.sortMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .clickable { onSortModeChanged(mode) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) c.accent else c.ink,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                            if (active) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+
+                // Toggle Hi-Res Lossless Asli
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = str.hiResFilterLabel,
+                            color = c.ink,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isEnglish) "True lossless >16-bit or >48 kHz only" else "Hanya lossless asli >16-bit atau >48 kHz",
+                            color = c.soft,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.hiResOnly,
+                        onCheckedChange = { onToggleHiResOnly() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = c.onPrimary,
+                            checkedTrackColor = c.vault,
+                        ),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEnglish) "Done" else "Selesai", color = c.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
 }
 
 @Composable

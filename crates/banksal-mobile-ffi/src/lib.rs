@@ -66,6 +66,7 @@ struct ProfileStatsPayload {
     top_album_plays: i64,
     top_artists: Vec<TopArtistStat>,
     top_songs: Vec<TopSongStat>,
+    history_capped: bool,
 }
 
 struct MobileCore {
@@ -1904,6 +1905,7 @@ pub fn op_get_profile_stats() -> String {
     };
 
     let total_plays = items.len() as i64;
+    let history_capped = total_plays >= 200;
     if total_plays == 0 {
         return ok_json(ProfileStatsPayload::default());
     }
@@ -2003,6 +2005,7 @@ pub fn op_get_profile_stats() -> String {
         top_album_plays,
         top_artists,
         top_songs,
+        history_capped,
     })
 }
 

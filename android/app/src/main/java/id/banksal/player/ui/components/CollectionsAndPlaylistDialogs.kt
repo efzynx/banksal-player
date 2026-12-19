@@ -45,6 +45,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,7 +104,9 @@ fun CollectionsTabContent(
     val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
 
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showSyncDialog by remember { mutableStateOf(false) }
     var deleteConfirmTarget by remember { mutableStateOf<PlaylistSummary?>(null) }
+    val hasAnySync = state.autoSyncFavorites || state.autoSyncPlaylistIds.isNotEmpty()
 
     val q = state.searchQuery.trim()
     val filteredFavs = remember(state.favoriteTracks, q) {
@@ -171,6 +175,14 @@ fun CollectionsTabContent(
                 }
             }
 
+            RoundIconButton(
+                icon = Icons.Rounded.Sync,
+                contentDescription = if (isEn) "Auto-Sync settings" else "Pengaturan Auto-Sync",
+                onClick = { showSyncDialog = true },
+                size = 34.dp,
+                primary = hasAnySync,
+            )
+
             if (state.collectionsSubtab == CollectionsSubtab.PLAYLISTS) {
                 RoundIconButton(
                     icon = Icons.Rounded.Add,
@@ -187,12 +199,6 @@ fun CollectionsTabContent(
                     size = 34.dp,
                 )
                 RoundIconButton(
-                    icon = Icons.Rounded.Download,
-                    contentDescription = if (isEn) "Save all offline" else "Simpan semua offline",
-                    onClick = { onBatchDownloadOffline(filteredFavs) },
-                    size = 34.dp,
-                )
-                RoundIconButton(
                     icon = Icons.Rounded.PlayArrow,
                     contentDescription = if (isEn) "Play favorites" else "Putar favorit",
                     onClick = { onPlayTracks(filteredFavs, 0) },
@@ -202,98 +208,107 @@ fun CollectionsTabContent(
             }
         }
 
-        // Baris Kontrol Auto-Sync Offline (Favorit & Playlist, opsi Hanya Wi-Fi + Bersihkan)
-        val hasAnySync = state.autoSyncFavorites || state.autoSyncPlaylistIds.isNotEmpty()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (state.collectionsSubtab == CollectionsSubtab.FAVORITES) {
-                val favSync = state.autoSyncFavorites
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (favSync) c.vaultSoft else c.lowest)
-                        .border(1.dp, if (favSync) c.vaultBorder else c.border, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleAutoSyncFavorites)
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = null,
-                        tint = if (favSync) c.vault else c.soft,
-                        modifier = Modifier.size(14.dp),
-                    )
+        if (showSyncDialog) {
+            AlertDialog(
+                onDismissRequest = { showSyncDialog = false },
+                containerColor = c.surface,
+                title = {
                     Text(
-                        text = if (isEn) "Auto-Sync" else "Auto-Sync",
-                        color = if (favSync) c.vault else c.soft,
-                        fontSize = 11.sp,
-                        fontWeight = if (favSync) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        text = if (isEn) "Offline Auto-Sync" else "Auto-Sync Offline",
+                        color = c.ink,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
                     )
-                }
-            }
-            if (hasAnySync) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (state.autoSyncWifiOnly) c.accentSoft else c.lowest)
-                        .border(1.dp, if (state.autoSyncWifiOnly) c.accentBorder else c.border, RoundedCornerShape(10.dp))
-                        .clickable { onSetAutoSyncWifiOnly(!state.autoSyncWifiOnly) }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wifi,
-                        contentDescription = null,
-                        tint = if (state.autoSyncWifiOnly) c.accent else c.soft,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (isEn) "Wi-Fi Only" else "Hanya Wi-Fi",
-                        color = if (state.autoSyncWifiOnly) c.accent else c.soft,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (state.autoSyncCleanupRemoved) c.errorBg.copy(alpha = 0.22f) else c.lowest)
-                        .border(1.dp, if (state.autoSyncCleanupRemoved) c.error.copy(alpha = 0.45f) else c.border, RoundedCornerShape(10.dp))
-                        .clickable { onSetAutoSyncCleanupRemoved(!state.autoSyncCleanupRemoved) }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        tint = if (state.autoSyncCleanupRemoved) c.error else c.soft,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (isEn) "Auto-Clean" else "Bersihkan",
-                        color = if (state.autoSyncCleanupRemoved) c.error else c.soft,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = if (isEn) "Sync Now" else "Sinkron",
-                    color = c.vault,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRunAutoSyncNow)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(if (isEn) "Sync Favorites" else "Sinkronkan Favorit", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Auto-download liked tracks" else "Unduh otomatis lagu favorit", color = c.soft, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = state.autoSyncFavorites,
+                                onCheckedChange = { onToggleAutoSyncFavorites() },
+                                colors = SwitchDefaults.colors(checkedThumbColor = c.onPrimary, checkedTrackColor = c.vault),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(if (isEn) "Wi-Fi Only" else "Hanya Wi-Fi", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Skip mobile data downloads" else "Hemat kuota seluler", color = c.soft, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = state.autoSyncWifiOnly,
+                                onCheckedChange = onSetAutoSyncWifiOnly,
+                                colors = SwitchDefaults.colors(checkedThumbColor = c.onPrimary, checkedTrackColor = c.accent),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(if (isEn) "Auto-Clean Removed" else "Bersihkan Otomatis", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(if (isEn) "Remove tracks dropped from sync" else "Hapus lagu yang keluar dari daftar sync", color = c.soft, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = state.autoSyncCleanupRemoved,
+                                onCheckedChange = onSetAutoSyncCleanupRemoved,
+                                colors = SwitchDefaults.colors(checkedThumbColor = c.onPrimary, checkedTrackColor = c.error),
+                            )
+                        }
+                        if (filteredFavs.isNotEmpty() && state.collectionsSubtab == CollectionsSubtab.FAVORITES) {
+                            OutlinedButton(
+                                onClick = {
+                                    showSyncDialog = false
+                                    onBatchDownloadOffline(filteredFavs)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(11.dp),
+                                border = BorderStroke(1.dp, c.vaultBorder),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, tint = c.vault, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isEn) "Save All Favorites Offline" else "Simpan Semua Favorit Offline",
+                                    color = c.vault,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showSyncDialog = false
+                            if (hasAnySync) onRunAutoSyncNow()
+                        },
+                    ) {
+                        Text(
+                            text = if (hasAnySync) (if (isEn) "Sync Now" else "Sinkron Sekarang") else (if (isEn) "Done" else "Selesai"),
+                            color = c.vault,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSyncDialog = false }) {
+                        Text(if (isEn) "Close" else "Tutup", color = c.soft)
+                    }
+                },
+            )
         }
 
         if (state.collectionsLoading && filteredFavs.isEmpty() && filteredPlaylists.isEmpty()) {

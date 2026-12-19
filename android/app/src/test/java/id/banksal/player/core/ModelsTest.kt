@@ -70,4 +70,29 @@ class ModelsTest {
         assertEquals("Setelan", idStr.navSettings)
         assertEquals("Settings", enStr.navSettings)
     }
+
+    @Test
+    fun lossyAacWithHighQualityIsNeverHiRes() {
+        val aac = PlayerTrack(
+            codec = "aac",
+            container = "mp4",
+            quality = "HIGH",
+            bitDepth = 0,
+            sampleRate = 0,
+            bitrate = 141_000,
+        )
+        assertEquals(false, aac.isLossless)
+        assertEquals(false, aac.isHiRes)
+        assertEquals("AAC", aac.displayQualityLabel)
+
+        val flacCd = PlayerTrack(codec = "flac", bitDepth = 16, sampleRate = 44100, quality = "LOSSLESS")
+        assertTrue(flacCd.isLossless)
+        assertEquals(false, flacCd.isHiRes)
+        assertEquals("Lossless", flacCd.displayQualityLabel)
+
+        val flacHi = PlayerTrack(codec = "flac", bitDepth = 24, sampleRate = 96000, quality = "LOSSLESS")
+        assertTrue(flacHi.isLossless)
+        assertTrue(flacHi.isHiRes)
+        assertEquals("Hi-Res Lossless", flacHi.displayQualityLabel)
+    }
 }

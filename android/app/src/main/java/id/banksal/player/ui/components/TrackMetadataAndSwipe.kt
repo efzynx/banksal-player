@@ -467,11 +467,7 @@ fun TrackMetadataDialog(
         track.sizeBytes > 0 && track.durationMs > 0 -> "${((track.sizeBytes * 8 * 1000) / track.durationMs + 500) / 1000} kbps"
         else -> "—"
     }
-    val qualityLabel = when {
-        track.isHiRes -> "Hi-Res Lossless"
-        track.codec.lowercase() in setOf("flac", "alac", "wav", "aiff", "pcm", "") -> "Lossless"
-        else -> track.codec.uppercase()
-    }
+    val qualityLabel = track.displayQualityLabel
     val sampleSpec = buildString {
         if (track.bitDepth > 0) append("${track.bitDepth}-bit / ")
         append(if (track.sampleRate > 0) formatHzKhz(track.sampleRate) else "—")
