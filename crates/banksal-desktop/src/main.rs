@@ -7,13 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use banksal_core::{
     audio::format_hz_khz,
+    eq::{parse_autoeq_txt, EqConfig},
     lyrics::{
         clean_lyric_lines, clean_plain_lyrics, fetch_lyrics_from_provider, fetch_online_lyrics,
     },
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
-    LocalStore, LyricLine, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary,
-    ProfileStatsResponse, SavedAccount, ThemeMode, TrackMetaOverride, UserInfo, VaultQuota,
-    normalize_tier,
+    LocalStore, LyricLine, OutputDeviceProfile, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack,
+    PlaylistSummary, ProfileStatsResponse, SavedAccount, ThemeMode, TrackMetaOverride, UserInfo,
+    VaultQuota, normalize_tier,
 };
 mod media;
 mod tray;
@@ -175,6 +176,7 @@ impl AppState {
         audio.set_stream_cache_prefetch_secs(settings.stream_prefetch_secs);
         audio.set_stream_cache_max_mb(settings.stream_cache_max_mb);
         audio.set_replay_gain_bypass_bit_perfect(settings.replay_gain_bypass_bit_perfect);
+        audio.set_eq_config(eq_config_from_settings(&settings));
         let media = OsMediaController::start(window, |cmd| post_ui(UiMsg::OsMedia(cmd)));
         let tray = TrayController::spawn(
             &rt,
@@ -1881,6 +1883,147 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
+        ui.on_eq_toggled(move |enabled| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.settings.eq_enabled = enabled;
+            s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+            let _ = s.store.save_settings(&s.settings);
+            u.set_eq_enabled(enabled);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_eq_preset_cycled(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let presets = ["flat", "harman", "warm_vocal", "bass_boost", "acoustic"];
+            let mut s = st.borrow_mut();
+            let idx = presets
+                .iter()
+                .position(|p| *p == s.settings.eq_preset)
+                .unwrap_or(0);
+            let next = presets[(idx + 1) % presets.len()];
+            if let Some((preamp, bands)) = EqConfig::preset_gains(next) {
+                s.settings.eq_preset = next.to_string();
+                s.settings.eq_preamp_db = preamp;
+                s.settings.eq_bands = bands;
+                s.settings.eq_mode = "geq".to_string();
+                s.settings.eq_enabled = true;
+                s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+                let _ = s.store.save_settings(&s.settings);
+                u.set_eq_enabled(true);
+                u.set_eq_preset_label(next.to_uppercase().replace('_', " ").into());
+                u.set_profile_status(format!("EQ preset: {next}").into());
+                u.set_status_text(format!("EQ preset: {next}").into());
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_crossfeed_toggled(move |enabled| {
+            let mut s = st.borrow_mut();
+            s.settings.crossfeed_enabled = enabled;
+            s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_balance_step(move |delta| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.settings.balance_lr_db = (s.settings.balance_lr_db + delta as f32 * 0.5)
+                .clamp(-12.0, 12.0);
+            s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+            let _ = s.store.save_settings(&s.settings);
+            u.set_balance_lr_db(s.settings.balance_lr_db);
+            u.set_status_text(format!("Balance L/R: {:+.1} dB", s.settings.balance_lr_db).into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_import_autoeq(move |path| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let path = path.trim().to_string();
+            if path.is_empty() {
+                u.set_status_text("Path berkas AutoEQ .txt wajib diisi.".into());
+                return;
+            }
+            let raw = match std::fs::read_to_string(&path) {
+                Ok(raw) => raw,
+                Err(err) => {
+                    u.set_status_text(format!("Gagal membaca AutoEQ: {err}").into());
+                    return;
+                }
+            };
+            let fallback = std::path::Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("AutoEQ");
+            let parsed = parse_autoeq_txt(&raw, fallback);
+            if parsed.filters.is_empty() {
+                u.set_status_text("Tidak ada filter PEQ yang terbaca.".into());
+                return;
+            }
+            let mut s = st.borrow_mut();
+            s.settings.eq_enabled = true;
+            s.settings.eq_mode = "peq".to_string();
+            s.settings.peq_profile_name = parsed.name.clone();
+            s.settings.eq_preamp_db = parsed.preamp_db;
+            s.settings.peq_filters = parsed.filters.clone();
+            s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+            let _ = s.store.save_settings(&s.settings);
+            u.set_eq_enabled(true);
+            u.set_eq_mode("peq".into());
+            u.set_peq_profile_name(parsed.name.clone().into());
+            u.set_profile_status(format!("AutoEQ dimuat: {} ({} filter)", parsed.name, parsed.filters.len()).into());
+            u.set_status_text(format!("AutoEQ dimuat: {} ({} filter)", parsed.name, parsed.filters.len()).into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_save_output_profile(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let s = st.borrow();
+            let key = if !s.settings.direct_dac_device.trim().is_empty() && s.settings.direct_dac_device != "auto" {
+                format!("dac:{}", s.settings.direct_dac_device)
+            } else if !s.settings.output_device.trim().is_empty() {
+                format!("out:{}", s.settings.output_device)
+            } else {
+                "default".to_string()
+            };
+            let display = if s.settings.output_device.trim().is_empty() {
+                "Default Output".to_string()
+            } else {
+                s.settings.output_device.clone()
+            };
+            let mut profile = OutputDeviceProfile::default_for(&key, &display, "desktop");
+            profile.exclusive_bit_perfect = s.settings.exclusive_bit_perfect;
+            profile.bit_perfect_app_volume = s.settings.bit_perfect_app_volume;
+            profile.eq_enabled = s.settings.eq_enabled;
+            profile.eq_preset = s.settings.eq_preset.clone();
+            match s.store.upsert_output_profile(profile) {
+                Ok(_) => {
+                    u.set_profile_status("Profil output tersimpan.".into());
+                    u.set_status_text("Profil output tersimpan.".into());
+                }
+                Err(err) => u.set_status_text(format!("Gagal simpan profil output: {err}").into()),
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
         ui.on_refresh_vault(move || {
             let Some(u) = ui_w.upgrade() else { return };
             load_library_and_profile(&u, &st);
@@ -2165,6 +2308,20 @@ fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: Sa
     );
         refresh_accounts_and_cache_ui(ui, &state.borrow());
         load_library_and_profile(ui, state);
+    }
+}
+
+fn eq_config_from_settings(s: &AppSettings) -> EqConfig {
+    EqConfig {
+        enabled: s.eq_enabled,
+        mode: s.eq_mode.clone(),
+        preset: s.eq_preset.clone(),
+        preamp_db: s.eq_preamp_db,
+        bands: s.eq_bands,
+        peq_filters: s.peq_filters.clone(),
+        balance_lr_db: s.balance_lr_db,
+        crossfeed_enabled: s.crossfeed_enabled,
+        crossfeed_level: s.crossfeed_level,
     }
 }
 
@@ -3180,6 +3337,14 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
         )
         .into(),
     );
+    ui.set_eq_enabled(state.settings.eq_enabled);
+    ui.set_eq_mode(state.settings.eq_mode.clone().into());
+    ui.set_eq_preset_label(
+        state.settings.eq_preset.to_uppercase().replace('_', " ").into(),
+    );
+    ui.set_peq_profile_name(state.settings.peq_profile_name.clone().into());
+    ui.set_crossfeed_enabled(state.settings.crossfeed_enabled);
+    ui.set_balance_lr_db(state.settings.balance_lr_db);
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);
     ui.set_depth_aura(state.settings.depth_aura);
