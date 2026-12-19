@@ -1,5 +1,6 @@
 name: Build & Test BANKSAL Player
 
+# `beta` is the active integration branch; `main` is the stable release branch.
 on:
   push:
     branches: [main, beta]
