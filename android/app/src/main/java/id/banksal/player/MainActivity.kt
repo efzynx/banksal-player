@@ -67,7 +67,9 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -108,6 +110,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.UsbDacHotplugManager
+import id.banksal.player.ui.BrowseTab
+import id.banksal.player.ui.CollectionsSubtab
 import id.banksal.player.ui.DockTab
 import id.banksal.player.ui.DownloadStage
 import id.banksal.player.ui.MainUiState
@@ -118,6 +122,7 @@ import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.TrackMetadataDialog
 import id.banksal.player.ui.screens.BrowseScreen
+import id.banksal.player.ui.screens.HomeScreen
 import id.banksal.player.ui.screens.LoginScreen
 import id.banksal.player.ui.screens.NowPlayingSheet
 import id.banksal.player.ui.screens.OfflineScreen
@@ -453,6 +458,7 @@ private fun BanksalRootApp(
     }
 
     val headerTitle = when (state.dockTab) {
+        DockTab.HOME -> str.navHome
         DockTab.BROWSE -> str.navBrowse
         DockTab.OFFLINE -> str.navOffline
         DockTab.SETTINGS -> when (state.settingsSubpage) {
@@ -467,6 +473,7 @@ private fun BanksalRootApp(
         }
     }
     val headerSubtitle = when (state.dockTab) {
+        DockTab.HOME -> state.account?.let { "${it.username} · ${it.tier.uppercase()}" } ?: "v${state.appVersion}"
         DockTab.BROWSE -> "${str.songsCount(state.visibleTracks.size)} · ${str.albumsCount(state.visibleAlbums.size)}"
         DockTab.OFFLINE -> str.savedTracksCount(state.offlineEntries.size)
         DockTab.SETTINGS -> "v${state.appVersion} · ${state.account?.tier.orEmpty()}"
@@ -810,6 +817,33 @@ private fun BanksalRootApp(
                 modifier = Modifier.weight(1f),
             ) {
                 when (state.dockTab) {
+                    DockTab.HOME -> HomeScreen(
+                        state = state,
+                        bottomPadding = if (state.player.currentTrack != null) 168.dp else 96.dp,
+                        onOpenNowPlaying = { vm.setNowPlayingOpen(true) },
+                        onTogglePlay = vm::togglePlay,
+                        onOpenFavorites = {
+                            vm.openBrowseShortcut(
+                                scope = "all",
+                                tab = BrowseTab.COLLECTIONS,
+                                subtab = CollectionsSubtab.FAVORITES,
+                            )
+                        },
+                        onOpenOffline = { vm.setDockTab(DockTab.OFFLINE) },
+                        onOpenVault = { vm.openBrowseShortcut(scope = "personal", tab = BrowseTab.TRACKS) },
+                        onOpenLocal = { vm.openBrowseShortcut(scope = "local", tab = BrowseTab.TRACKS) },
+                        onOpenPipelineSettings = {
+                            vm.setDockTab(DockTab.SETTINGS)
+                            vm.setSettingsSubpage(SettingsSubpage.PIPELINE)
+                        },
+                        onOpenAlbum = { album ->
+                            vm.openBrowseShortcut(scope = album.scope.ifBlank { "all" }, tab = BrowseTab.ALBUMS)
+                            vm.openAlbum(album)
+                        },
+                        onPlayTracks = vm::playTracks,
+                        onInspectTrack = vm::inspectTrack,
+                    )
+
                     DockTab.BROWSE -> BrowseScreen(
                         state = state,
                         bottomPadding = if (state.player.currentTrack != null) 168.dp else 96.dp,
@@ -1200,8 +1234,15 @@ private fun FloatingBottomDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            DockKeycapItem(
+                icon = Icons.Rounded.Home,
+                label = str.navHome,
+                active = activeTab == DockTab.HOME,
+                onClick = { onSelect(DockTab.HOME) },
+                modifier = Modifier.weight(1f),
+            )
             DockKeycapItem(
                 icon = Icons.Rounded.LibraryMusic,
                 label = str.navBrowse,

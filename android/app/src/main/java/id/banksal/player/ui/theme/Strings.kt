@@ -8,6 +8,7 @@ import java.util.Locale
 data class BanksalStrings(
     val isIndonesian: Boolean,
     // Dock & Header
+    val navHome: String,
     val navBrowse: String,
     val navOffline: String,
     val navSettings: String,
@@ -228,6 +229,7 @@ data class BanksalStrings(
 
 val IndonesianStrings = BanksalStrings(
     isIndonesian = true,
+    navHome = "Beranda",
     navBrowse = "Jelajah",
     navOffline = "Offline",
     navSettings = "Setelan",
@@ -436,6 +438,7 @@ val IndonesianStrings = BanksalStrings(
 
 val EnglishStrings = BanksalStrings(
     isIndonesian = false,
+    navHome = "Home",
     navBrowse = "Browse",
     navOffline = "Offline",
     navSettings = "Settings",
