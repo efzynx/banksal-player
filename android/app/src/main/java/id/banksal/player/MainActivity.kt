@@ -1158,7 +1158,7 @@ private fun BanksalRootApp(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 68.dp),
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),

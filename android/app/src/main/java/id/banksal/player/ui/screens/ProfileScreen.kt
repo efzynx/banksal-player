@@ -1173,8 +1173,8 @@ private fun VaultManagerContent(
     }
 
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
-    var collapsedArtists by remember { mutableStateOf(setOf<String>()) }
-    var collapsedAlbums by remember { mutableStateOf(setOf<String>()) }
+    var expandedArtists by remember { mutableStateOf(setOf<String>()) }
+    var expandedAlbums by remember { mutableStateOf(setOf<String>()) }
     var bulkVisibility by remember { mutableStateOf("private") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var editTrack by remember { mutableStateOf<PlayerTrack?>(null) }
@@ -1484,7 +1484,7 @@ private fun VaultManagerContent(
             }
         } else {
             groups.forEach { artistGroup ->
-                val artistExpanded = artistGroup.artist !in collapsedArtists
+                val artistExpanded = artistGroup.artist in expandedArtists
                 val artistIds = artistGroup.tracks.map { it.id }
                 val artistAllSelected = artistIds.isNotEmpty() && artistIds.all { it in selectedIds }
                 val singleAlbum = artistGroup.albums.singleOrNull()
@@ -1518,10 +1518,10 @@ private fun VaultManagerContent(
                             }
                         },
                         onToggleExpand = {
-                            collapsedArtists = if (artistExpanded) {
-                                collapsedArtists + artistGroup.artist
+                            expandedArtists = if (artistExpanded) {
+                                expandedArtists - artistGroup.artist
                             } else {
-                                collapsedArtists - artistGroup.artist
+                                expandedArtists + artistGroup.artist
                             }
                         },
                     )
@@ -1530,7 +1530,7 @@ private fun VaultManagerContent(
                     val showAlbumHeaders = artistGroup.albums.size > 1
                     artistGroup.albums.forEach { albumGroup ->
                         val albumKey = "${artistGroup.artist}\u0000${albumGroup.album}"
-                        val albumExpanded = !showAlbumHeaders || albumKey !in collapsedAlbums
+                        val albumExpanded = !showAlbumHeaders || albumKey in expandedAlbums
                         val albumIds = albumGroup.tracks.map { it.id }
                         val albumAllSelected = albumIds.isNotEmpty() && albumIds.all { it in selectedIds }
                         if (showAlbumHeaders) {
@@ -1552,10 +1552,10 @@ private fun VaultManagerContent(
                                         }
                                     },
                                     onToggleExpand = {
-                                        collapsedAlbums = if (albumExpanded) {
-                                            collapsedAlbums + albumKey
+                                        expandedAlbums = if (albumExpanded) {
+                                            expandedAlbums - albumKey
                                         } else {
-                                            collapsedAlbums - albumKey
+                                            expandedAlbums + albumKey
                                         }
                                     },
                                 )
