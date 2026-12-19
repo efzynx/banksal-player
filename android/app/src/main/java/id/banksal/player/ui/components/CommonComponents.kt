@@ -9,7 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +105,7 @@ fun PillChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RoundIconButton(
     icon: ImageVector,
@@ -113,6 +116,7 @@ fun RoundIconButton(
     primary: Boolean = false,
     active: Boolean = false,
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
     val bg = when {
@@ -131,13 +135,18 @@ fun RoundIconButton(
         active -> c.accentBorder
         else -> c.border
     }
+    val interactionModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
             .background(bg)
             .border(1.dp, border, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .then(interactionModifier),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

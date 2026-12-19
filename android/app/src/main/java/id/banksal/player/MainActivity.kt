@@ -1005,6 +1005,7 @@ private fun BanksalRootApp(
                 onResetLyricsOffset = vm::resetLyricsOffset,
                 onInspectTrack = vm::inspectTrack,
                 onAddToPlaylist = vm::openAddToPlaylist,
+                onUpdateColorScheme = { scheme -> vm.updateSettings { it.copy(colorScheme = scheme) } },
             )
         }
 
