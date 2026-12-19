@@ -97,6 +97,11 @@ export component MainWindow inherits Window {
     in-out property <string> replay-gain-mode: "album";
     in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
+    in-out property <bool> stream-cache-enabled: true;
+    in-out property <int> stream-prefetch-secs: 6;
+    in-out property <int> stream-cache-max-mb: 512;
+    in-out property <string> stream-cache-usage: "0 MB";
+    in-out property <bool> remember-track-position: true;
     in-out property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in-out property <string> bp-reason-text: "Nonaktif — menggunakan mixer audio OS";
     in-out property <string> pipe-src-rate: "—";
@@ -224,6 +229,9 @@ export component MainWindow inherits Window {
     callback replay-gain-changed(string);
     callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
+    callback stream-cache-changed(bool, int, int);
+    callback remember-position-changed(bool);
+    callback clear-stream-cache();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
@@ -344,6 +352,11 @@ export component MainWindow inherits Window {
                 replay-gain-mode <=> root.replay-gain-mode;
                 channel-mode <=> root.channel-mode;
                 buffer-ms <=> root.buffer-ms;
+                stream-cache-enabled <=> root.stream-cache-enabled;
+                stream-prefetch-secs <=> root.stream-prefetch-secs;
+                stream-cache-max-mb <=> root.stream-cache-max-mb;
+                stream-cache-usage: root.stream-cache-usage;
+                remember-track-position <=> root.remember-track-position;
                 audio-pipeline-text: root.audio-pipeline-text;
                 pipe-api: root.pipe-api;
                 pipe-out-rate: root.pipe-out-rate;
@@ -373,6 +386,9 @@ export component MainWindow inherits Window {
                 replay-gain-changed(m) => { root.replay-gain-changed(m); }
                 channel-mode-changed(c) => { root.channel-mode-changed(c); }
                 buffer-ms-changed(ms) => { root.buffer-ms-changed(ms); }
+                stream-cache-changed(en, pf, mb) => { root.stream-cache-changed(en, pf, mb); }
+                remember-position-changed(v) => { root.remember-position-changed(v); }
+                clear-stream-cache => { root.clear-stream-cache(); }
                 open-audio-pipeline => {
                     root.turntable-spec-open = true;
                     root.now-open = true;

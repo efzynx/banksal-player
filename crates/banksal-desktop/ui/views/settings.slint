@@ -16,6 +16,11 @@ export component SettingsView inherits Rectangle {
     in-out property <string> replay-gain-mode: "album";
     in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
+    in-out property <bool> stream-cache-enabled: true;
+    in-out property <int> stream-prefetch-secs: 6;
+    in-out property <int> stream-cache-max-mb: 512;
+    in property <string> stream-cache-usage: "0 MB";
+    in-out property <bool> remember-track-position: true;
     in property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in property <string> pipe-api: "CPAL Shared";
     in property <string> pipe-out-rate: "—";
@@ -46,6 +51,9 @@ export component SettingsView inherits Rectangle {
     callback replay-gain-changed(string);
     callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
+    callback stream-cache-changed(bool, int, int);
+    callback remember-position-changed(bool);
+    callback clear-stream-cache();
     callback open-audio-pipeline();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
@@ -617,6 +625,42 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout {
                                 Text { text: Theme.is-english ? "Local cache" : "Cache lokal"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                                 Text { text: cache-usage-text; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 2px;
+                                    Text { text: Theme.is-english ? "Streaming buffer cache" : "Cache buffer streaming"; color: Theme.ink; font-size: 13px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Account-scoped temporary stream cache" : "Cache stream sementara per akun"; color: Theme.soft; font-size: 11px; }
+                                }
+                                SwitchPill { y: 4px; checked <=> stream-cache-enabled; active-color: Theme.vault; toggled(v) => { root.stream-cache-changed(v, stream-prefetch-secs, stream-cache-max-mb); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: Theme.is-english ? "Prefetch (seconds)" : "Prefetch (detik)"; color: Theme.soft; font-size: 11.5px; }
+                                    HorizontalLayout { spacing: 4px;
+                                        SecondaryButton { label: "6"; active: stream-prefetch-secs == 6; clicked => { root.stream-cache-changed(stream-cache-enabled, 6, stream-cache-max-mb); } }
+                                        SecondaryButton { label: "10"; active: stream-prefetch-secs == 10; clicked => { root.stream-cache-changed(stream-cache-enabled, 10, stream-cache-max-mb); } }
+                                        SecondaryButton { label: "15"; active: stream-prefetch-secs == 15; clicked => { root.stream-cache-changed(stream-cache-enabled, 15, stream-cache-max-mb); } }
+                                    }
+                                }
+                                VerticalLayout { horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: Theme.is-english ? "Max cache (MB)" : "Maks cache (MB)"; color: Theme.soft; font-size: 11.5px; }
+                                    HorizontalLayout { spacing: 4px;
+                                        SecondaryButton { label: "256"; active: stream-cache-max-mb == 256; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 256); } }
+                                        SecondaryButton { label: "512"; active: stream-cache-max-mb == 512; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 512); } }
+                                        SecondaryButton { label: "1024"; active: stream-cache-max-mb == 1024; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 1024); } }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Stream cache used: " : "Terpakai cache stream: " + stream-cache-usage; color: Theme.soft; font-size: 11.5px; vertical-alignment: center; }
+                                SecondaryButton { icon: "delete"; label: Theme.is-english ? "Clear stream cache" : "Hapus cache stream"; clicked => { root.clear-stream-cache(); } }
+                            }
+                            HorizontalLayout {
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Resume last track position" : "Lanjutkan posisi lagu terakhir"; color: Theme.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                SwitchPill { checked <=> remember-track-position; active-color: Theme.accent; toggled(v) => { root.remember-position-changed(v); } }
                             }
                             Rectangle {
                                 height: 6px; border-radius: 3px; background: Theme.base;

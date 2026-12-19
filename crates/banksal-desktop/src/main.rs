@@ -11,8 +11,9 @@ use banksal_core::{
         clean_lyric_lines, clean_plain_lyrics, fetch_lyrics_from_provider, fetch_online_lyrics,
     },
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
-    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, ProfileStatsResponse,
-    SavedAccount, ThemeMode, TrackMetaOverride, UserInfo, VaultQuota, normalize_tier,
+    LocalStore, LyricLine, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary,
+    ProfileStatsResponse, SavedAccount, ThemeMode, TrackMetaOverride, UserInfo, VaultQuota,
+    normalize_tier,
 };
 mod media;
 mod tray;
@@ -119,6 +120,7 @@ struct AppState {
     vault_tracks: Vec<PlayerTrack>,
     vault_selected: HashSet<String>,
     user_can_download: bool,
+    account_id: String,
 
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
@@ -169,6 +171,10 @@ impl AppState {
         audio.set_channel_mode(&settings.channel_mode);
         audio.set_bit_perfect_app_volume(settings.bit_perfect_app_volume);
         audio.set_direct_dac_device(&settings.direct_dac_device);
+        audio.set_stream_cache_enabled(settings.stream_cache_enabled);
+        audio.set_stream_cache_prefetch_secs(settings.stream_prefetch_secs);
+        audio.set_stream_cache_max_mb(settings.stream_cache_max_mb);
+        audio.set_replay_gain_bypass_bit_perfect(settings.replay_gain_bypass_bit_perfect);
         let media = OsMediaController::start(window, |cmd| post_ui(UiMsg::OsMedia(cmd)));
         let tray = TrayController::spawn(
             &rt,
@@ -199,6 +205,7 @@ impl AppState {
             vault_tracks: Vec::new(),
             vault_selected: HashSet::new(),
             user_can_download: true,
+            account_id: String::new(),
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
@@ -1598,6 +1605,47 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     {
         let st = state.clone();
+        ui.on_stream_cache_changed(move |enabled, prefetch, max_mb| {
+            let mut s = st.borrow_mut();
+            s.settings.stream_cache_enabled = enabled;
+            s.settings.stream_prefetch_secs = prefetch.clamp(2, 30) as u32;
+            s.settings.stream_cache_max_mb = max_mb.clamp(32, 4096) as u32;
+            s.audio.set_stream_cache_enabled(enabled);
+            s.audio.set_stream_cache_prefetch_secs(s.settings.stream_prefetch_secs);
+            s.audio.set_stream_cache_max_mb(s.settings.stream_cache_max_mb);
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let st = state.clone();
+        ui.on_remember_position_changed(move |enabled| {
+            let mut s = st.borrow_mut();
+            s.settings.remember_track_position = enabled;
+            let _ = s.store.save_settings(&s.settings);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_clear_stream_cache(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let s = st.borrow();
+            match s.audio.clear_stream_cache() {
+                Ok(()) => {
+                    u.set_status_text("Cache streaming dibersihkan.".into());
+                }
+                Err(err) => {
+                    let msg = format!("Gagal membersihkan cache streaming: {err}");
+                    u.set_status_text(msg.into());
+                }
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
         ui.on_anim_toggles_changed(move |spin, red, aura, insp| {
             let mut s = st.borrow_mut();
             s.settings.spin_disc = spin;
@@ -2058,7 +2106,52 @@ fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: Sa
         return;
     }
     if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
-        state.borrow_mut().client = Some(cli);
+        {
+            let mut s = state.borrow_mut();
+            s.client = Some(cli);
+            s.account_id = acct.id.clone();
+            s.audio.set_stream_cache_account(&acct.id);
+            if let Ok(Some(session)) = s.store.load_playback_session(&acct.id) {
+                s.queue = session.queue;
+                s.queue_index = if s.queue.is_empty() {
+                    None
+                } else {
+                    Some(session.current_index.min(s.queue.len() - 1))
+                };
+                s.shuffle_on = session.shuffle_on;
+                s.repeat_on = session.repeat_on;
+                ui.set_shuffle(s.shuffle_on);
+                ui.set_repeat_on(s.repeat_on);
+                if let Some(ai) = s.queue_index {
+                    s.shuffle_order = if s.shuffle_on {
+                        build_shuffle_order(s.queue.len(), ai)
+                    } else {
+                        Vec::new()
+                    };
+                }
+                ui.set_queue_tracks(build_track_model_indexed(
+                    &s,
+                    &s.queue,
+                    s.queue_index,
+                ));
+                if let Some(trk) = s.current_track().cloned() {
+                    ui.set_cur_title(trk.title.clone().into());
+                    ui.set_cur_artist(trk.artist.to_uppercase().into());
+                    ui.set_cur_spec(trk.quality_label().into());
+                    ui.set_cur_album_line(trk.album.to_uppercase().into());
+                    ui.set_cur_quality_badge(trk.quality_label().into());
+                    ui.set_cur_is_hi_res(trk.is_hi_res());
+                    ui.set_cur_favorite(trk.favorite);
+                    ui.set_progress(if trk.duration_ms > 0 {
+                        (session.position_ms as f32 / trk.duration_ms as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    });
+                    ui.set_time_elapsed(format_ms(session.position_ms).into());
+                    ui.set_time_total(format_ms(trk.duration_ms.max(0) as u64).into());
+                }
+            }
+        }
         ui.set_logged_in(true);
         ui.set_show_add_account(false);
     ui.set_profile_username(acct.username.clone().into());
@@ -2072,6 +2165,38 @@ fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: Sa
     );
         refresh_accounts_and_cache_ui(ui, &state.borrow());
         load_library_and_profile(ui, state);
+    }
+}
+
+fn save_playback_session(state: &AppState) {
+    if state.account_id.trim().is_empty() {
+        return;
+    }
+    let snap = state.audio.snapshot();
+    let updated_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let session = PlaybackSessionSnapshot {
+        queue: state.queue.clone(),
+        current_index: state.queue_index.unwrap_or(0),
+        position_ms: snap.position_ms,
+        shuffle_on: state.shuffle_on,
+        repeat_on: state.repeat_on,
+        updated_at,
+    };
+    let _ = state.store.save_playback_session(&state.account_id, &session);
+    if state.settings.remember_track_position {
+        if let Some(track) = state.current_track() {
+            if !track.id.starts_with("local::") {
+                let _ = state.store.set_track_progress(
+                    &state.account_id,
+                    &track.id,
+                    snap.position_ms,
+                    track.duration_ms.max(0),
+                );
+            }
+        }
     }
 }
 
@@ -2374,6 +2499,28 @@ fn start_queue_at_internal(
     }
     let (tracks, idx) = dedup_queue_with_target(tracks, idx);
     let track = tracks[idx].clone();
+    let mut start_pos_ms = start_pos_ms;
+    if start_pos_ms == 0 {
+        let (account_id, remember) = {
+            let s = state.borrow();
+            (s.account_id.clone(), s.settings.remember_track_position)
+        };
+        if remember && !track.id.starts_with("local::") {
+            if let Ok(Some(prog)) =
+                state
+                    .borrow()
+                    .store
+                    .get_track_progress(&account_id, &track.id)
+            {
+                if prog.duration_ms > 0
+                    && prog.position_ms > 1000
+                    && prog.position_ms + 4000 < prog.duration_ms as u64
+                {
+                    start_pos_ms = prog.position_ms;
+                }
+            }
+        }
+    }
     let (cli, rt, store, audio, pref_dev, exclusive, auto_lyrics, playback_gen, my_gen) = {
         let mut s = state.borrow_mut();
         let queue_changed = s.queue.len() != tracks.len()
@@ -2441,6 +2588,7 @@ fn start_queue_at_internal(
         sync_os_media_metadata(&mut s);
         sync_os_media_playback(&mut s, PlaybackStatus::Playing, 0);
     }
+    save_playback_session(&state.borrow());
 
     if let Ok(Some(local_path)) = store.get_cached_track_path(&track.id) {
         audio.play_at(
@@ -2664,6 +2812,7 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         s.last_media_status = PlaybackStatus::Stopped;
         s.last_media_track_id.clear();
         s.media_pos_ticks = 0;
+        s.account_id.clear();
         s.profile = None;
         s.avatar = None;
 
@@ -2944,7 +3093,11 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         if let Some(err) = snap.last_error {
             u.set_status_text(err.into());
         }
+        let should_save = snap.status == PlaybackStatus::Playing && s.media_pos_ticks % 80 == 0;
         drop(s);
+        if should_save {
+            save_playback_session(&st.borrow());
+        }
 
         if let Some((model, active_idx)) = lyric_update {
             st.borrow_mut().last_active_lyric_idx = active_idx;
@@ -2953,6 +3106,7 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         }
 
         if should_advance {
+            save_playback_session(&st.borrow());
             advance_queue(&u, &st, 1);
         }
     });
@@ -3014,6 +3168,18 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     let snap = state.audio.snapshot();
     sync_audio_pipeline_to_ui(ui, &snap, &state.settings);
     ui.set_buffer_ms(state.settings.buffer_ms as i32);
+    ui.set_stream_cache_enabled(state.settings.stream_cache_enabled);
+    ui.set_stream_prefetch_secs(state.settings.stream_prefetch_secs as i32);
+    ui.set_stream_cache_max_mb(state.settings.stream_cache_max_mb as i32);
+    ui.set_remember_track_position(state.settings.remember_track_position);
+    let sc_stats = state.audio.stream_cache_stats();
+    ui.set_stream_cache_usage(
+        format!(
+            "{:.1} MB",
+            sc_stats.bytes_used as f64 / (1024.0 * 1024.0)
+        )
+        .into(),
+    );
     ui.set_spin_disc(state.settings.spin_disc);
     ui.set_reduce_motion(state.settings.reduce_motion);
     ui.set_depth_aura(state.settings.depth_aura);
