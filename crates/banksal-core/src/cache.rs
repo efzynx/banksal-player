@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::{
     AppSettings, CachedTrackEntry, LyricLine, OutputDeviceProfile, PlayerTrack, SavedAccount,
+    TrackMetaOverride,
 };
 
 /// Penyimpanan lokal SQLite + folder cache audio/cover offline (`banksal-core`).
@@ -89,6 +90,14 @@ impl LocalStore {
              CREATE TABLE IF NOT EXISTS output_profiles (
                  profile_key TEXT PRIMARY KEY,
                  profile_json TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS track_meta_overrides (
+                 track_id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 artist TEXT NOT NULL,
+                 album TEXT NOT NULL,
+                 track_no INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL
              );",
         )?;
@@ -472,6 +481,80 @@ impl LocalStore {
         )?;
         Ok(())
     }
+
+    pub fn save_track_meta_override(&self, ov: &TrackMetaOverride) -> Result<()> {
+        let now = now_epoch();
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO track_meta_overrides(track_id, title, artist, album, track_no, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(track_id) DO UPDATE SET
+               title = excluded.title,
+               artist = excluded.artist,
+               album = excluded.album,
+               track_no = excluded.track_no,
+               updated_at = excluded.updated_at",
+            params![ov.track_id, ov.title, ov.artist, ov.album, ov.track_no, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_track_meta_override(&self, track_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM track_meta_overrides WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_track_meta_overrides(&self) -> Result<Vec<TrackMetaOverride>> {
+        let conn = self.conn.lock().expect("lock store");
+        let mut stmt = conn.prepare(
+            "SELECT track_id, title, artist, album, track_no FROM track_meta_overrides",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TrackMetaOverride {
+                track_id: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                track_no: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn apply_track_meta_overrides(&self, tracks: &mut [PlayerTrack]) {
+        let Ok(overrides) = self.list_track_meta_overrides() else {
+            return;
+        };
+        if overrides.is_empty() {
+            return;
+        }
+        let map: std::collections::HashMap<_, _> =
+            overrides.into_iter().map(|o| (o.track_id.clone(), o)).collect();
+        for t in tracks.iter_mut() {
+            if let Some(ov) = map.get(&t.id) {
+                if !ov.title.trim().is_empty() {
+                    t.title = ov.title.clone();
+                }
+                if !ov.artist.trim().is_empty() {
+                    t.artist = ov.artist.clone();
+                }
+                if !ov.album.trim().is_empty() {
+                    t.album = ov.album.clone();
+                }
+                if ov.track_no > 0 {
+                    t.track_no = ov.track_no;
+                }
+            }
+        }
+    }
 }
 
 fn sanitize_filename_segment(raw: &str) -> String {
@@ -601,6 +684,23 @@ mod tests {
         );
         store.delete_output_profile("usb:2fc6:f001").unwrap();
         assert!(store.list_output_profiles().unwrap().is_empty());
+
+        store
+            .save_track_meta_override(&TrackMetaOverride {
+                track_id: "trk-1".into(),
+                title: "Teh Hijau (Remaster)".into(),
+                artist: "Tulus".into(),
+                album: "Monokrom".into(),
+                track_no: 4,
+            })
+            .unwrap();
+        let mut items = vec![trk.clone()];
+        store.apply_track_meta_overrides(&mut items);
+        assert_eq!(items[0].title, "Teh Hijau (Remaster)");
+        assert_eq!(items[0].album, "Monokrom");
+        assert_eq!(items[0].track_no, 4);
+        store.delete_track_meta_override("trk-1").unwrap();
+        assert!(store.list_track_meta_overrides().unwrap().is_empty());
 
         store.clear_audio_cache().unwrap();
         assert_eq!(store.cache_total_bytes().unwrap(), (0, 0));

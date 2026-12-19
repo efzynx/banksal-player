@@ -128,6 +128,11 @@ fun BrowseScreen(
     onCommitSearchHistory: (String) -> Unit = {},
     onRemoveSearchHistory: (String) -> Unit = {},
     onClearSearchHistory: () -> Unit = {},
+    onToggleAutoSyncFavorites: () -> Unit = {},
+    onToggleAutoSyncPlaylist: (String) -> Unit = {},
+    onSetAutoSyncWifiOnly: (Boolean) -> Unit = {},
+    onSetAutoSyncCleanupRemoved: (Boolean) -> Unit = {},
+    onRunAutoSyncNow: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -716,6 +721,11 @@ fun BrowseScreen(
                     onOpenPlaylist = onOpenPlaylist,
                     onCreatePlaylist = onCreatePlaylist,
                     onDeletePlaylist = onDeletePlaylist,
+                    onToggleAutoSyncFavorites = onToggleAutoSyncFavorites,
+                    onToggleAutoSyncPlaylist = onToggleAutoSyncPlaylist,
+                    onSetAutoSyncWifiOnly = onSetAutoSyncWifiOnly,
+                    onSetAutoSyncCleanupRemoved = onSetAutoSyncCleanupRemoved,
+                    onRunAutoSyncNow = onRunAutoSyncNow,
                 )
             }
         }

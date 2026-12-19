@@ -12,7 +12,8 @@ use anyhow::{anyhow, Context};
 use banksal_core::{
     AlbumSummary, AppSettings, ArtistSummary, AudioEngine, AudioInput, AudioSnapshot,
     BanksalClient, CachedTrackEntry, DacDeviceInfo, LocalStore, LyricLine, OutputDeviceProfile,
-    PlaybackStatus, PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount, VaultQuota,
+    PlaybackStatus, PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount,
+    TrackMetaOverride, VaultQuota,
 };
 use serde::Serialize;
 
@@ -830,7 +831,10 @@ pub fn op_load_library(scope: &str, query: &str) -> String {
         })
     });
     match res {
-        Ok(p) => ok_json(p),
+        Ok(mut p) => {
+            core.store.apply_track_meta_overrides(&mut p.tracks);
+            ok_json(p)
+        }
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -856,6 +860,7 @@ pub fn op_load_album_detail(artist: &str, album: &str, scope: &str) -> String {
                     .then_with(|| a.track_no.cmp(&b.track_no))
                     .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             });
+            core.store.apply_track_meta_overrides(&mut d.tracks);
             ok_json(d.tracks)
         }
         Err(e) => err_json(e.to_string()),
@@ -3031,6 +3036,115 @@ mod android_jni {
         let name = jstr(&mut env, profile_name);
         ret_str(&env, op_parse_autoeq(&raw, &name))
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeleteVaultTrack(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+        delete_file: jboolean,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_delete_vault_track(&tid, delete_file != 0))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateVaultTrackMetadata(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_id: JString<'_>,
+        title: JString<'_>,
+        artist: JString<'_>,
+        album: JString<'_>,
+        track_no: jint,
+    ) -> jstring {
+        let tid = jstr(&mut env, track_id);
+        let ti = jstr(&mut env, title);
+        let ar = jstr(&mut env, artist);
+        let al = jstr(&mut env, album);
+        ret_str(&env, op_update_vault_track_metadata(&tid, &ti, &ar, &al, track_no))
+    }
+}
+
+#[derive(Serialize)]
+struct VaultMetadataUpdateResult {
+    synced_to_server: bool,
+    title: String,
+    artist: String,
+    album: String,
+    track_no: i32,
+}
+
+pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let id = track_id.trim().to_string();
+    if id.is_empty() {
+        return err_json("ID lagu kosong");
+    }
+    match core.rt.block_on(cli.delete_vault_tracks(std::slice::from_ref(&id), delete_file)) {
+        Ok(resp) => {
+            let _ = core.store.remove_cached_track(&id);
+            let _ = core.store.delete_track_meta_override(&id);
+            ok_json(resp)
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_update_vault_track_metadata(
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    track_no: i32,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let id = track_id.trim().to_string();
+    let title = title.trim().to_string();
+    let artist = artist.trim().to_string();
+    let album = album.trim().to_string();
+    let track_no = track_no.max(0);
+    if id.is_empty() || title.is_empty() {
+        return err_json("ID dan judul lagu wajib diisi");
+    }
+
+    let synced_to_server = if let Some(cli) = core.client.lock().unwrap().clone() {
+        match core.rt.block_on(cli.update_vault_track_metadata(&id, &title, &artist, &album, track_no)) {
+            Ok(synced) => synced,
+            Err(e) => return err_json(e.to_string()),
+        }
+    } else {
+        false
+    };
+
+    if synced_to_server {
+        let _ = core.store.delete_track_meta_override(&id);
+    } else {
+        let _ = core.store.save_track_meta_override(&TrackMetaOverride {
+            track_id: id,
+            title: title.clone(),
+            artist: artist.clone(),
+            album: album.clone(),
+            track_no,
+        });
+    }
+
+    ok_json(VaultMetadataUpdateResult {
+        synced_to_server,
+        title,
+        artist,
+        album,
+        track_no,
+    })
 }
 
 pub fn op_eject_usb_dac() -> String {

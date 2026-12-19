@@ -90,6 +90,14 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeUsbDacDetached(): String
     @JvmStatic private external fun nativeEjectUsbDac(): String
     @JvmStatic private external fun nativeParseAutoEq(rawText: String, profileName: String): String
+    @JvmStatic private external fun nativeDeleteVaultTrack(trackId: String, deleteFile: Boolean): String
+    @JvmStatic private external fun nativeUpdateVaultTrackMetadata(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        trackNo: Int,
+    ): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -247,4 +255,16 @@ object BanksalNativeBridge {
     fun ejectUsbDac(): Result<PlayerStatePayload> = decode(nativeEjectUsbDac())
     fun parseAutoEq(rawText: String, profileName: String = ""): Result<AutoEqParseResult> =
         decode(nativeParseAutoEq(rawText, profileName))
+
+    fun deleteVaultTrack(trackId: String, deleteFile: Boolean = true): Result<VaultDeleteResult> =
+        decode(nativeDeleteVaultTrack(trackId, deleteFile))
+
+    fun updateVaultTrackMetadata(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        trackNo: Int,
+    ): Result<VaultMetadataUpdateResult> =
+        decode(nativeUpdateVaultTrackMetadata(trackId, title, artist, album, trackNo))
 }

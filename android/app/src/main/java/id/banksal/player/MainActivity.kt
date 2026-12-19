@@ -838,6 +838,11 @@ private fun BanksalRootApp(
                         onCommitSearchHistory = vm::commitSearchHistory,
                         onRemoveSearchHistory = vm::removeSearchHistoryItem,
                         onClearSearchHistory = vm::clearSearchHistory,
+                        onToggleAutoSyncFavorites = vm::toggleAutoSyncFavorites,
+                        onToggleAutoSyncPlaylist = vm::toggleAutoSyncPlaylist,
+                        onSetAutoSyncWifiOnly = vm::setAutoSyncWifiOnly,
+                        onSetAutoSyncCleanupRemoved = vm::setAutoSyncCleanupRemoved,
+                        onRunAutoSyncNow = { vm.runAutoSyncIfEligible(force = true) },
                     )
 
                     DockTab.OFFLINE -> OfflineScreen(
@@ -984,6 +989,9 @@ private fun BanksalRootApp(
                     )
                 },
                 onDismissUpload = vm::dismissUploadTask,
+                onRetryUpload = vm::retryVaultUpload,
+                onDeleteVaultTrack = { t -> vm.deleteVaultTrack(t, deleteFile = true) },
+                onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },
                 onPlayTracks = { list, idx ->
                     vm.playTracks(list, idx)
                     vm.setProfileOpen(false)
@@ -1006,6 +1014,8 @@ private fun BanksalRootApp(
                 onDismiss = vm::dismissInspectTrack,
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },
+                onEditVaultMetadata = { ti, ar, al, no -> vm.updateVaultTrackMetadata(inspected, ti, ar, al, no) },
+                onDeleteVaultTrack = { vm.deleteVaultTrack(inspected, deleteFile = true) },
             )
         }
 

@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,6 +89,11 @@ fun CollectionsTabContent(
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
+    onToggleAutoSyncFavorites: () -> Unit = {},
+    onToggleAutoSyncPlaylist: (String) -> Unit = {},
+    onSetAutoSyncWifiOnly: (Boolean) -> Unit = {},
+    onSetAutoSyncCleanupRemoved: (Boolean) -> Unit = {},
+    onRunAutoSyncNow: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -191,6 +198,100 @@ fun CollectionsTabContent(
                     onClick = { onPlayTracks(filteredFavs, 0) },
                     size = 34.dp,
                     primary = true,
+                )
+            }
+        }
+
+        // Baris Kontrol Auto-Sync Offline (Favorit & Playlist, opsi Hanya Wi-Fi + Bersihkan)
+        val hasAnySync = state.autoSyncFavorites || state.autoSyncPlaylistIds.isNotEmpty()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (state.collectionsSubtab == CollectionsSubtab.FAVORITES) {
+                val favSync = state.autoSyncFavorites
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (favSync) c.vaultSoft else c.lowest)
+                        .border(1.dp, if (favSync) c.vaultBorder else c.border, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleAutoSyncFavorites)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = if (favSync) c.vault else c.soft,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (isEn) "Auto-Sync" else "Auto-Sync",
+                        color = if (favSync) c.vault else c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = if (favSync) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (hasAnySync) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (state.autoSyncWifiOnly) c.accentSoft else c.lowest)
+                        .border(1.dp, if (state.autoSyncWifiOnly) c.accentBorder else c.border, RoundedCornerShape(10.dp))
+                        .clickable { onSetAutoSyncWifiOnly(!state.autoSyncWifiOnly) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = if (state.autoSyncWifiOnly) c.accent else c.soft,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (isEn) "Wi-Fi Only" else "Hanya Wi-Fi",
+                        color = if (state.autoSyncWifiOnly) c.accent else c.soft,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (state.autoSyncCleanupRemoved) c.errorBg.copy(alpha = 0.22f) else c.lowest)
+                        .border(1.dp, if (state.autoSyncCleanupRemoved) c.error.copy(alpha = 0.45f) else c.border, RoundedCornerShape(10.dp))
+                        .clickable { onSetAutoSyncCleanupRemoved(!state.autoSyncCleanupRemoved) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = if (state.autoSyncCleanupRemoved) c.error else c.soft,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (isEn) "Auto-Clean" else "Bersihkan",
+                        color = if (state.autoSyncCleanupRemoved) c.error else c.soft,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (isEn) "Sync Now" else "Sinkron",
+                    color = c.vault,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRunAutoSyncNow)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                 )
             }
         }
@@ -396,6 +497,18 @@ fun CollectionsTabContent(
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                val isSynced = pl.id in state.autoSyncPlaylistIds
+                                IconButton(
+                                    onClick = { onToggleAutoSyncPlaylist(pl.id) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = if (isEn) "Auto-Sync offline" else "Auto-Sync offline",
+                                        tint = if (isSynced) c.vault else c.placeholder,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                                 IconButton(

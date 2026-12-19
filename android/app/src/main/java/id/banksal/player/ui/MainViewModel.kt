@@ -15,7 +15,9 @@ import androidx.lifecycle.viewModelScope
 import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
+import id.banksal.player.core.AutoSyncPrefs
 import id.banksal.player.core.BanksalNativeBridge
+import id.banksal.player.core.computeAutoSyncPlan
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
 import id.banksal.player.core.DacDeviceInfo
@@ -58,6 +60,7 @@ data class VaultUploadTask(
     val totalBytes: Long = 0L,
     val bytesPerSec: Long = 0L,
     val errorMessage: String? = null,
+    val localPath: String = "",
 ) {
     val progressFraction: Float?
         get() = when (stage) {
@@ -113,10 +116,12 @@ data class MainUiState(
     val addAccountOpen: Boolean = false,
     val detailSheet: DetailSheetState? = null,
 
-    // Profil & Upload Vault (Fase 6)
+    // Profil & Upload Vault (Fase 6 & 12)
     val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
     val profileStatsLoading: Boolean = false,
     val vaultUploads: List<VaultUploadTask> = emptyList(),
+    val vaultTracks: List<PlayerTrack> = emptyList(),
+    val vaultTracksLoading: Boolean = false,
 
     // Sleep Timer & DAC Volume HUD (Fase 7)
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
@@ -147,11 +152,15 @@ data class MainUiState(
     val playlists: List<PlaylistSummary> = emptyList(),
     val addToPlaylistTarget: PlayerTrack? = null,
 
-    // Offline & DAC
+    // Offline & DAC (Fase 12 Auto-Sync)
     val offlineEntries: List<CachedTrackEntry> = emptyList(),
     val offlineDownloads: List<OfflineDownloadTask> = emptyList(),
     val offlineTotalBytes: Long = 0L,
     val cacheDir: String = "",
+    val autoSyncFavorites: Boolean = false,
+    val autoSyncPlaylistIds: Set<String> = emptySet(),
+    val autoSyncWifiOnly: Boolean = true,
+    val autoSyncCleanupRemoved: Boolean = false,
     val dacDevices: List<DacDeviceInfo> = emptyList(),
     val outputProfiles: List<OutputDeviceProfile> = emptyList(),
     val activeOutputRouteLabel: String = "",
@@ -194,6 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadSavedSearchHistory()
+        loadAutoSyncPrefs()
         bootstrap()
         startStatePolling()
     }
@@ -819,6 +829,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!favs.isNullOrEmpty()) {
                 prefetchCovers(favs.map { it.coverHash }.distinct().take(40))
             }
+            runAutoSyncIfEligible(force = false)
+        }
+    }
+
+    // ── Auto-Sync Offline Playlist & Favorit (Fase 12) ──────────────────────
+
+    private fun loadAutoSyncPrefs() {
+        val cfg = AutoSyncPrefs.load(getApplication())
+        _ui.update {
+            it.copy(
+                autoSyncFavorites = cfg.syncFavorites,
+                autoSyncPlaylistIds = cfg.syncedPlaylistIds,
+                autoSyncWifiOnly = cfg.wifiOnly,
+                autoSyncCleanupRemoved = cfg.cleanupRemoved,
+            )
+        }
+    }
+
+    private fun persistAutoSyncPrefs(managedTrackIds: Set<String>? = null) {
+        val app = getApplication<Application>()
+        val st = _ui.value
+        val existing = AutoSyncPrefs.load(app)
+        AutoSyncPrefs.save(
+            app,
+            AutoSyncPrefs.Config(
+                syncFavorites = st.autoSyncFavorites,
+                syncedPlaylistIds = st.autoSyncPlaylistIds,
+                wifiOnly = st.autoSyncWifiOnly,
+                cleanupRemoved = st.autoSyncCleanupRemoved,
+                managedTrackIds = managedTrackIds ?: existing.managedTrackIds,
+            ),
+        )
+    }
+
+    fun toggleAutoSyncFavorites() {
+        val next = !_ui.value.autoSyncFavorites
+        _ui.update {
+            it.copy(
+                autoSyncFavorites = next,
+                statusMessage = if (next) "Auto-Sync Offline Favorit diaktifkan." else "Auto-Sync Offline Favorit dimatikan.",
+            )
+        }
+        persistAutoSyncPrefs()
+        if (next) runAutoSyncIfEligible(force = false)
+    }
+
+    fun toggleAutoSyncPlaylist(playlistId: String) {
+        val cur = _ui.value.autoSyncPlaylistIds
+        val enable = playlistId !in cur
+        val next = if (enable) cur + playlistId else cur - playlistId
+        _ui.update {
+            it.copy(
+                autoSyncPlaylistIds = next,
+                statusMessage = if (enable) "Playlist ditandai Auto-Sync Offline." else "Auto-Sync Offline playlist dimatikan.",
+            )
+        }
+        persistAutoSyncPrefs()
+        if (enable) runAutoSyncIfEligible(force = false)
+    }
+
+    fun setAutoSyncWifiOnly(enabled: Boolean) {
+        _ui.update { it.copy(autoSyncWifiOnly = enabled) }
+        persistAutoSyncPrefs()
+        if (!enabled) runAutoSyncIfEligible(force = false)
+    }
+
+    fun setAutoSyncCleanupRemoved(enabled: Boolean) {
+        _ui.update { it.copy(autoSyncCleanupRemoved = enabled) }
+        persistAutoSyncPrefs()
+    }
+
+    fun runAutoSyncIfEligible(force: Boolean = false) {
+        val app = getApplication<Application>()
+        val st = _ui.value
+        if (st.account == null) return
+        if (!st.autoSyncFavorites && st.autoSyncPlaylistIds.isEmpty()) return
+        if (!force && st.autoSyncWifiOnly && !AutoSyncPrefs.isOnWifi(app)) {
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val desired = mutableListOf<PlayerTrack>()
+            if (st.autoSyncFavorites) {
+                desired.addAll(BanksalNativeBridge.listFavorites().getOrNull() ?: st.favoriteTracks)
+            }
+            for (pid in st.autoSyncPlaylistIds) {
+                BanksalNativeBridge.getPlaylist(pid).getOrNull()?.let { detail ->
+                    desired.addAll(detail.tracks)
+                }
+            }
+
+            val cachedIds = _ui.value.cachedTrackIds
+            val existingCfg = AutoSyncPrefs.load(app)
+            val plan = computeAutoSyncPlan(
+                desiredTracks = desired,
+                cachedIds = cachedIds,
+                managedIds = existingCfg.managedTrackIds,
+                cleanupRemoved = st.autoSyncCleanupRemoved,
+            )
+
+            persistAutoSyncPrefs(managedTrackIds = plan.nextManagedIds)
+
+            if (plan.toRemoveIds.isNotEmpty()) {
+                for (rid in plan.toRemoveIds) {
+                    val path = _ui.value.offlineEntries.firstOrNull { it.track.id == rid }?.localPath
+                    if (!path.isNullOrBlank()) {
+                        OfflineMusicStorage.deletePublicMusicEntry(app, path)
+                    }
+                    BanksalNativeBridge.removeOffline(rid)
+                }
+                refreshOffline()
+            }
+
+            if (plan.toDownload.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    downloadTracksOfflineBatch(plan.toDownload)
+                }
+            }
         }
     }
 
@@ -965,21 +1093,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Profil, Statistik Nyata, Multi-Akun & Upload Personal Vault (Fase 6) ─
 
     fun refreshProfileData() {
-        _ui.update { it.copy(profileStatsLoading = true) }
+        _ui.update { it.copy(profileStatsLoading = true, vaultTracksLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val accts = BanksalNativeBridge.listAccounts().getOrDefault(emptyList())
             val quota = BanksalNativeBridge.vaultQuota().getOrNull()
             val stats = BanksalNativeBridge.getProfileStats().getOrNull()
+            val vaultLib = BanksalNativeBridge.loadLibrary("personal", "").getOrNull()
             _ui.update { s ->
                 s.copy(
                     savedAccounts = accts,
                     vaultQuota = quota ?: s.vaultQuota,
                     profileStats = stats ?: s.profileStats,
                     profileStatsLoading = false,
+                    vaultTracks = vaultLib?.tracks ?: s.vaultTracks,
+                    vaultTracksLoading = false,
                 )
             }
             if (stats != null && stats.topSongs.isNotEmpty()) {
                 prefetchCovers(stats.topSongs.map { it.track.coverHash }.distinct())
+            }
+            if (vaultLib != null && vaultLib.tracks.isNotEmpty()) {
+                prefetchCovers(vaultLib.tracks.map { it.coverHash }.distinct().take(40))
+            }
+        }
+    }
+
+    fun deleteVaultTrack(track: PlayerTrack, deleteFile: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cachedPath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
+            BanksalNativeBridge.deleteVaultTrack(track.id, deleteFile)
+                .onSuccess { res ->
+                    if (!cachedPath.isNullOrBlank()) {
+                        OfflineMusicStorage.deletePublicMusicEntry(getApplication(), cachedPath)
+                    }
+                    _ui.update { s ->
+                        val nextQuota = s.vaultQuota.copy(usedBytes = res.usedBytes)
+                        s.copy(
+                            vaultQuota = nextQuota,
+                            vaultTracks = s.vaultTracks.filterNot { it.id == track.id },
+                            serverTracks = s.serverTracks.filterNot { it.id == track.id },
+                            favoriteTracks = s.favoriteTracks.filterNot { it.id == track.id },
+                            offlineEntries = s.offlineEntries.filterNot { it.track.id == track.id },
+                            inspectedTrack = if (s.inspectedTrack?.id == track.id) null else s.inspectedTrack,
+                            detailSheet = s.detailSheet?.copy(tracks = s.detailSheet.tracks.filterNot { it.id == track.id }),
+                            statusMessage = "\"${track.title}\" dihapus dari Personal Vault.",
+                        )
+                    }
+                    rebuildVisibleLibrary()
+                    loadVaultQuota()
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus lagu dari Vault.") }
+                }
+        }
+    }
+
+    fun updateVaultTrackMetadata(
+        track: PlayerTrack,
+        title: String,
+        artist: String,
+        album: String,
+        trackNo: Int,
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            _ui.update { it.copy(statusMessage = "Judul lagu wajib diisi.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            BanksalNativeBridge.updateVaultTrackMetadata(
+                trackId = track.id,
+                title = cleanTitle,
+                artist = artist.trim(),
+                album = album.trim(),
+                trackNo = trackNo.coerceAtLeast(0),
+            ).onSuccess { res ->
+                fun patch(list: List<PlayerTrack>) = list.map { t ->
+                    if (t.id == track.id) {
+                        t.copy(
+                            title = res.title,
+                            artist = res.artist,
+                            album = res.album,
+                            trackNo = res.trackNo,
+                        )
+                    } else t
+                }
+                val note = if (res.syncedToServer) {
+                    "Metadata \"${res.title}\" diperbarui di server Vault."
+                } else {
+                    "Tersimpan di perangkat (endpoint edit metadata server belum aktif)."
+                }
+                _ui.update { s ->
+                    s.copy(
+                        vaultTracks = patch(s.vaultTracks),
+                        serverTracks = patch(s.serverTracks),
+                        favoriteTracks = patch(s.favoriteTracks),
+                        detailSheet = s.detailSheet?.copy(tracks = patch(s.detailSheet.tracks)),
+                        inspectedTrack = s.inspectedTrack?.let {
+                            if (it.id == track.id) it.copy(title = res.title, artist = res.artist, album = res.album, trackNo = res.trackNo) else it
+                        },
+                        statusMessage = note,
+                    )
+                }
+                rebuildVisibleLibrary()
+            }.onFailure { err ->
+                _ui.update { it.copy(statusMessage = err.message ?: "Gagal memperbarui metadata.") }
             }
         }
     }
@@ -1055,7 +1273,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUploadTask(taskId: String) {
+        val target = _ui.value.vaultUploads.firstOrNull { it.id == taskId }
+        if (target != null && target.localPath.isNotBlank()) {
+            runCatching { File(target.localPath).delete() }
+        }
         _ui.update { s -> s.copy(vaultUploads = s.vaultUploads.filterNot { it.id == taskId }) }
+    }
+
+    fun retryVaultUpload(taskId: String) {
+        val task = _ui.value.vaultUploads.firstOrNull { it.id == taskId } ?: return
+        val file = File(task.localPath)
+        if (task.localPath.isBlank() || !file.isFile) {
+            _ui.update { it.copy(statusMessage = "Berkas sementara tidak ditemukan. Silakan pilih ulang berkas.") }
+            return
+        }
+        val realSize = file.length()
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id == taskId) {
+                        it.copy(
+                            stage = UploadStage.UPLOADING,
+                            uploadedBytes = 0L,
+                            totalBytes = realSize,
+                            errorMessage = null,
+                        )
+                    } else it
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = BanksalNativeBridge.uploadVaultFile(file.absolutePath, task.filename)
+            lastUploadSample = null
+            res.onSuccess {
+                runCatching { file.delete() }
+                _ui.update { s ->
+                    s.copy(
+                        vaultUploads = s.vaultUploads.map {
+                            if (it.id == taskId) {
+                                it.copy(
+                                    stage = UploadStage.DONE,
+                                    uploadedBytes = realSize,
+                                    totalBytes = realSize,
+                                    localPath = "",
+                                )
+                            } else it
+                        },
+                        statusMessage = "\"${task.filename}\" berhasil diunggah ke Vault Pribadi.",
+                    )
+                }
+                loadVaultQuota()
+                loadServerLibrary()
+                refreshProfileData()
+            }.onFailure { err ->
+                _ui.update { s ->
+                    s.copy(
+                        vaultUploads = s.vaultUploads.map {
+                            if (it.id == taskId) {
+                                it.copy(
+                                    stage = UploadStage.FAILED,
+                                    errorMessage = err.message ?: "Gagal mengunggah ulang",
+                                )
+                            } else it
+                        },
+                    )
+                }
+            }
+        }
     }
 
     fun uploadVaultUris(uris: List<Uri>) {
@@ -1138,16 +1422,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val uploadRes = BanksalNativeBridge.uploadVaultFile(tmpFile.absolutePath, initialTask.filename)
-                tmpFile.delete()
                 lastUploadSample = null
 
                 uploadRes
                     .onSuccess {
+                        tmpFile.delete()
                         successCount++
                         _ui.update { s ->
                             s.copy(
                                 vaultUploads = s.vaultUploads.map {
-                                    if (it.id == taskId) it.copy(stage = UploadStage.DONE, uploadedBytes = realSize, totalBytes = realSize) else it
+                                    if (it.id == taskId) {
+                                        it.copy(
+                                            stage = UploadStage.DONE,
+                                            uploadedBytes = realSize,
+                                            totalBytes = realSize,
+                                            localPath = "",
+                                        )
+                                    } else it
                                 },
                             )
                         }
@@ -1156,7 +1447,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _ui.update { s ->
                             s.copy(
                                 vaultUploads = s.vaultUploads.map {
-                                    if (it.id == taskId) it.copy(stage = UploadStage.FAILED, errorMessage = err.message ?: "Gagal mengunggah") else it
+                                    if (it.id == taskId) {
+                                        it.copy(
+                                            stage = UploadStage.FAILED,
+                                            errorMessage = err.message ?: "Gagal mengunggah",
+                                            localPath = tmpFile.absolutePath,
+                                        )
+                                    } else it
                                 },
                             )
                         }
