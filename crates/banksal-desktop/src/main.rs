@@ -127,6 +127,8 @@ struct AppState {
     sleep_deadline: Option<Instant>,
     sleep_end_of_track: bool,
     sleep_label: String,
+    last_status_text: String,
+    status_ticks: u16,
 
     albums: Vec<AlbumSummary>,
     library_tracks: Vec<PlayerTrack>,
@@ -221,6 +223,8 @@ impl AppState {
             sleep_deadline: None,
             sleep_end_of_track: false,
             sleep_label: String::new(),
+            last_status_text: String::new(),
+            status_ticks: 0,
             albums: Vec::new(),
             library_tracks: Vec::new(),
             library_tab: "tracks".to_string(),
@@ -1984,6 +1988,16 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
+        ui.on_dismiss_status(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            st.borrow_mut().last_status_text.clear();
+            u.set_status_text("".into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
         ui.on_queue_remove(move |idx| {
             let Some(u) = ui_w.upgrade() else { return };
             let mut s = st.borrow_mut();
@@ -3611,6 +3625,21 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         }
         let should_save = snap.status == PlaybackStatus::Playing && s.media_pos_ticks % 80 == 0;
         drop(s);
+        let current_status = u.get_status_text().to_string();
+        {
+            let mut s = st.borrow_mut();
+            if current_status != s.last_status_text {
+                s.last_status_text = current_status;
+                s.status_ticks = 0;
+            } else if !current_status.is_empty() {
+                s.status_ticks = s.status_ticks.saturating_add(1);
+                if s.status_ticks > 83 {
+                    u.set_status_text("".into());
+                    s.last_status_text.clear();
+                    s.status_ticks = 0;
+                }
+            }
+        }
         if should_save {
             save_playback_session(&st.borrow());
         }

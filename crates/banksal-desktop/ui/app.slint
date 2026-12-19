@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
 import { AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
 import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard } from "components.slint";
 import { LoginView } from "views/login.slint";
@@ -265,6 +266,7 @@ export component MainWindow inherits Window {
     callback sleep-timer-start(int);
     callback sleep-timer-end-of-track();
     callback open-web-player();
+    callback dismiss-status();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
@@ -733,6 +735,44 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Non-blocking top status toast overlay
+    Rectangle {
+        visible: root.status-text != "";
+        x: (parent.width - self.width) / 2;
+        y: 74px;
+        width: min(860px, parent.width - 40px);
+        height: toast-txt.preferred-height + 22px;
+        border-radius: 14px;
+        background: Theme.glass-strong;
+        border-width: 1px;
+        border-color: Theme.accent-border;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-card;
+        toast-txt := Text {
+            x: 14px;
+            y: 11px;
+            width: parent.width - 54px;
+            text: root.status-text;
+            color: Theme.ink;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+        TouchArea {
+            x: parent.width - 40px;
+            y: 8px;
+            width: 32px;
+            height: 32px;
+            clicked => { root.dismiss-status(); }
+            Icon {
+                x: 8px; y: 8px;
+                name: "close";
+                size: 16px;
+                color: Theme.soft;
             }
         }
     }

@@ -253,21 +253,7 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
-            if status-text != "" : Rectangle {
-                height: st-txt.preferred-height + 14px;
-                border-radius: 12px;
-                background: Theme.low;
-                border-width: 1px;
-                border-color: Theme.border;
-                st-txt := Text {
-                    x: 14px; y: 7px;
-                    width: parent.width - 28px;
-                    text: status-text;
-                    color: Theme.soft;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-            }
+            // Status notifications use the top overlay in MainWindow.
 
             // Route 1A-Tracks: Track list for Browse
             if is-library && !album-open && library-tab == "tracks" : Flickable {
