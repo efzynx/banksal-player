@@ -636,6 +636,53 @@ pub struct SavedAccount {
     pub active: bool,
 }
 
+/// Ringkasan artis teratas dari `GET /api/v1/me/stats`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct TopArtistStat {
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub plays: i64,
+    #[serde(default)]
+    pub ratio: f32,
+}
+
+/// Ringkasan lagu teratas dari `GET /api/v1/me/stats`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct TopSongStat {
+    #[serde(default)]
+    pub track: PlayerTrack,
+    #[serde(default)]
+    pub plays: i64,
+}
+
+/// Statistik mendengar sepanjang waktu dari `GET /api/v1/me/stats`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ProfileStatsResponse {
+    #[serde(default)]
+    pub total_plays: i64,
+    #[serde(default)]
+    pub unique_tracks: i64,
+    #[serde(default)]
+    pub total_listen_ms: i64,
+    #[serde(default)]
+    pub unique_artists: i64,
+    #[serde(default)]
+    pub hires_pct: i32,
+    #[serde(default)]
+    pub top_album: String,
+    #[serde(default)]
+    pub top_album_artist: String,
+    #[serde(default)]
+    pub top_album_plays: i64,
+    #[serde(default)]
+    pub top_artists: Vec<TopArtistStat>,
+    #[serde(default)]
+    pub top_songs: Vec<TopSongStat>,
+    #[serde(default)]
+    pub history_capped: bool,
+}
+
 /// Hasil penghapusan track Personal Vault (`POST /api/v1/me/vault/delete`).
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct VaultDeleteResponse {

@@ -1899,6 +1899,10 @@ pub fn op_get_profile_stats() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return ok_json(ProfileStatsPayload::default());
     };
+    // Gunakan endpoint agregasi SQL penuh (/api/v1/me/stats) bila server sudah mendukungnya.
+    if let Ok(Some(stats)) = core.rt.block_on(cli.get_me_stats(10)) {
+        return ok_json(stats);
+    }
     let items = match core.rt.block_on(cli.list_history(500)) {
         Ok(resp) => resp.history,
         Err(e) => return err_json(e.to_string()),
