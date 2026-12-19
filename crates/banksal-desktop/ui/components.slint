@@ -461,10 +461,61 @@ export component SpatialRail inherits Rectangle {
     }
 }
 
+export component BufferingPill inherits Rectangle {
+    in property <bool> active: false;
+    property <int> phase: 0;
+
+    visible: active;
+    height: 24px;
+    width: active ? (pill-text.preferred-width + 34px) : 0px;
+    border-radius: 12px;
+    background: Theme.accent-soft;
+    border-width: 1px;
+    border-color: Theme.accent-border;
+
+    Timer {
+        interval: 110ms;
+        running: root.active;
+        triggered => { root.phase = Math.mod(root.phase + 1, 12); }
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        spacing: 6px;
+
+        Rectangle {
+            width: 13px;
+            height: 13px;
+            background: transparent;
+            transform-origin: { x: 6.5px, y: 6.5px };
+            transform-rotation: root.phase * 30deg;
+            Icon {
+                x: 0;
+                y: 0;
+                name: "refresh";
+                size: 13px;
+                color: Theme.accent;
+            }
+        }
+        pill-text := Text {
+            text: Theme.is-english ? "Buffering..." : "Memuat...";
+            color: Theme.accent;
+            font-size: 10.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component CapsuleBar inherits Rectangle {
     in property <string> title: Theme.is-english ? "Select a track to play" : "Pilih lagu untuk diputar";
     in property <string> subtitle: "BANKSAL Native Lossless";
     in property <bool> playing: false;
+    in property <bool> buffering: false;
     in property <bool> bit-perfect-active: false;
     in property <bool> has-cover: false;
     in property <image> cover;
@@ -543,6 +594,7 @@ export component CapsuleBar inherits Rectangle {
         HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 10px;
+            BufferingPill { y: (parent.height - self.height) / 2; active: root.buffering; }
             if root.bit-perfect-active : Rectangle {
                 y: (parent.height - self.height) / 2;
                 height: 22px;
