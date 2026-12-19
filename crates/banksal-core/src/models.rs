@@ -16,6 +16,15 @@ fn default_true() -> bool {
     true
 }
 
+/// Menyeragamkan nama tier server: alias lama `vvip` dipetakan ke `premium`.
+pub fn normalize_tier(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vvip" | "premium" => "premium".to_string(),
+        "pro" => "pro".to_string(),
+        _ => "free".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct UserInfo {
     pub id: i64,

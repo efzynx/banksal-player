@@ -1067,7 +1067,7 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
             id: format!("{server}|{}", u.username),
             server_url: server,
             username: u.username,
-            tier: u.tier,
+            tier: banksal_core::models::normalize_tier(&u.tier),
             token_hint: token.chars().take(10).collect::<String>() + "…",
             token,
             active: true,
@@ -1102,12 +1102,12 @@ pub fn op_login_token(server: &str, token: &str) -> String {
             .as_ref()
             .map(|q| q.tier.clone())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "member".to_string());
+            .unwrap_or_else(|| "free".to_string());
         let acct = SavedAccount {
             id: format!("token@{server}"),
             server_url: server,
             username: "Token API".to_string(),
-            tier,
+            tier: banksal_core::models::normalize_tier(&tier),
             token_hint: token.chars().take(10).collect::<String>() + "…",
             token,
             active: true,

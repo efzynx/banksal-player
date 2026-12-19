@@ -160,6 +160,7 @@ impl LocalStore {
         if acct.id.is_empty() {
             acct.id = format!("{}@{}", acct.username, acct.server_url.trim_end_matches('/'));
         }
+        acct.tier = crate::models::normalize_tier(&acct.tier);
         let now = now_epoch();
         let conn = self.conn.lock().expect("lock store");
         if set_active {
@@ -199,7 +200,7 @@ impl LocalStore {
                 id: r.get(0)?,
                 server_url: r.get(1)?,
                 username: r.get(2)?,
-                tier: r.get(3)?,
+                tier: crate::models::normalize_tier(&r.get::<_, String>(3)?),
                 token: r.get(4)?,
                 token_hint: r.get(5)?,
                 active: r.get::<_, i64>(6)? != 0,
@@ -839,6 +840,7 @@ mod tests {
             .unwrap();
         let active = store.active_account().unwrap().unwrap();
         assert_eq!(active.username, "owner");
+        assert_eq!(active.tier, "premium");
 
         let trk = PlayerTrack {
             id: "trk-1".into(),
