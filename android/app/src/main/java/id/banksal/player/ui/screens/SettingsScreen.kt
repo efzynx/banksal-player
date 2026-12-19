@@ -1762,7 +1762,7 @@ private fun SettingsPlaybackPage(
                 lineHeight = 17.sp,
             )
             Text(
-                text = "${str.streamBufferLabel}: ${state.settings.streamPrefetchSecs} ${if (str.isIndonesian) "detik" else "seconds"}",
+                text = str.streamBufferValueLabel(state.settings.streamPrefetchSecs),
                 color = c.ink,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1970,7 +1970,7 @@ private fun SettingsAboutPage(state: MainUiState) {
                     onClick = {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "BANKSAL Player crash log")
+                            putExtra(Intent.EXTRA_SUBJECT, str.shareCrashSubject)
                             putExtra(Intent.EXTRA_TEXT, crashLog)
                         }
                         context.startActivity(Intent.createChooser(send, str.crashShareBtn))

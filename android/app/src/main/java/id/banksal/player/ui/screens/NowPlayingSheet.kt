@@ -193,7 +193,8 @@ fun NowPlayingSheet(
     val player = state.player
     val track = player.currentTrack
     val context = LocalContext.current
-    val resumeUiLanguageIsId = BanksalTheme.strings.isIndonesian
+    val shareTrackDescText = BanksalTheme.strings.shareTrackDesc
+    val shareTrackFooterText = BanksalTheme.strings.shareTrackFooter
     val snap = player.snapshot
 
     var panel by remember { mutableStateOf(NowPlayingPanel.WHEEL) }
@@ -421,19 +422,13 @@ fun NowPlayingSheet(
                 if (track != null) {
                     RoundIconButton(
                         icon = Icons.Rounded.Share,
-                        contentDescription = if (resumeUiLanguageIsId) "Bagikan lagu" else "Share track",
+                        contentDescription = shareTrackDescText,
                         onClick = {
                             val shareText = buildString {
                                 append(track.title)
                                 if (track.artist.isNotBlank()) append(" — ${track.artist}")
                                 if (track.album.isNotBlank()) append(" (${track.album})")
-                                append(
-                                    if (resumeUiLanguageIsId) {
-                                        "\nDiarahkan dengan BANKSAL Player"
-                                    } else {
-                                        "\nPlayed with BANKSAL Player"
-                                    },
-                                )
+                                append(shareTrackFooterText)
                             }
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"

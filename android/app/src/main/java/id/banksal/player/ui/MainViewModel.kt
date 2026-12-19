@@ -32,6 +32,7 @@ import id.banksal.player.core.SavedAccount
 import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.core.VaultQuota
+import id.banksal.player.ui.theme.resolveBanksalStrings
 import java.io.File
 import java.util.UUID
 import id.banksal.player.service.BanksalPlaybackService
@@ -2329,11 +2330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { s ->
                         s.copy(
                             streamCacheStats = stats,
-                            statusMessage = if (s.settings.language == "en") {
-                                "Streaming cache cleared."
-                            } else {
-                                "Cache streaming dibersihkan."
-                            },
+                            statusMessage = resolveBanksalStrings(s.settings.language).streamCacheClearedMsg,
                         )
                     }
                 }

@@ -1098,10 +1098,11 @@ private fun DetailTrackListCard(
                     )
                 }
                 val context = LocalContext.current
+                val detailStrings = BanksalTheme.strings
                 if (detail.tracks.isNotEmpty()) {
                     RoundIconButton(
                         icon = Icons.Rounded.Share,
-                        contentDescription = "Bagikan playlist M3U",
+                        contentDescription = detailStrings.shareM3uDesc,
                         onClick = {
                             val m3u = buildString {
                                 appendLine("#EXTM3U")
@@ -1116,7 +1117,7 @@ private fun DetailTrackListCard(
                                 putExtra(Intent.EXTRA_SUBJECT, "Playlist ${detail.title}")
                                 putExtra(Intent.EXTRA_TEXT, m3u)
                             }
-                            context.startActivity(Intent.createChooser(send, "M3U"))
+                            context.startActivity(Intent.createChooser(send, detailStrings.shareM3uChooser))
                         },
                         size = 34.dp,
                     )

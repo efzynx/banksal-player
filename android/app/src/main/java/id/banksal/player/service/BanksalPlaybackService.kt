@@ -33,6 +33,8 @@ import kotlin.math.roundToInt
 import id.banksal.player.MainActivity
 import id.banksal.player.R
 import id.banksal.player.core.BanksalNativeBridge
+import id.banksal.player.ui.theme.BanksalStrings
+import id.banksal.player.ui.theme.resolveBanksalStrings
 import id.banksal.player.core.PlayerStatePayload
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.widget.BanksalPlayerWidget
@@ -569,7 +571,7 @@ class BanksalPlaybackService : Service() {
             }
         }
 
-        val english = isEnglishUi()
+        val strings = notificationStrings()
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_banksal)
             .setContentTitle(title)
@@ -584,26 +586,22 @@ class BanksalPlaybackService : Service() {
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .addAction(
                 R.drawable.ic_media_prev,
-                if (english) "Previous" else "Sebelumnya",
+                strings.notifPrevious,
                 actionPi(CMD_PREV, 101),
             )
             .addAction(
                 if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-                if (playing) {
-                    if (english) "Pause" else "Jeda"
-                } else {
-                    if (english) "Play" else "Putar"
-                },
+                if (playing) strings.notifPause else strings.notifPlay,
                 actionPi(if (playing) CMD_PAUSE else CMD_PLAY, 102),
             )
             .addAction(
                 R.drawable.ic_media_next,
-                if (english) "Next" else "Berikutnya",
+                strings.notifNext,
                 actionPi(CMD_NEXT, 103),
             )
             .addAction(
                 R.drawable.ic_media_close,
-                if (english) "Stop" else "Hentikan",
+                strings.notifStop,
                 actionPi(CMD_STOP, 104),
             )
             .setStyle(
@@ -615,13 +613,9 @@ class BanksalPlaybackService : Service() {
         return builder.build()
     }
 
-    private fun isEnglishUi(): Boolean {
-        val lang = BanksalNativeBridge.getSettings().getOrNull()?.language?.trim()?.lowercase().orEmpty()
-        return when (lang) {
-            "en", "english" -> true
-            "id", "indonesian", "indonesia" -> false
-            else -> java.util.Locale.getDefault().language == "en"
-        }
+    private fun notificationStrings(): BanksalStrings {
+        val lang = BanksalNativeBridge.getSettings().getOrNull()?.language.orEmpty()
+        return resolveBanksalStrings(lang)
     }
 
     private fun promoteForeground(notification: Notification) {
@@ -684,7 +678,7 @@ class BanksalPlaybackService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "Pemutaran Musik BANKSAL",
+            notificationStrings().notifChannelName,
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "Kontrol pemutaran audio latar belakang dan layar kunci"
