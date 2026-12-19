@@ -186,6 +186,8 @@ pub enum AudioInput {
         codec_hint: String,
         /// Estimasi byte/detik track untuk menghitung jendela prefetch (default ~150 KB/s).
         expected_bytes_per_sec: Option<u64>,
+        /// Bearer token opsional untuk URL proxy /media yang butuh autentikasi.
+        auth_header: Option<String>,
     },
 }
 
@@ -1525,6 +1527,7 @@ fn open_preloaded_decoder(
             url,
             codec_hint,
             expected_bytes_per_sec,
+            auth_header,
         } => {
             let tmp_dir = shared
                 .temp_dir
@@ -1543,20 +1546,21 @@ fn open_preloaded_decoder(
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| "local".to_string()),
                 };
-                match crate::stream_cache::open_cached_source(
+                match crate::stream_cache::open_cached_source_with_auth(
                     &url,
                     &config,
                     expected_bytes_per_sec,
                     shared.stream_status.clone(),
+                    auth_header.clone(),
                 ) {
                     Ok(cached) => cached,
                     Err(err) => {
                         tracing::warn!("gagal membuka cache stream, fallback progresif: {err}");
-                        Box::new(ProgressiveHttpSource::open(url, tmp_dir)?)
+                        Box::new(ProgressiveHttpSource::open(url, tmp_dir, auth_header)?)
                     }
                 }
             } else {
-                Box::new(ProgressiveHttpSource::open(url, tmp_dir)?)
+                Box::new(ProgressiveHttpSource::open(url, tmp_dir, auth_header)?)
             };
             (src, codec_hint)
         }
@@ -2606,7 +2610,7 @@ struct ProgressiveHttpSource {
 }
 
 impl ProgressiveHttpSource {
-    fn open(url: String, base_temp_dir: PathBuf) -> anyhow::Result<Self> {
+    fn open(url: String, base_temp_dir: PathBuf, auth_header: Option<String>) -> anyhow::Result<Self> {
         let _ = std::fs::create_dir_all(&base_temp_dir);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let temp_path = base_temp_dir.join(format!("banksal-stream-{nanos}.tmp"));
@@ -2635,7 +2639,11 @@ impl ProgressiveHttpSource {
                     let cli = reqwest::blocking::Client::builder()
                         .timeout(Duration::from_secs(300))
                         .build()?;
-                    let mut resp = cli.get(&url).send()?.error_for_status()?;
+                    let mut req = cli.get(&url);
+                    if let Some(tok) = auth_header.as_deref().filter(|t| !t.trim().is_empty()) {
+                        req = req.bearer_auth(tok);
+                    }
+                    let mut resp = req.send()?.error_for_status()?;
                     if let Some(len) = resp.content_length() {
                         let (lock, cvar) = &*bg_state;
                         lock.lock().unwrap().total = Some(len);

@@ -189,6 +189,7 @@ fn active_entry_paths() -> HashSet<PathBuf> {
 
 struct Shared {
     url: String,
+    auth_header: Option<String>,
     entry_dir: PathBuf,
     data_path: PathBuf,
     meta_path: PathBuf,
@@ -506,14 +507,30 @@ fn parse_total_from_content_range(resp: &Response) -> u64 {
         .unwrap_or(0)
 }
 
-fn fetch_range(client: &Client, url: &str, start: u64, end_inclusive: u64) -> Result<FetchOutcome> {
+fn apply_bearer(req: reqwest::blocking::RequestBuilder, auth: Option<&str>) -> reqwest::blocking::RequestBuilder {
+    match auth.filter(|t| !t.trim().is_empty()) {
+        Some(token) => req.bearer_auth(token),
+        None => req,
+    }
+}
+
+fn fetch_range(
+    client: &Client,
+    url: &str,
+    auth: Option<&str>,
+    start: u64,
+    end_inclusive: u64,
+) -> Result<FetchOutcome> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..3u64 {
-        let resp_res = client
-            .get(url)
-            .header(RANGE, format!("bytes={start}-{end_inclusive}"))
-            .header(ACCEPT_ENCODING, "identity")
-            .send();
+        let resp_res = apply_bearer(
+            client
+                .get(url)
+                .header(RANGE, format!("bytes={start}-{end_inclusive}"))
+                .header(ACCEPT_ENCODING, "identity"),
+            auth,
+        )
+        .send();
         match resp_res {
             Ok(mut resp) => {
                 let status = resp.status();
@@ -659,7 +676,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
         match supports_range {
             None => {
                 // Probe awal: minta 512 KiB pertama dengan Range.
-                match fetch_range(&client, &shared.url, 0, INITIAL_FETCH_BYTES - 1)? {
+                match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), 0, INITIAL_FETCH_BYTES - 1)? {
                     FetchOutcome::Range { bytes, total } => {
                         if !bytes.is_empty() {
                             write_at(shared, 0, &bytes)?;
@@ -719,12 +736,15 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     let _ = w.seek(SeekFrom::Start(0));
                 }
                 shared.persist_meta();
-                let resp = client
-                    .get(&shared.url)
-                    .header(ACCEPT_ENCODING, "identity")
-                    .send()
-                    .and_then(|r| r.error_for_status())
-                    .context("fallback unduhan sekuensial gagal")?;
+                let resp = apply_bearer(
+                    client
+                        .get(&shared.url)
+                        .header(ACCEPT_ENCODING, "identity"),
+                    shared.auth_header.as_deref(),
+                )
+                .send()
+                .and_then(|r| r.error_for_status())
+                .context("fallback unduhan sekuensial gagal")?;
                 if let Some(len) = resp.content_length() {
                     if let Ok(mut m) = shared.meta.lock() {
                         m.total_bytes = len;
@@ -811,7 +831,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     continue;
                 };
 
-                match fetch_range(&client, &shared.url, start_byte, end_inclusive)? {
+                match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), start_byte, end_inclusive)? {
                     FetchOutcome::Range { bytes, total } => {
                         if !bytes.is_empty() {
                             write_at(shared, start_byte, &bytes)?;
@@ -873,6 +893,7 @@ fn create_shared(
     expected_bytes_per_sec: Option<u64>,
     config: &StreamCacheConfig,
     status: Arc<StreamCacheStatus>,
+    auth_header: Option<String>,
 ) -> Result<Arc<Shared>> {
     let loaded = fs::read_to_string(meta_path)
         .ok()
@@ -915,6 +936,7 @@ fn create_shared(
 
     let shared = Arc::new(Shared {
         url: url.to_string(),
+        auth_header,
         entry_dir: entry_dir.to_path_buf(),
         data_path: data_path.to_path_buf(),
         meta_path: meta_path.to_path_buf(),
@@ -948,6 +970,17 @@ pub fn open_cached_source(
     config: &StreamCacheConfig,
     expected_bytes_per_sec: Option<u64>,
     status: Arc<StreamCacheStatus>,
+) -> Result<Box<dyn MediaSource>> {
+    open_cached_source_with_auth(url, config, expected_bytes_per_sec, status, None)
+}
+
+/// Varian dengan bearer token untuk URL proxy /media yang butuh autentikasi.
+pub fn open_cached_source_with_auth(
+    url: &str,
+    config: &StreamCacheConfig,
+    expected_bytes_per_sec: Option<u64>,
+    status: Arc<StreamCacheStatus>,
+    auth_header: Option<String>,
 ) -> Result<Box<dyn MediaSource>> {
     let url_key = url_cache_key(url);
     let acc_root = account_dir(&config.base_dir, &config.account);
@@ -984,6 +1017,7 @@ pub fn open_cached_source(
                 expected_bytes_per_sec,
                 config,
                 status.clone(),
+                auth_header.clone(),
             )?;
             map.insert(entry_dir.clone(), Arc::downgrade(&created));
             shared_opt = Some(created);

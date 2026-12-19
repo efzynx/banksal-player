@@ -1967,6 +1967,7 @@ fn start_queue_at_internal(
                             url: full_url,
                             codec_hint,
                             expected_bytes_per_sec: None,
+                            auth_header: c_play.bearer_token(),
                         },
                         pref_dev,
                         exclusive,
