@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,16 +106,18 @@ fun EqualizerScreen(
     // ── Bit-Perfect Auto-Bypass Status Banner ────────────────────────────────
     BanksalCard(
         modifier = Modifier.fillMaxWidth(),
-        radius = 20.dp,
+        radius = 18.dp,
+        elevation = 0.dp,
         borderColor = if (bitPerfectBypass) c.vaultBorder else if (s.eqEnabled || s.crossfeedEnabled || abs(s.balanceLrDb) >= 0.05f) c.accentBorder else c.border,
-        backgroundColor = if (bitPerfectBypass) c.vaultSoft else c.surface,
+        // Warna opak hasil komposisi agar Surface tidak menampilkan bidang dalam bersudut tajam.
+        backgroundColor = if (bitPerfectBypass) c.vault.copy(alpha = 0.10f).compositeOver(c.surface) else c.surface,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -139,7 +142,8 @@ fun EqualizerScreen(
                         else -> if (isId) "Equalizer Nonaktif" else "Equalizer Off"
                     },
                     color = if (bitPerfectBypass) c.vault else c.ink,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 Text(
@@ -155,7 +159,7 @@ fun EqualizerScreen(
                     },
                     color = c.soft,
                     fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
+                    lineHeight = 16.5.sp,
                 )
             }
         }

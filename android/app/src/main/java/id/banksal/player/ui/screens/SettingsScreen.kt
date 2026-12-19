@@ -450,7 +450,7 @@ private fun SettingsAudioPage(
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Terpilih",
+                                    contentDescription = if (str.isIndonesian) "Terpilih" else "Selected",
                                     tint = c.vault,
                                     modifier = Modifier.size(20.dp),
                                 )

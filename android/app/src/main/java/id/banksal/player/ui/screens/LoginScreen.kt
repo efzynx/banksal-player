@@ -1,6 +1,7 @@
 package id.banksal.player.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,11 +35,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -67,18 +73,6 @@ fun LoginScreen(
     var token by rememberSaveable { mutableStateOf("") }
     var showSecret by rememberSaveable { mutableStateOf(false) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = c.ink,
-        unfocusedTextColor = c.ink,
-        focusedContainerColor = c.lowest,
-        unfocusedContainerColor = c.lowest,
-        focusedBorderColor = c.accent,
-        unfocusedBorderColor = c.borderSolid,
-        focusedLabelColor = c.accent,
-        unfocusedLabelColor = c.soft,
-        cursorColor = c.accent,
-    )
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -106,7 +100,7 @@ fun LoginScreen(
                     if (canCancel) {
                         RoundIconButton(
                             icon = Icons.Rounded.Close,
-                            contentDescription = "Batal",
+                            contentDescription = str.closeDesc,
                             onClick = onCancel,
                             size = 34.dp,
                         )
@@ -156,33 +150,25 @@ fun LoginScreen(
                     )
                 }
 
-                OutlinedTextField(
+                LoginField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text(str.loginServerUrl) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors,
+                    label = str.loginServerUrl,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 if (authMode == "password") {
-                    OutlinedTextField(
+                    LoginField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text(str.loginUsername) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
+                        label = str.loginUsername,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    LoginField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text(str.loginPassword) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
+                        label = str.loginPassword,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -215,13 +201,10 @@ fun LoginScreen(
                         )
                     }
                 } else {
-                    OutlinedTextField(
+                    LoginField(
                         value = token,
                         onValueChange = { token = it },
-                        label = { Text(str.loginTokenLabel) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
+                        label = str.loginTokenLabel,
                         visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showSecret = !showSecret }) {
@@ -276,6 +259,63 @@ fun LoginScreen(
             text = "Hi-Res Lossless · FLAC / ALAC · Bit-Perfect USB DAC",
             color = c.placeholder,
             fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun LoginField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    val c = BanksalTheme.colors
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            color = if (focused) c.accent else c.soft,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 2.dp),
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = c.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            cursorBrush = SolidColor(c.accent),
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused },
+            decorationBox = { innerTextField ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.lowest)
+                        .border(1.5.dp, if (focused) c.accent else c.borderSolid, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        innerTextField()
+                    }
+                    if (trailingIcon != null) {
+                        trailingIcon()
+                    }
+                }
+            },
         )
     }
 }

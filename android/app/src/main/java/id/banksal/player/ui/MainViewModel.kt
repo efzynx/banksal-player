@@ -1450,31 +1450,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scanLocalMusic() {
         val s = _ui.value.settings
+        val strings = resolveBanksalStrings(s.language)
         if (!s.localMusicEnabled) {
-            _ui.update { it.copy(localTracks = emptyList(), localScanStatus = "Musik lokal dinonaktifkan.") }
+            _ui.update { it.copy(localTracks = emptyList(), localScanStatus = strings.localMusicDisabledStatus) }
             rebuildVisibleLibrary()
             return
         }
         if (!hasAudioStoragePermission()) {
             _ui.update {
-                it.copy(localScanStatus = "Izin penyimpanan audio diperlukan sebelum memindai musik lokal.")
+                it.copy(localScanStatus = strings.localScanPermissionStatus)
             }
             return
         }
         val minSecs = if (s.localSkipShortEnabled) s.localMinDurationSecs else 0
-        _ui.update { it.copy(localScanStatus = "Memindai file musik lokal...") }
+        _ui.update { it.copy(localScanStatus = strings.localScanScanningStatus) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.scanLocalMusic(s.localMusicMode, s.localMusicFolder, minSecs)
                 .onSuccess { tracks ->
                     val msg = when {
                         tracks.isEmpty() && minSecs > 0 ->
-                            "Tidak ada file audio ≥ $minSecs detik pada folder terpilih."
+                            strings.localScanEmptyMinStatus(minSecs)
                         tracks.isEmpty() ->
-                            "Tidak ada file audio ditemukan pada folder terpilih."
+                            strings.localScanEmptyStatus
                         minSecs > 0 ->
-                            "${tracks.size} lagu lokal ditemukan (filter < $minSecs dtk aktif)."
+                            strings.localScanFoundMinStatus(tracks.size, minSecs)
                         else ->
-                            "${tracks.size} lagu lokal ditemukan (semua durasi)."
+                            strings.localScanFoundAllStatus(tracks.size)
                     }
                     _ui.update { it.copy(localTracks = tracks, localScanStatus = msg) }
                     rebuildVisibleLibrary()
@@ -1482,7 +1483,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefetchCovers(hashes)
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(localScanStatus = "Gagal memindai: ${err.message}") }
+                    _ui.update { it.copy(localScanStatus = strings.localScanFailedStatus(err.message.orEmpty())) }
                 }
         }
     }
@@ -1499,7 +1500,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             scanLocalMusic()
         } else {
-            _ui.update { it.copy(statusMessage = "Folder tidak dapat dipetakan ke penyimpanan lokal.") }
+            _ui.update {
+                it.copy(statusMessage = resolveBanksalStrings(it.settings.language).folderUnmappableStatus)
+            }
         }
     }
 

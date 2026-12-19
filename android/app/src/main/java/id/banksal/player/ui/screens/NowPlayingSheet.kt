@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -81,6 +82,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -120,7 +123,9 @@ import android.content.Intent
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import id.banksal.player.ui.buildTrackShareText
 import id.banksal.player.ui.resumeIndicatorLabel
+import id.banksal.player.ui.webShareTrackUrl
 import id.banksal.player.ui.streamBufferLabel
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -146,6 +151,7 @@ import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalTheme
 import id.banksal.player.ui.theme.CoverColorExtractor
 import kotlinx.coroutines.delay
@@ -187,6 +193,7 @@ fun NowPlayingSheet(
     onResetLyricsOffset: () -> Unit = {},
     onInspectTrack: (PlayerTrack) -> Unit = {},
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
+    onUpdateColorScheme: (String) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -198,6 +205,7 @@ fun NowPlayingSheet(
     val snap = player.snapshot
 
     var panel by remember { mutableStateOf(NowPlayingPanel.WHEEL) }
+    var colorSchemeMenuOpen by remember { mutableStateOf(false) }
     var utilityMode by remember { mutableStateOf(false) }
     var showPipelineModal by remember { mutableStateOf(false) }
     var showSleepModal by remember { mutableStateOf(false) }
@@ -227,6 +235,8 @@ fun NowPlayingSheet(
     val coverPath = track?.let {
         state.coverPaths[it.coverHash] ?: player.currentCoverPath
     } ?: player.currentCoverPath
+    val isBuffering = snap.isLoading ||
+        (snap.isPlaying && snap.streamRangeSupported && snap.streamBufferedAheadMs in 0..500L)
 
     val pillBg = when {
         snap.bitPerfectActive && player.isHires -> c.hiResBitPerfectBg
@@ -374,7 +384,7 @@ fun NowPlayingSheet(
                 ) {
                     RoundIconButton(
                         icon = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Tutup pemutar",
+                        contentDescription = if (str.isIndonesian) "Tutup pemutar" else "Close player",
                         onClick = {
                             if (!isLandscapeLayout && panel != NowPlayingPanel.WHEEL) {
                                 panel = NowPlayingPanel.WHEEL
@@ -424,12 +434,14 @@ fun NowPlayingSheet(
                         icon = Icons.Rounded.Share,
                         contentDescription = shareTrackDescText,
                         onClick = {
-                            val shareText = buildString {
-                                append(track.title)
-                                if (track.artist.isNotBlank()) append(" — ${track.artist}")
-                                if (track.album.isNotBlank()) append(" (${track.album})")
-                                append(shareTrackFooterText)
-                            }
+                            val shareLink = webShareTrackUrl(state.account?.serverUrl, track.id)
+                            val shareText = buildTrackShareText(
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                                link = shareLink,
+                                footer = shareTrackFooterText,
+                            )
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, shareText)
@@ -439,16 +451,79 @@ fun NowPlayingSheet(
                         size = 38.dp,
                     )
                 }
-                RoundIconButton(
-                    icon = when (state.settings.theme) {
-                        "dark" -> Icons.Rounded.DarkMode
-                        "light" -> Icons.Rounded.LightMode
-                        else -> Icons.Rounded.BrightnessAuto
-                    },
-                    contentDescription = "Ganti tema",
-                    onClick = onToggleTheme,
-                    size = 38.dp,
-                )
+                Box {
+                    RoundIconButton(
+                        icon = when (state.settings.theme) {
+                            "dark" -> Icons.Rounded.DarkMode
+                            "light" -> Icons.Rounded.LightMode
+                            else -> Icons.Rounded.BrightnessAuto
+                        },
+                        contentDescription = if (str.isIndonesian) {
+                            "Ganti tema (tahan untuk skema warna)"
+                        } else {
+                            "Switch theme (hold for color scheme)"
+                        },
+                        onClick = onToggleTheme,
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            colorSchemeMenuOpen = true
+                        },
+                        size = 38.dp,
+                    )
+                    DropdownMenu(
+                        expanded = colorSchemeMenuOpen,
+                        onDismissRequest = { colorSchemeMenuOpen = false },
+                        containerColor = c.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, c.borderSolid),
+                    ) {
+                        Text(
+                            text = if (str.isIndonesian) "SKEMA WARNA" else "COLOR SCHEME",
+                            color = c.placeholder,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                        AvailableColorSchemes.forEach { scheme ->
+                            val active = state.settings.colorScheme.equals(scheme.id, ignoreCase = true) ||
+                                (state.settings.colorScheme.isBlank() && scheme.id == "amber")
+                            val swatch = if (c.isDark) scheme.swatchDark else scheme.swatchLight
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (str.isIndonesian) scheme.labelId else scheme.labelEn,
+                                        color = if (active) c.accent else c.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch)
+                                            .border(1.dp, c.borderSolid, CircleShape),
+                                    )
+                                },
+                                trailingIcon = if (active) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    colorSchemeMenuOpen = false
+                                    onUpdateColorScheme(scheme.id)
+                                },
+                            )
+                        }
+                    }
+                }
                 }
             }
 
@@ -497,6 +572,7 @@ fun NowPlayingSheet(
                             onToggleFavorite = onToggleFavorite,
                             onNext = onNext,
                             onPrev = onPrev,
+                            buffering = isBuffering,
                             onSheetVerticalDrag = handleSheetDragDelta,
                             onSheetVerticalEnd = handleSheetDragEnd,
                         )
@@ -702,6 +778,7 @@ fun NowPlayingSheet(
                                 onToggleFavorite = onToggleFavorite,
                                 onNext = onNext,
                                 onPrev = onPrev,
+                                buffering = isBuffering,
                                 onSheetVerticalDrag = handleSheetDragDelta,
                                 onSheetVerticalEnd = handleSheetDragEnd,
                             )
@@ -925,10 +1002,12 @@ private fun InteractiveCoverArtCard(
     onToggleFavorite: (PlayerTrack) -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
+    buffering: Boolean = false,
     onSheetVerticalDrag: (Float) -> Unit,
     onSheetVerticalEnd: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val swipeSkipThresholdPx = with(density) { 68.dp.toPx() }
@@ -1078,6 +1157,32 @@ private fun InteractiveCoverArtCard(
                             )
                         }
                     }
+                }
+            }
+        }
+        if (buffering) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = c.floatingGlass.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, c.borderSolid),
+                shadowElevation = 6.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = c.accent,
+                    )
+                    Text(
+                        text = str.bufferingLabel,
+                        color = c.ink,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -1842,13 +1947,13 @@ private fun LyricsPanel(
             }
             RoundIconButton(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDescription = "Buka antrean",
+                contentDescription = if (str.isIndonesian) "Buka antrean" else "Open queue",
                 onClick = onSwitchToQueue,
                 size = 36.dp,
             )
             RoundIconButton(
                 icon = Icons.Rounded.Close,
-                contentDescription = "Kembali ke pemutar",
+                contentDescription = if (str.isIndonesian) "Kembali ke pemutar" else "Back to player",
                 onClick = onBackToWheel,
                 size = 36.dp,
             )
@@ -1918,7 +2023,7 @@ private fun LyricsPanel(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 56.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 56.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         itemsIndexed(lines, key = { i, l -> "${i}_${l.timeMs}" }) { idx, line ->
@@ -1966,7 +2071,6 @@ private fun LyricsPanel(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { onSeekMs((line.timeMs - offsetMs).coerceAtLeast(0L)) }
                                     .graphicsLayer {
                                         alpha = animAlpha

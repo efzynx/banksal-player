@@ -34,4 +34,41 @@ class PlaybackUiFormatTest {
         )
         assertEquals("Buffer 2.0 detik · Range tidak didukung", streamBufferLabel(noRange, true))
     }
+
+    @Test
+    fun shareTextIncludesDirectLinkWhenAvailable() {
+        val withLink = buildTrackShareText(
+            title = "stay",
+            artist = "Ariana Grande",
+            album = "petal",
+            link = "https://banksal.my.id/player?track=trk-1",
+            footer = "\nPlayed with BANKSAL Player",
+        )
+        assertEquals(
+            "stay — Ariana Grande (petal)\nhttps://banksal.my.id/player?track=trk-1\nPlayed with BANKSAL Player",
+            withLink,
+        )
+        val withoutLink = buildTrackShareText(
+            title = "stay",
+            artist = "Ariana Grande",
+            album = "petal",
+            link = null,
+            footer = "\nPlayed with BANKSAL Player",
+        )
+        assertEquals("stay — Ariana Grande (petal)\nPlayed with BANKSAL Player", withoutLink)
+    }
+
+    @Test
+    fun webShareUrlDerivesPortalHostAndRejectsLocalFiles() {
+        assertEquals(
+            "https://banksal.my.id/player?track=trk-1",
+            webShareTrackUrl("https://api.banksal.my.id", "trk-1"),
+        )
+        assertEquals(
+            "https://banksal.my.id/player?track=trk%2F2",
+            webShareTrackUrl("https://api.banksal.my.id/", "trk/2"),
+        )
+        assertNull(webShareTrackUrl("https://api.banksal.my.id", "local::/storage/a.flac"))
+        assertNull(webShareTrackUrl("", "trk-1"))
+    }
 }
