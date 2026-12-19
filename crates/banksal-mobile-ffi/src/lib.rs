@@ -2337,6 +2337,195 @@ pub fn op_remove_account(account_id: &str) -> String {
     ok_json(remaining)
 }
 
+pub fn op_get_profile() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.get_me_profile()) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_update_profile(display_name: &str, bio: &str, email: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let display = display_name.trim();
+    let bio = bio.trim();
+    let email = email.trim();
+    match core.rt.block_on(cli.update_me_profile(Some(display), Some(bio), Some(email))) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_change_password(current_password: &str, new_password: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    if new_password.len() < 8 {
+        return err_json("Kata sandi baru minimal 8 karakter.");
+    }
+    match core
+        .rt
+        .block_on(cli.change_password(current_password, new_password))
+    {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_upload_avatar(file_path: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let path = std::path::Path::new(file_path.trim());
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return err_json(format!("Gagal membaca berkas avatar: {e}")),
+    };
+    if bytes.is_empty() {
+        return err_json("Berkas avatar kosong.");
+    }
+    if bytes.len() > 1024 * 1024 {
+        return err_json("Ukuran avatar maksimal 1 MB.");
+    }
+    match core.rt.block_on(cli.upload_avatar_bytes(&bytes)) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_delete_avatar() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.delete_avatar()) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_fetch_avatar_path(user_id: i64, version: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let version = version.trim();
+    if user_id <= 0 || version.is_empty() {
+        return ok_json(Option::<String>::None);
+    }
+    let cache_key = format!("avatar{}v{}", user_id, version);
+    if let Ok(Some(path)) = core.store.read_or_write_cover(&cache_key, None) {
+        return ok_json(Some(path.to_string_lossy().to_string()));
+    }
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return ok_json(Option::<String>::None);
+    };
+    match core
+        .rt
+        .block_on(cli.fetch_user_avatar_bytes(user_id, version))
+    {
+        Ok(bytes) => {
+            let p = core
+                .store
+                .read_or_write_cover(&cache_key, Some(&bytes))
+                .ok()
+                .flatten()
+                .map(|p| p.to_string_lossy().to_string());
+            ok_json(p)
+        }
+        Err(_) => ok_json(Option::<String>::None),
+    }
+}
+
+fn parse_track_ids(raw_json: &str) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = match serde_json::from_str::<Vec<String>>(raw_json) {
+        Ok(v) => v
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Err(e) => return Err(format!("Daftar ID lagu tidak valid: {e}")),
+    };
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    if ids.is_empty() {
+        return Err("Pilih minimal satu lagu.".to_string());
+    }
+    if ids.len() > 100 {
+        return Err("Maksimal 100 lagu per permintaan.".to_string());
+    }
+    Ok(ids)
+}
+
+pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let ids = match parse_track_ids(track_ids_json) {
+        Ok(v) => v,
+        Err(e) => return err_json(e),
+    };
+    match core.rt.block_on(cli.delete_vault_tracks(&ids, delete_file)) {
+        Ok(resp) => {
+            for id in &ids {
+                let _ = core.store.remove_cached_track(id);
+                let _ = core.store.delete_track_meta_override(id);
+            }
+            ok_json(resp)
+        }
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let ids = match parse_track_ids(track_ids_json) {
+        Ok(v) => v,
+        Err(e) => return err_json(e),
+    };
+    let vis = visibility.trim().to_ascii_lowercase();
+    if !matches!(vis.as_str(), "private" | "public_stream" | "public_download") {
+        return err_json("Visibilitas harus private, public_stream, atau public_download.");
+    }
+    match core.rt.block_on(cli.update_vault_visibility(&ids, &vis)) {
+        Ok(resp) => ok_json(resp),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
 pub fn op_get_profile_stats() -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -3353,6 +3542,92 @@ mod android_jni {
         _cls: JClass<'_>,
     ) -> jstring {
         ret_str(&env, op_get_profile_stats())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetProfile(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_get_profile())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateProfile(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        display_name: JString<'_>,
+        bio: JString<'_>,
+        email: JString<'_>,
+    ) -> jstring {
+        let dn = jstr(&mut env, display_name);
+        let b = jstr(&mut env, bio);
+        let e = jstr(&mut env, email);
+        ret_str(&env, op_update_profile(&dn, &b, &e))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeChangePassword(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        current_password: JString<'_>,
+        new_password: JString<'_>,
+    ) -> jstring {
+        let cur = jstr(&mut env, current_password);
+        let new = jstr(&mut env, new_password);
+        ret_str(&env, op_change_password(&cur, &new))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUploadAvatar(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        file_path: JString<'_>,
+    ) -> jstring {
+        let p = jstr(&mut env, file_path);
+        ret_str(&env, op_upload_avatar(&p))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeleteAvatar(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_delete_avatar())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeFetchAvatarPath(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        user_id: jlong,
+        version: JString<'_>,
+    ) -> jstring {
+        let v = jstr(&mut env, version);
+        ret_str(&env, op_fetch_avatar_path(user_id, &v))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeleteVaultTracks(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_ids_json: JString<'_>,
+        delete_file: jboolean,
+    ) -> jstring {
+        let ids = jstr(&mut env, track_ids_json);
+        ret_str(&env, op_delete_vault_tracks(&ids, delete_file != 0))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateVaultVisibility(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_ids_json: JString<'_>,
+        visibility: JString<'_>,
+    ) -> jstring {
+        let ids = jstr(&mut env, track_ids_json);
+        let vis = jstr(&mut env, visibility);
+        ret_str(&env, op_update_vault_visibility(&ids, &vis))
     }
 
     #[unsafe(no_mangle)]
