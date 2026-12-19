@@ -12,7 +12,7 @@ use banksal_core::{
     },
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
     LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount,
-    ThemeMode, UserInfo, VaultQuota, normalize_tier,
+    ThemeMode, TrackMetaOverride, UserInfo, VaultQuota, normalize_tier,
 };
 mod media;
 mod tray;
@@ -41,6 +41,8 @@ enum UiMsg {
         message: Option<String>,
     },
     ProfileMessage(String),
+    VaultTracksLoaded(Result<Vec<PlayerTrack>, String>),
+    VaultActionDone(String),
     AlbumsLoaded(Result<Vec<AlbumSummary>, String>),
     AlbumDetailLoaded(Result<Vec<PlayerTrack>, String>),
     PlaylistTracksLoaded {
@@ -112,6 +114,8 @@ struct AppState {
     settings: AppSettings,
     profile: Option<UserInfo>,
     avatar: Option<Image>,
+    vault_tracks: Vec<PlayerTrack>,
+    vault_selected: HashSet<String>,
 
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
@@ -189,6 +193,8 @@ impl AppState {
             settings,
             profile: None,
             avatar: None,
+            vault_tracks: Vec::new(),
+            vault_selected: HashSet::new(),
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
@@ -355,6 +361,24 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
         UiMsg::ProfileMessage(msg) => {
             ui.set_profile_status(msg.into());
             ui.set_status_text(ui.get_profile_status());
+        }
+        UiMsg::VaultTracksLoaded(res) => match res {
+            Ok(mut tracks) => {
+                let mut s = state.borrow_mut();
+                let store = s.store.clone();
+                store.apply_track_meta_overrides(&mut tracks);
+                s.vault_tracks = tracks;
+                let valid: HashSet<String> = s.vault_tracks.iter().map(|t| t.id.clone()).collect();
+                s.vault_selected.retain(|id| valid.contains(id));
+                ui.set_vault_selected_count(s.vault_selected.len() as i32);
+                ui.set_vault_tracks(build_vault_model(&s));
+            }
+            Err(err) => ui.set_status_text(format!("Gagal memuat Vault: {err}").into()),
+        },
+        UiMsg::VaultActionDone(msg) => {
+            ui.set_profile_status(msg.clone().into());
+            ui.set_status_text(msg.into());
+            load_library_and_profile(ui, state);
         }
         UiMsg::ProfileDataLoaded {
             favorites,
@@ -1796,6 +1820,221 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             });
         });
     }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_refresh_vault(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            load_library_and_profile(&u, &st);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_upload_vault(move |path| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let path = path.trim().to_string();
+            if path.is_empty() {
+                u.set_profile_status("Path berkas audio wajib diisi.".into());
+                return;
+            }
+            let cli = st.borrow().client.clone();
+            let Some(cli) = cli else { return };
+            let rt = st.borrow().rt.clone();
+            u.set_profile_status("Mengunggah berkas ke Vault...".into());
+            rt.spawn(async move {
+                let file_path = std::path::PathBuf::from(&path);
+                let filename = file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("audio.flac")
+                    .to_string();
+                match cli
+                    .upload_vault_file_with_progress(&file_path, &filename, |_, _, _| {})
+                    .await
+                {
+                    Ok(()) => post_ui(UiMsg::VaultActionDone(format!(
+                        "\"{filename}\" berhasil diunggah ke Vault."
+                    ))),
+                    Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                        "Gagal mengunggah ke Vault: {err}"
+                    ))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_toggle_vault_select(move |id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let id_s = id.to_string();
+            let mut s = st.borrow_mut();
+            if s.vault_selected.contains(&id_s) {
+                s.vault_selected.remove(&id_s);
+            } else {
+                s.vault_selected.insert(id_s);
+            }
+            u.set_vault_selected_count(s.vault_selected.len() as i32);
+            u.set_vault_tracks(build_vault_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_select_all_vault(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            if s.vault_selected.len() == s.vault_tracks.len() && !s.vault_tracks.is_empty() {
+                s.vault_selected.clear();
+            } else {
+                s.vault_selected = s.vault_tracks.iter().map(|t| t.id.clone()).collect();
+            }
+            u.set_vault_selected_count(s.vault_selected.len() as i32);
+            u.set_vault_tracks(build_vault_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_delete_selected_vault(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let (cli, rt, ids) = {
+                let mut s = st.borrow_mut();
+                let ids: Vec<String> = s.vault_selected.iter().cloned().collect();
+                if ids.is_empty() {
+                    u.set_profile_status("Pilih minimal satu lagu Vault.".into());
+                    return;
+                }
+                s.vault_selected.clear();
+                u.set_vault_selected_count(0);
+                (s.client.clone(), s.rt.clone(), ids)
+            };
+            let Some(cli) = cli else { return };
+            u.set_profile_status(format!("Menghapus {} lagu Vault...", ids.len()).into());
+            rt.spawn(async move {
+                match cli.delete_vault_tracks(&ids, true).await {
+                    Ok(res) => post_ui(UiMsg::VaultActionDone(format!(
+                        "{} lagu dihapus dari Vault.",
+                        res.deleted
+                    ))),
+                    Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                        "Gagal menghapus lagu Vault: {err}"
+                    ))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_set_vault_visibility(move |visibility| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let vis = match visibility.as_str() {
+                "public_stream" | "public_download" | "private" => visibility.to_string(),
+                _ => return,
+            };
+            let (cli, rt, ids) = {
+                let s = st.borrow();
+                let ids: Vec<String> = s.vault_selected.iter().cloned().collect();
+                if ids.is_empty() {
+                    u.set_profile_status("Pilih minimal satu lagu Vault.".into());
+                    return;
+                }
+                (s.client.clone(), s.rt.clone(), ids)
+            };
+            let Some(cli) = cli else { return };
+            u.set_profile_status(format!("Mengubah visibilitas {} lagu...", ids.len()).into());
+            rt.spawn(async move {
+                match cli.update_vault_visibility(&ids, &vis).await {
+                    Ok(res) => post_ui(UiMsg::VaultActionDone(format!(
+                        "{} lagu diubah ke {}.",
+                        res.updated, res.visibility
+                    ))),
+                    Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                        "Gagal mengubah visibilitas: {err}"
+                    ))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_save_vault_metadata(move |id, title, artist, album| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let target_id = if id.trim().is_empty() {
+                st.borrow()
+                    .vault_selected
+                    .iter()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                id.trim().to_string()
+            };
+            if target_id.is_empty() {
+                u.set_profile_status("Pilih satu lagu Vault terlebih dahulu.".into());
+                return;
+            }
+            let title = title.trim().to_string();
+            let artist = artist.trim().to_string();
+            let album = album.trim().to_string();
+            if title.is_empty() {
+                u.set_profile_status("Judul lagu wajib diisi.".into());
+                return;
+            }
+            let (cli, rt, store, track_no) = {
+                let s = st.borrow();
+                let track_no = s
+                    .vault_tracks
+                    .iter()
+                    .find(|t| t.id == target_id)
+                    .map(|t| t.track_no.max(1))
+                    .unwrap_or(1);
+                (s.client.clone(), s.rt.clone(), s.store.clone(), track_no)
+            };
+            let Some(cli) = cli else { return };
+            u.set_profile_status("Menyimpan metadata Vault...".into());
+            rt.spawn(async move {
+                match cli
+                    .update_vault_track_metadata(&target_id, &title, &artist, &album, track_no)
+                    .await
+                {
+                    Ok(true) => post_ui(UiMsg::VaultActionDone(
+                        "Metadata Vault diperbarui di server.".into(),
+                    )),
+                    Ok(false) => {
+                        let saved = store.save_track_meta_override(&TrackMetaOverride {
+                            track_id: target_id.clone(),
+                            title: title.clone(),
+                            artist: artist.clone(),
+                            album: album.clone(),
+                            track_no,
+                        });
+                        match saved {
+                            Ok(()) => post_ui(UiMsg::VaultActionDone(
+                                "Endpoint edit server belum aktif; metadata disimpan lokal di perangkat.".into(),
+                            )),
+                            Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                                "Gagal menyimpan override lokal: {err}"
+                            ))),
+                        }
+                    }
+                    Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                        "Gagal memperbarui metadata: {err}"
+                    ))),
+                }
+            });
+        });
+    }
 }
 
 fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: SavedAccount) {
@@ -1873,11 +2112,12 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     rt.spawn(async move {
-        let (fav_res, pl_res, hist_res, quota_res) = tokio::join!(
+        let (fav_res, pl_res, hist_res, quota_res, vault_res) = tokio::join!(
             cli.list_favorites(),
             cli.list_playlists(),
             cli.list_history(200),
-            cli.vault_quota()
+            cli.vault_quota(),
+            cli.list_all_tracks("personal", "", "", "")
         );
         post_ui(UiMsg::ProfileDataLoaded {
             favorites: fav_res.ok().map(|f| f.tracks),
@@ -1885,6 +2125,9 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             history: hist_res.ok().map(|h| h.history),
             quota: quota_res.ok(),
         });
+        post_ui(UiMsg::VaultTracksLoaded(
+            vault_res.map(|p| p.tracks).map_err(|e| e.to_string()),
+        ));
     });
 }
 
@@ -2939,6 +3182,59 @@ fn build_track_model_indexed(
                 Some(ai) => ai == idx,
                 None => active_id == Some(t.id.as_str()),
             },
+            credit: public_vault_credit(t, resolve_is_english(&state.settings.language)).into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn public_vault_credit(t: &PlayerTrack, is_en: bool) -> String {
+    let is_public_vault = t.scope == "personal"
+        && (t.visibility == "public_stream" || t.visibility == "public_download");
+    if !is_public_vault {
+        return String::new();
+    }
+    let display = t.owner_display.trim();
+    let username = t.owner_username.trim();
+    let who = if !display.is_empty()
+        && !username.is_empty()
+        && !display.eq_ignore_ascii_case(username)
+    {
+        format!("{display} (@{username})")
+    } else if !username.is_empty() {
+        format!("@{username}")
+    } else if !display.is_empty() {
+        display.to_string()
+    } else {
+        return String::new();
+    };
+    if is_en {
+        format!("Public Vault · {who}")
+    } else {
+        format!("Vault publik · {who}")
+    }
+}
+
+fn build_vault_model(state: &AppState) -> ModelRc<VaultTrackRowData> {
+    let rows: Vec<VaultTrackRowData> = state
+        .vault_tracks
+        .iter()
+        .map(|t| VaultTrackRowData {
+            id: t.id.clone().into(),
+            title: t.title.clone().into(),
+            artist: t.artist.clone().into(),
+            album: t.album.clone().into(),
+            visibility: match t.visibility.as_str() {
+                "public_stream" => "public_stream".into(),
+                "public_download" => "public_download".into(),
+                _ => "private".into(),
+            },
+            size_str: if t.size_bytes > 0 {
+                format!("{:.1} MB", t.size_bytes as f64 / (1024.0 * 1024.0)).into()
+            } else {
+                "—".into()
+            },
+            selected: state.vault_selected.contains(&t.id),
         })
         .collect();
     ModelRc::new(VecModel::from(rows))

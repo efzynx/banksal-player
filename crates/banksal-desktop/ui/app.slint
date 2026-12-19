@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
+import { AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
 import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
@@ -7,7 +7,7 @@ import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 
-export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
+export { Theme, AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
@@ -140,6 +140,13 @@ export component MainWindow inherits Window {
     in-out property <string> profile-password-current: "";
     in-out property <string> profile-password-new: "";
     in-out property <string> profile-status: "";
+    in-out property <[VaultTrackRowData]> vault-tracks: [];
+    in-out property <int> vault-selected-count: 0;
+    in-out property <string> vault-upload-path: "";
+    in-out property <string> vault-meta-title: "";
+    in-out property <string> vault-meta-artist: "";
+    in-out property <string> vault-meta-album: "";
+    in-out property <string> vault-meta-track-no: "";
     in-out property <string> vault-quota-text: "0 / 1 GB · 0%";
     in-out property <string> vault-quota-pct: "0%";
     in-out property <float> vault-quota-ratio: 0.0;
@@ -237,6 +244,13 @@ export component MainWindow inherits Window {
     callback change-password(string, string);
     callback upload-avatar(string);
     callback delete-avatar();
+    callback refresh-vault();
+    callback upload-vault(string);
+    callback toggle-vault-select(string);
+    callback select-all-vault();
+    callback delete-selected-vault();
+    callback set-vault-visibility(string);
+    callback save-vault-metadata(string, string, string, string);
 
     if !logged-in || show-add-account : LoginView {
         width: parent.width;
@@ -390,6 +404,13 @@ export component MainWindow inherits Window {
                 password-current <=> root.profile-password-current;
                 password-new <=> root.profile-password-new;
                 profile-status: root.profile-status;
+                vault-tracks: root.vault-tracks;
+                vault-selected-count: root.vault-selected-count;
+                vault-upload-path <=> root.vault-upload-path;
+                vault-meta-title <=> root.vault-meta-title;
+                vault-meta-artist <=> root.vault-meta-artist;
+                vault-meta-album <=> root.vault-meta-album;
+                vault-meta-track-no <=> root.vault-meta-track-no;
                 vault-quota-text: root.vault-quota-text;
                 vault-quota-ratio: root.vault-quota-ratio;
                 accounts: root.saved-accounts;
@@ -414,6 +435,13 @@ export component MainWindow inherits Window {
                 change-password(cur, nw) => { root.change-password(cur, nw); }
                 upload-avatar(p) => { root.upload-avatar(p); }
                 delete-avatar => { root.delete-avatar(); }
+                refresh-vault => { root.refresh-vault(); }
+                upload-vault(p) => { root.upload-vault(p); }
+                toggle-vault-select(id) => { root.toggle-vault-select(id); }
+                select-all-vault => { root.select-all-vault(); }
+                delete-selected-vault => { root.delete-selected-vault(); }
+                set-vault-visibility(v) => { root.set-vault-visibility(v); }
+                save-vault-metadata(id, ti, ar, al) => { root.save-vault-metadata(id, ti, ar, al); }
             }
         }
 

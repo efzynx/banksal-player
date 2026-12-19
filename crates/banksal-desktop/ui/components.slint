@@ -191,7 +191,7 @@ export component TrackRow inherits Rectangle {
     callback cache-clicked();
     callback inspect-clicked();
 
-    height: 56px;
+    height: item.credit != "" ? 70px : 56px;
     border-radius: 14px;
     background: item.active ? Theme.base : (ta.has-hover ? Theme.low : transparent);
     border-width: item.active ? 1px : 0px;
@@ -235,6 +235,13 @@ export component TrackRow inherits Rectangle {
                 text: item.artist + (item.album != "" ? " · " + item.album : "");
                 color: Theme.soft;
                 font-size: 11.5px;
+                overflow: elide;
+            }
+            if item.credit != "" : Text {
+                text: item.credit;
+                color: Theme.vault;
+                font-size: 10px;
+                font-weight: 700;
                 overflow: elide;
             }
         }
