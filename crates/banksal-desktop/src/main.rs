@@ -48,6 +48,7 @@ enum UiMsg {
     VaultTracksLoaded(Result<Vec<PlayerTrack>, String>),
     VaultActionDone(String),
     AlbumsLoaded(Result<Vec<AlbumSummary>, String>),
+    TracksLoaded(Result<Vec<PlayerTrack>, String>),
     AlbumDetailLoaded(Result<Vec<PlayerTrack>, String>),
     PlaylistTracksLoaded {
         id: String,
@@ -128,6 +129,10 @@ struct AppState {
     sleep_label: String,
 
     albums: Vec<AlbumSummary>,
+    library_tracks: Vec<PlayerTrack>,
+    library_tab: String,
+    sort_mode: String,
+    hi_res_only: bool,
     detail_tracks: Vec<PlayerTrack>,
     collection_tracks: Vec<PlayerTrack>,
     favorite_tracks: Vec<PlayerTrack>,
@@ -217,6 +222,10 @@ impl AppState {
             sleep_end_of_track: false,
             sleep_label: String::new(),
             albums: Vec::new(),
+            library_tracks: Vec::new(),
+            library_tab: "tracks".to_string(),
+            sort_mode: "default".to_string(),
+            hi_res_only: false,
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
             favorite_tracks: Vec::new(),
@@ -524,6 +533,16 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                     ui.set_status_text(format!("Gagal memuat pustaka: {err}").into());
                 }
             }
+        },
+        UiMsg::TracksLoaded(res) => match res {
+            Ok(mut tracks) => {
+                let mut s = state.borrow_mut();
+                let store = s.store.clone();
+                store.apply_track_meta_overrides(&mut tracks);
+                s.library_tracks = tracks;
+                ui.set_library_tracks(build_filtered_library_tracks(&s));
+            }
+            Err(err) => ui.set_status_text(format!("Gagal memuat daftar lagu: {err}").into()),
         },
         UiMsg::AlbumDetailLoaded(res) => match res {
             Ok(mut tracks) => {
@@ -1233,6 +1252,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     "detail" => s.detail_tracks.clone(),
                     "collections" => s.collection_tracks.clone(),
                     "offline" => s.offline_tracks.clone(),
+                    "library" => s.library_tracks.clone(),
                     _ => s.queue.clone(),
                 }
             };
@@ -1755,6 +1775,79 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(u) = ui_w.upgrade() {
                 load_library_and_profile(&u, &st);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_library_tab_changed(move |tab| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let tab = match tab.as_str() {
+                "albums" | "tracks" => tab.to_string(),
+                _ => "tracks".to_string(),
+            };
+            u.set_album_open(false);
+            st.borrow_mut().library_tab = tab.clone();
+            u.set_library_tab(tab.into());
+            u.set_library_tracks(build_filtered_library_tracks(&st.borrow()));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_cycle_sort_mode(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let modes = ["default", "title", "artist", "quality"];
+            let mut s = st.borrow_mut();
+            let idx = modes.iter().position(|m| *m == s.sort_mode).unwrap_or(0);
+            let next = modes[(idx + 1) % modes.len()];
+            s.sort_mode = next.to_string();
+            u.set_sort_mode(next.into());
+            u.set_library_tracks(build_filtered_library_tracks(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_toggle_hi_res_only(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.hi_res_only = !s.hi_res_only;
+            u.set_hi_res_only(s.hi_res_only);
+            u.set_library_tracks(build_filtered_library_tracks(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_scan_local_music(move |folder| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let folder = folder.trim().to_string();
+            if folder.is_empty() {
+                u.set_status_text("Path folder musik lokal wajib diisi.".into());
+                return;
+            }
+            let (rt, store) = {
+                let s = st.borrow();
+                (s.rt.clone(), s.store.clone())
+            };
+            u.set_status_text("Memindai musik lokal...".into());
+            rt.spawn(async move {
+                let tracks = banksal_core::local_music::scan_local_music(
+                    &[std::path::PathBuf::from(&folder)],
+                    45,
+                    Some(&store),
+                );
+                let count = tracks.len();
+                post_ui(UiMsg::TracksLoaded(Ok(tracks)));
+                post_ui(UiMsg::ProfileMessage(format!(
+                    "Scan lokal selesai: {count} lagu dari {folder}"
+                )));
+            });
         });
     }
 
@@ -2666,6 +2759,44 @@ fn load_albums(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             .map_err(|e| e.to_string());
         post_ui(UiMsg::AlbumsLoaded(res));
     });
+    let (cli_tracks, rt_tracks, scope_t, q_t) = {
+        let s = state.borrow();
+        let Some(c) = s.client.clone() else { return };
+        (c, s.rt.clone(), s.active_scope.clone(), s.search_query.clone())
+    };
+    rt_tracks.spawn(async move {
+        let res = cli_tracks
+            .list_all_tracks(&scope_t, &q_t, "", "")
+            .await
+            .map(|p| p.tracks)
+            .map_err(|e| e.to_string());
+        post_ui(UiMsg::TracksLoaded(res));
+    });
+}
+
+fn build_filtered_library_tracks(state: &AppState) -> ModelRc<TrackRowData> {
+    let mut list: Vec<PlayerTrack> = state
+        .library_tracks
+        .iter()
+        .filter(|t| !state.hi_res_only || t.is_hi_res())
+        .cloned()
+        .collect();
+    match state.sort_mode.as_str() {
+        "title" => list.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        "artist" => list.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        }),
+        "quality" => list.sort_by(|a, b| {
+            b.is_hi_res()
+                .cmp(&a.is_hi_res())
+                .then_with(|| b.sample_rate.cmp(&a.sample_rate))
+        }),
+        _ => {}
+    }
+    build_track_model(state, &list)
 }
 
 fn prefetch_covers(ui: &MainWindow, state: &Rc<RefCell<AppState>>, hashes: Vec<String>) {

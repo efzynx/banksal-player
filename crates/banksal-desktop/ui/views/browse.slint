@@ -87,6 +87,10 @@ export component BrowseView inherits HorizontalLayout {
     in property <bool> selected-album-has-cover: false;
     in property <image> selected-album-cover;
     in property <[TrackRowData]> detail-tracks;
+    in property <[TrackRowData]> library-tracks;
+    in-out property <string> library-tab: "tracks";
+    in property <string> sort-mode: "default";
+    in property <bool> hi-res-only: false;
     in property <[TrackRowData]> queue-tracks;
     in property <[TrackRowData]> collection-tracks;
     in property <[PlaylistRowData]> playlists;
@@ -115,6 +119,10 @@ export component BrowseView inherits HorizontalLayout {
     callback clear-offline-cache();
     callback refresh-clicked();
     callback select-playlist(string);
+    callback library-tab-changed(string);
+    callback cycle-sort-mode();
+    callback toggle-hi-res-only();
+    callback scan-local-music(string);
     callback create-playlist(string);
     callback delete-playlist(string);
     callback queue-remove(int);
@@ -187,21 +195,17 @@ export component BrowseView inherits HorizontalLayout {
                     if active-route == "browse" : HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 6px;
+                        SecondaryButton { label: Theme.is-english ? "Tracks" : "Lagu"; active: library-tab == "tracks"; clicked => { root.library-tab-changed("tracks"); } }
+                        SecondaryButton { label: Theme.is-english ? "Albums" : "Album"; active: library-tab == "albums"; clicked => { root.library-tab-changed("albums"); } }
+                        SecondaryButton { label: (Theme.is-english ? "Sort: " : "Urut: ") + sort-mode; clicked => { root.cycle-sort-mode(); } }
+                        SecondaryButton { label: "Hi-Res"; active: hi-res-only; clicked => { root.toggle-hi-res-only(); } }
                         SecondaryButton {
                             label: Theme.is-english ? "All" : "Semua";
                             active: scope == "all";
                             clicked => { root.scope-changed("all"); }
                         }
-                        SecondaryButton {
-                            label: "Global";
-                            active: scope == "global";
-                            clicked => { root.scope-changed("global"); }
-                        }
-                        SecondaryButton {
-                            label: "Vault";
-                            active: scope == "personal";
-                            clicked => { root.scope-changed("personal"); }
-                        }
+                        SecondaryButton { label: "Global"; active: scope == "global"; clicked => { root.scope-changed("global"); } }
+                        SecondaryButton { label: "Vault"; active: scope == "personal"; clicked => { root.scope-changed("personal"); } }
                     }
 
                     PrimaryButton {
@@ -265,8 +269,31 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
+            // Route 1A-Tracks: Track list for Browse
+            if is-library && !album-open && library-tab == "tracks" : Flickable {
+                vertical-stretch: 1;
+                content-height: ltrk-col.preferred-height + 112px;
+                ltrk-col := VerticalLayout {
+                    width: parent.width;
+                    padding-bottom: 112px;
+                    spacing: 4px;
+                    if library-tracks.length == 0 : Text {
+                        text: Theme.is-english ? "No tracks found for this filter." : "Belum ada lagu pada filter ini.";
+                        color: Theme.soft;
+                        font-size: 13px;
+                    }
+                    for trk[idx] in library-tracks : TrackRow {
+                        item: trk;
+                        play-clicked => { root.play-track-in-list("library", idx); }
+                        fav-clicked => { root.toggle-favorite(trk.id); }
+                        cache-clicked => { root.toggle-cache(trk.id); }
+                        inspect-clicked => { root.inspect-track(trk.id); }
+                    }
+                }
+            }
+
             // Route 1A: Browse Albums Grid (N01)
-            if is-library && !album-open : Flickable {
+            if is-library && !album-open && (library-tab == "albums" || active-route == "vault") : Flickable {
                 vertical-stretch: 1;
                 property <int> cols: max(2, floor((self.width + 18px) / 228px));
                 property <length> cell-w: (self.width - (cols - 1) * 18px) / cols;

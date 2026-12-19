@@ -42,6 +42,10 @@ export component MainWindow inherits Window {
     in-out property <bool> selected-album-has-cover: false;
     in-out property <image> selected-album-cover;
     in-out property <[TrackRowData]> detail-tracks: [];
+    in-out property <[TrackRowData]> library-tracks: [];
+    in-out property <string> library-tab: "tracks";
+    in-out property <string> sort-mode: "default";
+    in-out property <bool> hi-res-only: false;
     in-out property <[TrackRowData]> queue-tracks: [];
     in-out property <[TrackRowData]> collection-tracks: [];
     in-out property <[PlaylistRowData]> playlists: [];
@@ -215,6 +219,10 @@ export component MainWindow inherits Window {
     callback play-track-in-list(string, int);
     callback play-queue-index(int);
     callback select-playlist(string);
+    callback library-tab-changed(string);
+    callback cycle-sort-mode();
+    callback toggle-hi-res-only();
+    callback scan-local-music(string);
     callback create-playlist(string);
     callback delete-playlist(string);
     callback toggle-favorite(string);
@@ -335,6 +343,10 @@ export component MainWindow inherits Window {
                 selected-album-has-cover: root.selected-album-has-cover;
                 selected-album-cover: root.selected-album-cover;
                 detail-tracks: root.detail-tracks;
+                library-tracks: root.library-tracks;
+                library-tab <=> root.library-tab;
+                sort-mode: root.sort-mode;
+                hi-res-only: root.hi-res-only;
                 queue-tracks: root.queue-tracks;
                 collection-tracks: root.collection-tracks;
                 playlists: root.playlists;
@@ -361,6 +373,10 @@ export component MainWindow inherits Window {
                 inspect-track(id) => { root.inspect-track(id); }
                 clear-offline-cache => { root.clear-offline-cache(); }
                 select-playlist(id) => { root.select-playlist(id); }
+                library-tab-changed(t) => { root.library-tab-changed(t); }
+                cycle-sort-mode => { root.cycle-sort-mode(); }
+                toggle-hi-res-only => { root.toggle-hi-res-only(); }
+                scan-local-music(p) => { root.scan-local-music(p); }
                 create-playlist(name) => { root.create-playlist(name); }
                 delete-playlist(id) => { root.delete-playlist(id); }
                 queue-remove(i) => { root.queue-remove(i); }
