@@ -1,5 +1,6 @@
 package id.banksal.player.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,11 +64,13 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.core.AppSettings
+import id.banksal.player.core.CrashLogStore
 import id.banksal.player.core.OutputDeviceProfile
 import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatHzKhz
@@ -96,6 +99,7 @@ fun SettingsScreen(
     onTogglePlay: () -> Unit,
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
+    onClearStreamCache: () -> Unit = {},
     onSetEqEnabled: (Boolean) -> Unit = {},
     onSetEqPreset: (String) -> Unit = {},
     onSetEqPreamp: (Float) -> Unit = {},
@@ -182,6 +186,8 @@ fun SettingsScreen(
                 onTogglePlay = onTogglePlay,
                 onStopPlayback = onStopPlayback,
                 onClearCache = onClearCache,
+                onClearStreamCache = onClearStreamCache,
+                onUpdateSettings = onUpdateSettings,
                 onStartSleepMinutes = onStartSleepMinutes,
                 onStartSleepEndOfTrack = onStartSleepEndOfTrack,
                 onCancelSleepTimer = onCancelSleepTimer,
@@ -1555,6 +1561,8 @@ private fun SettingsPlaybackPage(
     onTogglePlay: () -> Unit,
     onStopPlayback: () -> Unit,
     onClearCache: () -> Unit,
+    onClearStreamCache: () -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onStartSleepMinutes: (Int) -> Unit,
     onStartSleepEndOfTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -1727,6 +1735,115 @@ private fun SettingsPlaybackPage(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = str.streamCacheTitle,
+                    color = c.ink,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = "${state.settings.streamPrefetchSecs}s",
+                    color = c.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = str.streamCacheSub,
+                color = c.soft,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Text(
+                text = "${str.streamBufferLabel}: ${state.settings.streamPrefetchSecs} ${if (str.isIndonesian) "detik" else "seconds"}",
+                color = c.ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Slider(
+                value = state.settings.streamPrefetchSecs.toFloat(),
+                onValueChange = { v ->
+                    onUpdateSettings { it.copy(streamPrefetchSecs = v.toInt().coerceIn(2, 30)) }
+                },
+                valueRange = 2f..30f,
+                steps = 27,
+            )
+            Text(
+                text = "${str.streamCacheLimitLabel}: ${state.settings.streamCacheMaxMb} MB",
+                color = c.ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(128, 256, 512, 1024).forEach { mb ->
+                    PillChip(
+                        label = "$mb MB",
+                        active = state.settings.streamCacheMaxMb == mb,
+                        onClick = { onUpdateSettings { it.copy(streamCacheMaxMb = mb) } },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = str.streamCacheEnabledTitle,
+                subtitle = str.streamCacheEnabledSub,
+                checked = state.settings.streamCacheEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(streamCacheEnabled = v) } },
+            )
+            Text(
+                text = str.streamCacheUsedLabel(
+                    state.streamCacheStats.entries,
+                    formatBytes(state.streamCacheStats.bytesUsed),
+                ),
+                color = c.soft,
+                fontSize = 12.sp,
+            )
+            OutlinedButton(
+                onClick = onClearStreamCache,
+                enabled = state.streamCacheStats.bytesUsed > 0L || state.streamCacheStats.entries > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, c.borderSolid),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
+            ) {
+                Text(str.streamClearCacheBtn, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SettingSwitchRow(
+                title = str.rememberPositionTitle,
+                subtitle = str.rememberPositionSub,
+                checked = state.settings.rememberTrackPosition,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(rememberTrackPosition = v) } },
+            )
+        }
+    }
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(str.playbackControlHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
@@ -1807,6 +1924,9 @@ private fun SettingsPlaybackPage(
 private fun SettingsAboutPage(state: MainUiState) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val context = LocalContext.current
+    var crashEnabled by remember { mutableStateOf(CrashLogStore.isEnabled(context)) }
+    var crashLog by remember { mutableStateOf(CrashLogStore.readLastCrash(context)) }
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
             modifier = Modifier
@@ -1822,6 +1942,63 @@ private fun SettingsAboutPage(state: MainUiState) {
             PipelineSpecRow(str.aboutBitPerfect, "Pure Rust USB-OTG UAC1/UAC2 + Oboe/AAudio")
             PipelineSpecRow(str.aboutBackground, "Android Foreground MediaSessionCompat")
             PipelineSpecRow(str.aboutStorage, "SQLite Offline Cache + SAF Local Scanner")
+        }
+    }
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(str.crashTitle, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.crashSub, color = c.soft, fontSize = 12.sp, lineHeight = 17.sp)
+            SettingSwitchRow(
+                title = str.crashToggleTitle,
+                subtitle = str.crashToggleSub,
+                checked = crashEnabled,
+                onCheckedChange = { v ->
+                    crashEnabled = v
+                    CrashLogStore.setEnabled(context, v)
+                },
+            )
+            if (crashLog.isNullOrBlank()) {
+                Text(str.crashNoLog, color = c.soft, fontSize = 12.sp)
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "BANKSAL Player crash log")
+                            putExtra(Intent.EXTRA_TEXT, crashLog)
+                        }
+                        context.startActivity(Intent.createChooser(send, str.crashShareBtn))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.borderSolid),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent),
+                ) {
+                    Text(str.crashShareBtn, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        CrashLogStore.clear(context)
+                        crashLog = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.borderSolid),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
+                ) {
+                    Text(str.crashClearBtn, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

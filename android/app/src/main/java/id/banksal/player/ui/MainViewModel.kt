@@ -16,7 +16,7 @@ import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.AutoSyncPrefs
-import id.banksal.player.core.BanksalNativeBridge
+import id.banksal.player.core.BanksalBridge
 import id.banksal.player.core.computeAutoSyncPlan
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
@@ -29,6 +29,7 @@ import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.ProfileStatsPayload
 import id.banksal.player.core.SavedAccount
+import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.core.VaultQuota
 import java.io.File
@@ -44,145 +45,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class DockTab { HOME, BROWSE, OFFLINE, SETTINGS }
-enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
-enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
-enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
-enum class SleepTimerMode { OFF, COUNTDOWN, END_OF_TRACK }
-enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
-enum class UploadStage { QUEUED, PREPARING, UPLOADING, PROCESSING, DONE, FAILED }
-
-data class VaultUploadTask(
-    val id: String,
-    val filename: String,
-    val stage: UploadStage = UploadStage.QUEUED,
-    val uploadedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val bytesPerSec: Long = 0L,
-    val errorMessage: String? = null,
-    val localPath: String = "",
-) {
-    val progressFraction: Float?
-        get() = when (stage) {
-            UploadStage.UPLOADING -> if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
-            UploadStage.PROCESSING, UploadStage.DONE -> 1f
-            else -> null
-        }
-}
-
-data class OfflineDownloadTask(
-    val track: PlayerTrack,
-    val stage: DownloadStage,
-    val errorMessage: String? = null,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val bytesPerSec: Long = 0L,
-) {
-    val progressFraction: Float?
-        get() = if (stage == DownloadStage.DOWNLOADING && totalBytes > 0L) {
-            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-        } else if (stage == DownloadStage.EXPORTING) {
-            1f
-        } else {
-            null
-        }
-}
-
-data class DetailSheetState(
-    val title: String,
-    val subtitle: String,
-    val tracks: List<PlayerTrack> = emptyList(),
-    val loading: Boolean = false,
-    val playlistId: String? = null,
-)
-
-data class MainUiState(
-    val appVersion: String = "0.8.0",
-    val initialized: Boolean = false,
-    val busy: Boolean = false,
-    val isPullRefreshing: Boolean = false,
-    val account: SavedAccount? = null,
-    val savedAccounts: List<SavedAccount> = emptyList(),
-    val vaultQuota: VaultQuota = VaultQuota(),
-    val settings: AppSettings = AppSettings(),
-    val statusMessage: String? = null,
-
-    // Navigasi
-    val dockTab: DockTab = DockTab.HOME,
-    val browseTab: BrowseTab = BrowseTab.TRACKS,
-    val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
-    val nowPlayingOpen: Boolean = false,
-    val profileOpen: Boolean = false,
-    val addAccountOpen: Boolean = false,
-    val detailSheet: DetailSheetState? = null,
-
-    // Profil & Upload Vault (Fase 6 & 12)
-    val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
-    val profileStatsLoading: Boolean = false,
-    val vaultUploads: List<VaultUploadTask> = emptyList(),
-    val vaultTracks: List<PlayerTrack> = emptyList(),
-    val vaultTracksLoading: Boolean = false,
-
-    // Sleep Timer & DAC Volume HUD (Fase 7)
-    val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
-    val sleepTimerRemainingSecs: Int = 0,
-    val dacVolumeHudPct: Int? = null,
-
-    // Pustaka
-    val scope: String = "all",
-    val searchQuery: String = "",
-    val sortMode: BrowseSortMode = BrowseSortMode.DEFAULT,
-    val hiResOnly: Boolean = false,
-    val searchHistory: List<String> = emptyList(),
-    val libraryLoading: Boolean = false,
-    val serverTracks: List<PlayerTrack> = emptyList(),
-    val serverArtists: List<ArtistSummary> = emptyList(),
-    val serverAlbums: List<AlbumSummary> = emptyList(),
-    val localTracks: List<PlayerTrack> = emptyList(),
-    val localScanStatus: String = "Belum dipindai",
-    val visibleTracks: List<PlayerTrack> = emptyList(),
-    val visibleArtists: List<ArtistSummary> = emptyList(),
-    val visibleAlbums: List<AlbumSummary> = emptyList(),
-    val coverPaths: Map<String, String> = emptyMap(),
-
-    // Koleksi (Favorit & Playlist)
-    val collectionsSubtab: CollectionsSubtab = CollectionsSubtab.FAVORITES,
-    val collectionsLoading: Boolean = false,
-    val favoriteTracks: List<PlayerTrack> = emptyList(),
-    val playlists: List<PlaylistSummary> = emptyList(),
-    val addToPlaylistTarget: PlayerTrack? = null,
-
-    // Offline & DAC (Fase 12 Auto-Sync)
-    val offlineEntries: List<CachedTrackEntry> = emptyList(),
-    val offlineDownloads: List<OfflineDownloadTask> = emptyList(),
-    val offlineTotalBytes: Long = 0L,
-    val cacheDir: String = "",
-    val autoSyncFavorites: Boolean = false,
-    val autoSyncPlaylistIds: Set<String> = emptySet(),
-    val autoSyncWifiOnly: Boolean = true,
-    val autoSyncCleanupRemoved: Boolean = false,
-    val dacDevices: List<DacDeviceInfo> = emptyList(),
-    val outputProfiles: List<OutputDeviceProfile> = emptyList(),
-    val activeOutputRouteLabel: String = "",
-
-    // Pemutar & Lirik
-    val player: PlayerStatePayload = PlayerStatePayload(),
-    val lyrics: List<LyricLine> = emptyList(),
-    val plainLyrics: String = "",
-    val lyricsSource: String = "",
-    val lyricsLoading: Boolean = false,
-    val lyricsTrackId: String = "",
-    val lyricsOffsetMs: Long = 0L,
-    val inspectedTrack: PlayerTrack? = null,
-    val inspectedLocalPath: String? = null,
-) {
-    val loggedIn: Boolean get() = account != null
-    val cachedTrackIds: Set<String> get() = offlineEntries.mapTo(HashSet()) { it.track.id }
-}
-
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ui = MutableStateFlow(MainUiState())
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
+    internal var bridge: BanksalBridge = BanksalBridge()
 
     private var searchDebounceJob: Job? = null
     private var lastLoadedLyricsTrackId: String = ""
@@ -210,7 +76,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun bootstrap() {
         viewModelScope.launch(Dispatchers.IO) {
-            val initRes = BanksalNativeBridge.init(getApplication())
+            val initRes = bridge.init(getApplication())
             initRes.onSuccess { payload ->
                 _ui.update {
                     it.copy(
@@ -221,10 +87,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshOffline()
+                refreshStreamCacheStats()
                 refreshDacDevices()
                 refreshOutputProfiles()
                 syncDetectedOutputRouteOnStart(payload.settings)
                 if (payload.account != null) {
+                    restorePlaybackSession()
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
@@ -243,7 +111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startStatePolling() {
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
-                val st = BanksalNativeBridge.getPlayerState().getOrNull()
+                val st = bridge.getPlayerState().getOrNull()
                 if (st != null) {
                     val curTrack = st.currentTrack
                     val coverMap = _ui.value.coverPaths
@@ -277,7 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             // Lagu sebelumnya baru saja berakhir -> jalankan aksi Sleep Timer Akhir Lagu
                             cancelSleepTimer()
-                            BanksalNativeBridge.pause()
+                            bridge.pause()
                             BanksalPlaybackService.sync(getApplication())
                             _ui.update { it.copy(statusMessage = "Sleep Timer selesai di akhir lagu.") }
                         }
@@ -290,7 +158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // Poll progres byte unduhan offline secara real-time hanya jika ada unduhan aktif
                 if (_ui.value.offlineDownloads.any { it.stage == DownloadStage.DOWNLOADING }) {
-                    val progMap = BanksalNativeBridge.getDownloadProgress().getOrNull()
+                    val progMap = bridge.getDownloadProgress().getOrNull()
                     if (!progMap.isNullOrEmpty()) {
                         val nowMs = System.currentTimeMillis()
                         _ui.update { s ->
@@ -323,7 +191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // Poll progres upload Personal Vault secara real-time saat unggahan berjalan
                 if (_ui.value.vaultUploads.any { it.stage == UploadStage.UPLOADING || it.stage == UploadStage.PROCESSING }) {
-                    val up = BanksalNativeBridge.getUploadProgress()
+                    val up = bridge.getUploadProgress()
                     if (up != null) {
                         val nowMs = System.currentTimeMillis()
                         val prev = lastUploadSample
@@ -355,6 +223,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastUploadSample = null
                 }
                 delay(350)
+            }
+        }
+    }
+
+    private fun restorePlaybackSession() {
+        bridge.restorePlaybackSession().onSuccess { st ->
+            if (st.queue.isNotEmpty()) {
+                _ui.update { s -> s.copy(player = st) }
             }
         }
     }
@@ -414,6 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSettingsSubpage(sub: SettingsSubpage) {
         _ui.update { it.copy(settingsSubpage = sub) }
         if (sub == SettingsSubpage.AUDIO) refreshDacDevices()
+        if (sub == SettingsSubpage.PLAYBACK) refreshStreamCacheStats()
     }
 
     fun setNowPlayingOpen(open: Boolean) {
@@ -444,7 +321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _ui.update { it.copy(busy = true, statusMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.login(server, user, pass)
+            bridge.login(server, user, pass)
                 .onSuccess { acct ->
                     // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
                     BanksalPlaybackService.stop(getApplication())
@@ -474,6 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             statusMessage = null,
                         )
                     }
+                    restorePlaybackSession()
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
@@ -492,7 +370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _ui.update { it.copy(busy = true, statusMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.loginToken(server, token)
+            bridge.loginToken(server, token)
                 .onSuccess { acct ->
                     // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
                     BanksalPlaybackService.stop(getApplication())
@@ -522,6 +400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             statusMessage = null,
                         )
                     }
+                    restorePlaybackSession()
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
@@ -535,7 +414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.logout()
+            bridge.logout()
             BanksalPlaybackService.stop(getApplication())
             lastLoadedLyricsTrackId = ""
             _ui.update {
@@ -664,7 +543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSavedAccounts() {
         viewModelScope.launch(Dispatchers.IO) {
-            val accts = BanksalNativeBridge.listAccounts().getOrDefault(emptyList())
+            val accts = bridge.listAccounts().getOrDefault(emptyList())
             _ui.update { it.copy(savedAccounts = accts) }
         }
     }
@@ -699,12 +578,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (remaining in 1..5 && canFade) {
                     if (originalVol == null) originalVol = st.settings.volume
                     val factor = remaining / 5f
-                    BanksalNativeBridge.setVolume((originalVol * factor).coerceIn(0f, 1f))
+                    bridge.setVolume((originalVol * factor).coerceIn(0f, 1f))
                 }
             }
             if (isActive) {
-                BanksalNativeBridge.focusLossRelease()
-                originalVol?.let { BanksalNativeBridge.setVolume(it) }
+                bridge.focusLossRelease()
+                originalVol?.let { bridge.setVolume(it) }
                 BanksalPlaybackService.sync(getApplication())
                 _ui.update {
                     it.copy(
@@ -792,7 +671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importAutoEqTxt(rawText: String, profileName: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.parseAutoEq(rawText, profileName).onSuccess { res ->
+            bridge.parseAutoEq(rawText, profileName).onSuccess { res ->
                 updateSettings { s ->
                     s.copy(
                         eqEnabled = true,
@@ -850,8 +729,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_ui.value.account == null) return
         _ui.update { it.copy(collectionsLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val favs = BanksalNativeBridge.listFavorites().getOrNull()
-            val pls = BanksalNativeBridge.listPlaylists().getOrNull()
+            val favs = bridge.listFavorites().getOrNull()
+            val pls = bridge.listPlaylists().getOrNull()
             _ui.update { s ->
                 s.copy(
                     collectionsLoading = false,
@@ -945,10 +824,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val desired = mutableListOf<PlayerTrack>()
             if (st.autoSyncFavorites) {
-                desired.addAll(BanksalNativeBridge.listFavorites().getOrNull() ?: st.favoriteTracks)
+                desired.addAll(bridge.listFavorites().getOrNull() ?: st.favoriteTracks)
             }
             for (pid in st.autoSyncPlaylistIds) {
-                BanksalNativeBridge.getPlaylist(pid).getOrNull()?.let { detail ->
+                bridge.getPlaylist(pid).getOrNull()?.let { detail ->
                     desired.addAll(detail.tracks)
                 }
             }
@@ -970,7 +849,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!path.isNullOrBlank()) {
                         OfflineMusicStorage.deletePublicMusicEntry(app, path)
                     }
-                    BanksalNativeBridge.removeOffline(rid)
+                    bridge.removeOffline(rid)
                 }
                 refreshOffline()
             }
@@ -995,7 +874,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.getPlaylist(playlist.id)
+            bridge.getPlaylist(playlist.id)
                 .onSuccess { detail ->
                     _ui.update {
                         it.copy(
@@ -1031,7 +910,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.createPlaylist(trimmed, description)
+            bridge.createPlaylist(trimmed, description)
                 .onSuccess { pl ->
                     _ui.update { s ->
                         s.copy(
@@ -1048,7 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.deletePlaylist(playlistId)
+            bridge.deletePlaylist(playlistId)
                 .onSuccess {
                     _ui.update { s ->
                         s.copy(
@@ -1081,7 +960,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addTrackToPlaylist(playlistId: String, track: PlayerTrack) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.addTrackToPlaylist(playlistId, track.id)
+            bridge.addTrackToPlaylist(playlistId, track.id)
                 .onSuccess {
                     val plName = _ui.value.playlists.firstOrNull { it.id == playlistId }?.name ?: "Playlist"
                     _ui.update { s ->
@@ -1100,7 +979,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeTrackFromPlaylist(playlistId: String, position: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.removeTrackFromPlaylist(playlistId, position)
+            bridge.removeTrackFromPlaylist(playlistId, position)
                 .onSuccess {
                     val curSheet = _ui.value.detailSheet
                     if (curSheet?.playlistId == playlistId) {
@@ -1128,10 +1007,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshProfileData() {
         _ui.update { it.copy(profileStatsLoading = true, vaultTracksLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val accts = BanksalNativeBridge.listAccounts().getOrDefault(emptyList())
-            val quota = BanksalNativeBridge.vaultQuota().getOrNull()
-            val stats = BanksalNativeBridge.getProfileStats().getOrNull()
-            val vaultLib = BanksalNativeBridge.loadLibrary("personal", "").getOrNull()
+            val accts = bridge.listAccounts().getOrDefault(emptyList())
+            val quota = bridge.vaultQuota().getOrNull()
+            val stats = bridge.getProfileStats().getOrNull()
+            val vaultLib = bridge.loadLibrary("personal", "").getOrNull()
             _ui.update { s ->
                 s.copy(
                     savedAccounts = accts,
@@ -1154,7 +1033,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteVaultTrack(track: PlayerTrack, deleteFile: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             val cachedPath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
-            BanksalNativeBridge.deleteVaultTrack(track.id, deleteFile)
+            bridge.deleteVaultTrack(track.id, deleteFile)
                 .onSuccess { res ->
                     if (!cachedPath.isNullOrBlank()) {
                         OfflineMusicStorage.deletePublicMusicEntry(getApplication(), cachedPath)
@@ -1194,7 +1073,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.updateVaultTrackMetadata(
+            bridge.updateVaultTrackMetadata(
                 trackId = track.id,
                 title = cleanTitle,
                 artist = artist.trim(),
@@ -1239,7 +1118,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_ui.value.account?.id == accountId) return
         viewModelScope.launch(Dispatchers.IO) {
             BanksalPlaybackService.stop(getApplication())
-            BanksalNativeBridge.switchAccount(accountId)
+            bridge.switchAccount(accountId)
                 .onSuccess { acct ->
                     lastLoadedLyricsTrackId = ""
                     _ui.update { s ->
@@ -1259,6 +1138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             statusMessage = "Beralih ke akun ${acct.username}.",
                         )
                     }
+                    restorePlaybackSession()
                     loadServerLibrary()
                     loadVaultQuota()
                     refreshCollections()
@@ -1276,7 +1156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (wasActive) {
                 BanksalPlaybackService.stop(getApplication())
             }
-            BanksalNativeBridge.removeAccount(accountId)
+            bridge.removeAccount(accountId)
                 .onSuccess { remaining ->
                     if (wasActive) {
                         lastLoadedLyricsTrackId = ""
@@ -1336,7 +1216,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = BanksalNativeBridge.uploadVaultFile(file.absolutePath, task.filename)
+            val res = bridge.uploadVaultFile(file.absolutePath, task.filename)
             lastUploadSample = null
             res.onSuccess {
                 runCatching { file.delete() }
@@ -1454,7 +1334,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val uploadRes = BanksalNativeBridge.uploadVaultFile(tmpFile.absolutePath, initialTask.filename)
+                val uploadRes = bridge.uploadVaultFile(tmpFile.absolutePath, initialTask.filename)
                 lastUploadSample = null
 
                 uploadRes
@@ -1523,7 +1403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadVaultQuota() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.vaultQuota().onSuccess { q ->
+            bridge.vaultQuota().onSuccess { q ->
                 _ui.update { it.copy(vaultQuota = q) }
             }
         }
@@ -1534,7 +1414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val q = _ui.value.searchQuery
         _ui.update { it.copy(libraryLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.loadLibrary(sc, q)
+            bridge.loadLibrary(sc, q)
                 .onSuccess { lib ->
                     _ui.update {
                         it.copy(
@@ -1583,7 +1463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val minSecs = if (s.localSkipShortEnabled) s.localMinDurationSecs else 0
         _ui.update { it.copy(localScanStatus = "Memindai file musik lokal...") }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.scanLocalMusic(s.localMusicMode, s.localMusicFolder, minSecs)
+            bridge.scanLocalMusic(s.localMusicMode, s.localMusicFolder, minSecs)
                 .onSuccess { tracks ->
                     val msg = when {
                         tracks.isEmpty() && minSecs > 0 ->
@@ -1758,7 +1638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val found = mutableMapOf<String, String>()
             for (h in todo) {
-                val p = BanksalNativeBridge.fetchCoverPath(h)
+                val p = bridge.fetchCoverPath(h)
                 if (!p.isNullOrEmpty()) {
                     found[h] = p
                 }
@@ -1793,7 +1673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val sc = _ui.value.scope
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.loadAlbumDetail(album.artist, album.album, sc)
+            bridge.loadAlbumDetail(album.artist, album.album, sc)
                 .onSuccess { tracks ->
                     _ui.update {
                         it.copy(detailSheet = DetailSheetState(album.album, album.artist, tracks, false))
@@ -1832,7 +1712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val server = BanksalNativeBridge.loadArtistTracks(artist.artist, sc).getOrDefault(emptyList())
+            val server = bridge.loadArtistTracks(artist.artist, sc).getOrDefault(emptyList())
             val merged = if (sc == "all") server + localMatches else server
             _ui.update {
                 it.copy(detailSheet = DetailSheetState(artist.artist, "${merged.size} lagu", merged, false))
@@ -1846,7 +1726,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playTracks(tracks: List<PlayerTrack>, index: Int) {
         if (tracks.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.playQueue(tracks, index)
+            bridge.playQueue(tracks, index)
                 .onSuccess { st ->
                     _ui.update { it.copy(player = st, statusMessage = null) }
                     BanksalPlaybackService.sync(getApplication(), forceStart = true)
@@ -1859,7 +1739,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playQueueIndex(index: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.playQueueIndex(index).onSuccess { st ->
+            bridge.playQueueIndex(index).onSuccess { st ->
                 _ui.update { it.copy(player = st) }
                 BanksalPlaybackService.sync(getApplication(), forceStart = true)
             }
@@ -1868,7 +1748,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeQueueIndex(index: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.removeQueueIndex(index).onSuccess { st ->
+            bridge.removeQueueIndex(index).onSuccess { st ->
                 _ui.update { it.copy(player = st) }
             }
         }
@@ -1876,7 +1756,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveQueueItem(from: Int, to: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.moveQueueItem(from, to).onSuccess { st ->
+            bridge.moveQueueItem(from, to).onSuccess { st ->
                 _ui.update { it.copy(player = st) }
             }
         }
@@ -1884,7 +1764,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearUpcomingQueue() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.clearUpcomingQueue().onSuccess { st ->
+            bridge.clearUpcomingQueue().onSuccess { st ->
                 _ui.update {
                     it.copy(
                         player = st,
@@ -1904,11 +1784,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.createPlaylist(cleanName, "Disimpan dari antrean pemutaran")
+            bridge.createPlaylist(cleanName, "Disimpan dari antrean pemutaran")
                 .onSuccess { pl ->
                     var added = 0
                     for (t in serverTracks) {
-                        if (BanksalNativeBridge.addTrackToPlaylist(pl.id, t.id).isSuccess) {
+                        if (bridge.addTrackToPlaylist(pl.id, t.id).isSuccess) {
                             added++
                         }
                     }
@@ -1925,7 +1805,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePlay() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.togglePlay().onSuccess { st ->
+            bridge.togglePlay().onSuccess { st ->
                 _ui.update { it.copy(player = st) }
                 BanksalPlaybackService.sync(getApplication(), forceStart = st.snapshot.isPlaying)
             }
@@ -1934,7 +1814,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun nextTrack() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.next().onSuccess { st ->
+            bridge.next().onSuccess { st ->
                 _ui.update { it.copy(player = st) }
                 BanksalPlaybackService.sync(getApplication(), forceStart = true)
             }
@@ -1943,7 +1823,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prevTrack() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.prev().onSuccess { st ->
+            bridge.prev().onSuccess { st ->
                 _ui.update { it.copy(player = st) }
                 BanksalPlaybackService.sync(getApplication(), forceStart = true)
             }
@@ -1952,7 +1832,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekMs(ms: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.seekMs(ms.coerceAtLeast(0L)).onSuccess { st ->
+            bridge.seekMs(ms.coerceAtLeast(0L)).onSuccess { st ->
                 _ui.update { it.copy(player = st) }
                 BanksalPlaybackService.sync(getApplication())
             }
@@ -1961,7 +1841,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopPlayback() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.stopAndRelease().onSuccess { st ->
+            bridge.stopAndRelease().onSuccess { st ->
                 _ui.update { it.copy(player = st) }
             }
             BanksalPlaybackService.stop(getApplication())
@@ -1978,7 +1858,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setVolume(clamped)
+            bridge.setVolume(clamped)
         }
     }
 
@@ -2033,7 +1913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setMuted(next)
+            bridge.setMuted(next)
         }
     }
 
@@ -2041,7 +1921,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_ui.value.player.shuffleOn
         _ui.update { it.copy(player = it.player.copy(shuffleOn = next)) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setShuffle(next)
+            bridge.setShuffle(next)
         }
     }
 
@@ -2049,7 +1929,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_ui.value.player.repeatOn
         _ui.update { it.copy(player = it.player.copy(repeatOn = next)) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setRepeat(next)
+            bridge.setRepeat(next)
         }
     }
 
@@ -2057,7 +1937,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (track.id.startsWith("local::")) return
         val nextFav = !track.favorite
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.toggleFavorite(track.id, nextFav).onSuccess {
+            bridge.toggleFavorite(track.id, nextFav).onSuccess {
                 _ui.update { s ->
                     fun upd(list: List<PlayerTrack>) =
                         list.map { if (it.id == track.id) it.copy(favorite = nextFav) else it }
@@ -2100,7 +1980,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = (_ui.value.lyricsOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
         _ui.update { it.copy(lyricsOffsetMs = next) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setLyricOffset(tid, next)
+            bridge.setLyricOffset(tid, next)
         }
     }
 
@@ -2108,7 +1988,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tid = _ui.value.player.currentTrack?.id ?: return
         _ui.update { it.copy(lyricsOffsetMs = 0L) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.setLyricOffset(tid, 0L)
+            bridge.setLyricOffset(tid, 0L)
         }
     }
 
@@ -2123,11 +2003,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val savedOffset = BanksalNativeBridge.getLyricOffset(trackId).getOrDefault(0L)
+            val savedOffset = bridge.getLyricOffset(trackId).getOrDefault(0L)
             val res = if (provider == "auto") {
-                BanksalNativeBridge.fetchLyrics(trackId).getOrNull()
+                bridge.fetchLyrics(trackId).getOrNull()
             } else {
-                BanksalNativeBridge.fetchLyricsFromSource(trackId, provider).getOrNull()
+                bridge.fetchLyricsFromSource(trackId, provider).getOrNull()
             }
             _ui.update {
                 if (it.lyricsTrackId != trackId) it
@@ -2146,7 +2026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshOffline() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.listOffline().onSuccess { off ->
+            bridge.listOffline().onSuccess { off ->
                 _ui.update {
                     it.copy(
                         offlineEntries = off.entries,
@@ -2163,7 +2043,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(inspectedTrack = track, inspectedLocalPath = offlinePath) }
         if (offlinePath.isNullOrBlank() && !track.id.startsWith("local::")) {
             viewModelScope.launch(Dispatchers.IO) {
-                val p = BanksalNativeBridge.getCachedTrackPath(track.id)
+                val p = bridge.getCachedTrackPath(track.id)
                 if (!p.isNullOrBlank()) {
                     _ui.update { cur ->
                         if (cur.inspectedTrack?.id == track.id) cur.copy(inspectedLocalPath = p) else cur
@@ -2186,7 +2066,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enqueueNext(track: PlayerTrack) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.enqueueNext(track).onSuccess { st ->
+            bridge.enqueueNext(track).onSuccess { st ->
                 BanksalPlaybackService.sync(getApplication(), forceStart = st.currentTrack != null)
                 _ui.update {
                     it.copy(
@@ -2280,7 +2160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun executeSingleOfflineDownload(track: PlayerTrack) {
-        BanksalNativeBridge.toggleCache(track)
+        bridge.toggleCache(track)
             .onSuccess { cached ->
                 if (cached) {
                     _ui.update { s ->
@@ -2290,7 +2170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             },
                         )
                     }
-                    val savedPath = BanksalNativeBridge.getCachedTrackPath(track.id)
+                    val savedPath = bridge.getCachedTrackPath(track.id)
                     if (!savedPath.isNullOrBlank()) {
                         val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
                             getApplication(),
@@ -2298,7 +2178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             track,
                         )
                         if (!exported.isNullOrBlank() && exported != savedPath) {
-                            BanksalNativeBridge.updateCachedTrackPath(track.id, exported)
+                            bridge.updateCachedTrackPath(track.id, exported)
                         }
                     }
                 }
@@ -2360,7 +2240,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _ui.update { it.copy(statusMessage = "Menghapus ${track.title} dari offline...") }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.toggleCache(track)
+            bridge.toggleCache(track)
                 .onSuccess {
                     if (!existingPath.isNullOrBlank()) {
                         OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
@@ -2380,7 +2260,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!existingPath.isNullOrBlank()) {
                 OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
             }
-            BanksalNativeBridge.removeOffline(trackId).onSuccess { off ->
+            bridge.removeOffline(trackId).onSuccess { off ->
                 _ui.update {
                     it.copy(
                         offlineEntries = off.entries,
@@ -2398,7 +2278,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             for (p in paths) {
                 OfflineMusicStorage.deletePublicMusicEntry(getApplication(), p)
             }
-            BanksalNativeBridge.clearCache().onSuccess { off ->
+            bridge.clearCache().onSuccess { off ->
                 _ui.update {
                     it.copy(
                         offlineEntries = off.entries,
@@ -2417,13 +2297,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = transform(_ui.value.settings)
         _ui.update { it.copy(settings = next) }
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.saveSettings(next)
+            bridge.saveSettings(next)
                 .onSuccess { saved ->
-                    val st = BanksalNativeBridge.getPlayerState().getOrNull()
+                    val st = bridge.getPlayerState().getOrNull()
                     _ui.update { s ->
                         s.copy(
                             settings = saved,
                             player = st ?: s.player,
+                        )
+                    }
+                    refreshStreamCacheStats()
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun refreshStreamCacheStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.streamCacheStats().onSuccess { stats ->
+                _ui.update { it.copy(streamCacheStats = stats) }
+            }
+        }
+    }
+
+    fun clearStreamCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.clearStreamCache()
+                .onSuccess { stats ->
+                    _ui.update { s ->
+                        s.copy(
+                            streamCacheStats = stats,
+                            statusMessage = if (s.settings.language == "en") {
+                                "Streaming cache cleared."
+                            } else {
+                                "Cache streaming dibersihkan."
+                            },
                         )
                     }
                 }
@@ -2435,7 +2345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDacDevices() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.listDacDevices().onSuccess { list ->
+            bridge.listDacDevices().onSuccess { list ->
                 _ui.update { it.copy(dacDevices = list) }
             }
         }
@@ -2446,7 +2356,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val dev = _ui.value.dacDevices.firstOrNull { it.hwId == hwId }
         if (hwId.startsWith("usb_direct:")) {
             viewModelScope.launch(Dispatchers.IO) {
-                BanksalNativeBridge.requestUsbPermission(hwId)
+                bridge.requestUsbPermission(hwId)
                     .onSuccess {
                         refreshDacDevices()
                         if (dev != null && dev.profileKey.isNotBlank()) {
@@ -2486,7 +2396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshOutputProfiles() {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.listOutputProfiles().onSuccess { list ->
+            bridge.listOutputProfiles().onSuccess { list ->
                 _ui.update { it.copy(outputProfiles = list) }
             }
         }
@@ -2494,10 +2404,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveOutputProfile(profile: OutputDeviceProfile) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.saveOutputProfile(profile).onSuccess { saved ->
-                val list = BanksalNativeBridge.listOutputProfiles().getOrDefault(emptyList())
-                val st = BanksalNativeBridge.getPlayerState().getOrNull()
-                val cfg = BanksalNativeBridge.getSettings().getOrNull()
+            bridge.saveOutputProfile(profile).onSuccess { saved ->
+                val list = bridge.listOutputProfiles().getOrDefault(emptyList())
+                val st = bridge.getPlayerState().getOrNull()
+                val cfg = bridge.getSettings().getOrNull()
                 _ui.update { s ->
                     s.copy(
                         outputProfiles = list,
@@ -2515,13 +2425,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun ejectUsbDac() {
         suppressAutoRouteUntilMs = System.currentTimeMillis() + 6000L
         viewModelScope.launch(Dispatchers.IO) {
-            val st = BanksalNativeBridge.ejectUsbDac().getOrNull()
+            val st = bridge.ejectUsbDac().getOrNull()
             // Pastikan opsi Bit-Perfect juga dimatikan saat Eject Manual agar tidak langsung
             // mengambil alih USB DAC lagi saat Play atau ketika AudioDeviceCallback terpicu.
             val curSettings = _ui.value.settings
             val nextSettings = if (curSettings.exclusiveBitPerfect) {
                 val updated = curSettings.copy(exclusiveBitPerfect = false)
-                BanksalNativeBridge.saveSettings(updated).getOrDefault(updated)
+                bridge.saveSettings(updated).getOrDefault(updated)
             } else {
                 curSettings
             }
@@ -2541,8 +2451,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteOutputProfile(profileKey: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            BanksalNativeBridge.deleteOutputProfile(profileKey).onSuccess { list ->
-                val cfg = BanksalNativeBridge.getSettings().getOrNull()
+            bridge.deleteOutputProfile(profileKey).onSuccess { list ->
+                val cfg = bridge.getSettings().getOrNull()
                 _ui.update { s ->
                     s.copy(
                         outputProfiles = list,
@@ -2635,7 +2545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onUsbDeviceDetached(device: UsbDevice) {
         if (!UsbDacHotplugManager.isUacAudioDevice(device)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val st = BanksalNativeBridge.usbDacDetached().getOrNull()
+            val st = bridge.usbDacDetached().getOrNull()
             BanksalPlaybackService.sync(getApplication())
             refreshDacDevices()
             val fallbackRoute = UsbDacHotplugManager.detectCurrentOutputRoute(getApplication())
@@ -2676,13 +2586,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun activateOutputRoute(route: DetectedOutputRoute, showToast: Boolean) {
-        BanksalNativeBridge.activateOutputProfile(
+        bridge.activateOutputProfile(
             profileKey = route.profileKey,
             displayName = route.displayName,
             outputKind = route.outputKind,
             directHwId = route.directHwId,
         ).onSuccess { res ->
-            val profiles = BanksalNativeBridge.listOutputProfiles().getOrDefault(_ui.value.outputProfiles)
+            val profiles = bridge.listOutputProfiles().getOrDefault(_ui.value.outputProfiles)
             if (res.player.currentTrack != null) {
                 BanksalPlaybackService.sync(getApplication())
             }

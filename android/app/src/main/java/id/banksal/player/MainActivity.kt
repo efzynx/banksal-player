@@ -903,6 +903,7 @@ private fun BanksalRootApp(
                         onTogglePlay = vm::togglePlay,
                         onStopPlayback = vm::stopPlayback,
                         onClearCache = vm::clearCache,
+                        onClearStreamCache = vm::clearStreamCache,
                         onSetEqEnabled = vm::setEqEnabled,
                         onSetEqPreset = vm::setEqPreset,
                         onSetEqPreamp = vm::setEqPreamp,

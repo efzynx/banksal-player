@@ -47,6 +47,15 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeSetShuffle(on: Boolean): String
     @JvmStatic private external fun nativeSetRepeat(on: Boolean): String
     @JvmStatic private external fun nativeGetPlayerState(): String
+    @JvmStatic private external fun nativeRestorePlaybackSession(): String
+    @JvmStatic private external fun nativeSavePlaybackSession(): String
+    @JvmStatic private external fun nativeClearPlaybackSession(): String
+    @JvmStatic private external fun nativeSaveTrackProgress(trackKey: String, positionMs: Long, durationMs: Long): String
+    @JvmStatic private external fun nativeGetTrackProgress(trackKey: String): String
+    @JvmStatic private external fun nativeClearTrackProgress(trackKey: String): String
+    @JvmStatic private external fun nativeSetStreamCacheSettings(prefetchSecs: Int, maxMb: Int, enabled: Boolean): String
+    @JvmStatic private external fun nativeStreamCacheStats(): String
+    @JvmStatic private external fun nativeClearStreamCache(): String
     @JvmStatic private external fun nativeGetSettings(): String
     @JvmStatic private external fun nativeSaveSettings(settingsJson: String): String
     @JvmStatic private external fun nativeListDacDevices(): String
@@ -176,6 +185,18 @@ object BanksalNativeBridge {
     fun setRepeat(on: Boolean): Result<Boolean> = decode(nativeSetRepeat(on))
 
     fun getPlayerState(): Result<PlayerStatePayload> = decode(nativeGetPlayerState())
+
+    fun restorePlaybackSession(): Result<PlayerStatePayload> = decode(nativeRestorePlaybackSession())
+    fun savePlaybackSession(): Result<Boolean> = decode(nativeSavePlaybackSession())
+    fun clearPlaybackSession(): Result<Boolean> = decode(nativeClearPlaybackSession())
+    fun saveTrackProgress(trackKey: String, positionMs: Long, durationMs: Long): Result<Boolean> =
+        decode(nativeSaveTrackProgress(trackKey, positionMs, durationMs))
+    fun getTrackProgress(trackKey: String): Result<TrackProgressPayload> = decode(nativeGetTrackProgress(trackKey))
+    fun clearTrackProgress(trackKey: String): Result<Boolean> = decode(nativeClearTrackProgress(trackKey))
+    fun setStreamCacheSettings(prefetchSecs: Int, maxMb: Int, enabled: Boolean): Result<AppSettings> =
+        decode(nativeSetStreamCacheSettings(prefetchSecs, maxMb, enabled))
+    fun streamCacheStats(): Result<StreamCacheStats> = decode(nativeStreamCacheStats())
+    fun clearStreamCache(): Result<StreamCacheStats> = decode(nativeClearStreamCache())
     fun getSettings(): Result<AppSettings> = decode(nativeGetSettings())
 
     fun saveSettings(settings: AppSettings): Result<AppSettings> =

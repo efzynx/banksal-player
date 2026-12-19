@@ -36,6 +36,8 @@ class BanksalMediaBrowserService : MediaBrowserServiceCompat() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var mediaSession: MediaSessionCompat
+    @Volatile
+    private var lastSearchTracks: List<PlayerTrack> = emptyList()
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +76,22 @@ class BanksalMediaBrowserService : MediaBrowserServiceCompat() {
                         if (played != null) {
                             syncAutoSession(played)
                             BanksalPlaybackService.sync(applicationContext, forceStart = true)
+                        }
+                    }
+                }
+
+                override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                    val q = query?.trim().orEmpty()
+                    if (q.isEmpty()) return
+                    scope.launch {
+                        val tracks = searchTracks(q)
+                        if (tracks.isNotEmpty()) {
+                            lastSearchTracks = tracks
+                            val st = BanksalNativeBridge.playQueue(tracks, 0).getOrNull()
+                            if (st != null) {
+                                syncAutoSession(st)
+                                BanksalPlaybackService.sync(applicationContext, forceStart = true)
+                            }
                         }
                     }
                 }
@@ -163,6 +181,36 @@ class BanksalMediaBrowserService : MediaBrowserServiceCompat() {
         }
     }
 
+    override fun onSearch(
+        query: String,
+        extras: Bundle?,
+        result: Result<MutableList<MediaBrowserCompat.MediaItem>>,
+    ) {
+        result.detach()
+        val q = query.trim()
+        scope.launch {
+            runCatching { BanksalNativeBridge.init(applicationContext) }
+            val items = if (q.isEmpty()) {
+                emptyList()
+            } else {
+                val tracks = searchTracks(q)
+                lastSearchTracks = tracks
+                tracks.take(50).map { playableItem("search", it) }
+            }
+            result.sendResult(items.toMutableList())
+        }
+    }
+
+    private fun searchTracks(query: String): List<PlayerTrack> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val out = ArrayList<PlayerTrack>()
+        out.addAll(BanksalNativeBridge.loadLibrary("all", q).getOrNull()?.tracks.orEmpty())
+        out.addAll(BanksalNativeBridge.loadLibrary("local", q).getOrNull()?.tracks.orEmpty())
+        out.addAll(BanksalNativeBridge.loadLibrary("personal", q).getOrNull()?.tracks.orEmpty())
+        return out.distinctBy { it.id }
+    }
+
     private fun handlePlayMediaId(mediaId: String): PlayerStatePayload? {
         if (!mediaId.startsWith(PREFIX_TRACK)) return null
         val rest = mediaId.removePrefix(PREFIX_TRACK)
@@ -172,6 +220,7 @@ class BanksalMediaBrowserService : MediaBrowserServiceCompat() {
         val trackId = rest.substring(sep + 1)
 
         val tracks: List<PlayerTrack> = when {
+            category == "search" -> lastSearchTracks
             category == "fav" -> BanksalNativeBridge.listFavorites().getOrDefault(emptyList())
             category == "offline" -> BanksalNativeBridge.listOffline().getOrNull()?.entries.orEmpty().map { it.track }
             category == "vault" -> BanksalNativeBridge.loadLibrary("personal", "").getOrNull()?.tracks.orEmpty()
@@ -228,6 +277,21 @@ class BanksalMediaBrowserService : MediaBrowserServiceCompat() {
                     .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, track.durationMs)
                     .build(),
             )
+        }
+        val queue = state?.queue.orEmpty()
+        if (queue.isNotEmpty()) {
+            val items = queue.mapIndexed { idx, t ->
+                val desc = MediaDescriptionCompat.Builder()
+                    .setMediaId(t.id)
+                    .setTitle(t.title.ifBlank { "BANKSAL Player" })
+                    .setSubtitle(t.artist)
+                    .setDescription(t.album)
+                    .build()
+                MediaSessionCompat.QueueItem(desc, idx.toLong())
+            }
+            mediaSession.setQueue(items)
+        } else {
+            mediaSession.setQueue(null)
         }
     }
 

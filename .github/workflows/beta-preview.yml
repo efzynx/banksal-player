@@ -534,9 +534,10 @@ jobs:
           fi
 
           cargo ndk -P 26 -t arm64-v8a -o android/app/src/main/jniLibs build --release -p banksal-mobile-ffi
-          (cd android && chmod +x gradlew && ./gradlew assembleRelease)
+          (cd android && chmod +x gradlew && ./gradlew assembleRelease bundleRelease)
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/banksal-player-${VER}-android-arm64-v8a.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "dist/banksal-player-${VER}-android-arm64-v8a.aab"
           rm -f "${BANKSAL_KEYSTORE_PATH}"
       - uses: actions/upload-artifact@v4
         with:

@@ -109,6 +109,10 @@ data class AppSettings(
     @SerialName("balance_lr_db") val balanceLrDb: Float = 0f,
     @SerialName("crossfeed_enabled") val crossfeedEnabled: Boolean = false,
     @SerialName("crossfeed_level") val crossfeedLevel: Float = 0.35f,
+    @SerialName("remember_track_position") val rememberTrackPosition: Boolean = true,
+    @SerialName("stream_prefetch_secs") val streamPrefetchSecs: Int = 6,
+    @SerialName("stream_cache_max_mb") val streamCacheMaxMb: Int = 512,
+    @SerialName("stream_cache_enabled") val streamCacheEnabled: Boolean = true,
 )
 
 @Serializable
@@ -366,6 +370,9 @@ data class AudioSnapshot(
     @SerialName("output_device") val outputDevice: String = "",
     @SerialName("replay_gain_status") val replayGainStatus: String = "Nonaktif",
     @SerialName("dsp_fx_status") val dspFxStatus: String = "Flat",
+    @SerialName("stream_buffered_ahead_ms") val streamBufferedAheadMs: Long = 0L,
+    @SerialName("stream_from_cache") val streamFromCache: Boolean = false,
+    @SerialName("stream_range_supported") val streamRangeSupported: Boolean = false,
     @SerialName("last_error") val lastError: String? = null,
 ) {
     val isPlaying: Boolean get() = status == "playing"
@@ -389,6 +396,21 @@ data class PlayerStatePayload(
     @SerialName("quality_label") val qualityLabel: String = "Lossless",
     @SerialName("is_hires") val isHires: Boolean = false,
     @SerialName("spec_detail") val specDetail: String = "",
+    @SerialName("resume_applied_ms") val resumeAppliedMs: Long? = null,
+)
+
+@Serializable
+data class StreamCacheStats(
+    val entries: Int = 0,
+    @SerialName("bytes_used") val bytesUsed: Long = 0L,
+    @SerialName("max_bytes") val maxBytes: Long = 0L,
+)
+
+@Serializable
+data class TrackProgressPayload(
+    @SerialName("position_ms") val positionMs: Long = 0L,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
 )
 
 fun formatMs(ms: Long): String {

@@ -21,6 +21,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -225,6 +226,14 @@ class BanksalPlaybackService : Service() {
                 override fun onSeekTo(pos: Long) {
                     scope.launch(Dispatchers.IO) {
                         val st = BanksalNativeBridge.seekMs(pos.coerceAtLeast(0L)).getOrNull()
+                        scope.launch(Dispatchers.Main) {
+                            if (st != null) applyState(st)
+                        }
+                    }
+                }
+                override fun onSkipToQueueItem(id: Long) {
+                    scope.launch(Dispatchers.IO) {
+                        val st = BanksalNativeBridge.playQueueIndex(id.toInt()).getOrNull()
                         scope.launch(Dispatchers.Main) {
                             if (st != null) applyState(st)
                         }
@@ -436,6 +445,17 @@ class BanksalPlaybackService : Service() {
             .build()
         mediaSession.setMetadata(metadata)
 
+        val queueItems = state.queue.mapIndexed { idx, t ->
+            val desc = MediaDescriptionCompat.Builder()
+                .setMediaId(t.id)
+                .setTitle(t.title.ifBlank { "BANKSAL Player" })
+                .setSubtitle(t.artist)
+                .setDescription(t.album)
+                .build()
+            MediaSessionCompat.QueueItem(desc, idx.toLong())
+        }
+        mediaSession.setQueue(queueItems)
+
         val actions = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
@@ -549,6 +569,7 @@ class BanksalPlaybackService : Service() {
             }
         }
 
+        val english = isEnglishUi()
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_banksal)
             .setContentTitle(title)
@@ -561,14 +582,30 @@ class BanksalPlaybackService : Service() {
             .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .addAction(R.drawable.ic_media_prev, "Sebelumnya", actionPi(CMD_PREV, 101))
+            .addAction(
+                R.drawable.ic_media_prev,
+                if (english) "Previous" else "Sebelumnya",
+                actionPi(CMD_PREV, 101),
+            )
             .addAction(
                 if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-                if (playing) "Jeda" else "Putar",
+                if (playing) {
+                    if (english) "Pause" else "Jeda"
+                } else {
+                    if (english) "Play" else "Putar"
+                },
                 actionPi(if (playing) CMD_PAUSE else CMD_PLAY, 102),
             )
-            .addAction(R.drawable.ic_media_next, "Berikutnya", actionPi(CMD_NEXT, 103))
-            .addAction(R.drawable.ic_media_close, "Hentikan", actionPi(CMD_STOP, 104))
+            .addAction(
+                R.drawable.ic_media_next,
+                if (english) "Next" else "Berikutnya",
+                actionPi(CMD_NEXT, 103),
+            )
+            .addAction(
+                R.drawable.ic_media_close,
+                if (english) "Stop" else "Hentikan",
+                actionPi(CMD_STOP, 104),
+            )
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
@@ -576,6 +613,15 @@ class BanksalPlaybackService : Service() {
             )
 
         return builder.build()
+    }
+
+    private fun isEnglishUi(): Boolean {
+        val lang = BanksalNativeBridge.getSettings().getOrNull()?.language?.trim()?.lowercase().orEmpty()
+        return when (lang) {
+            "en", "english" -> true
+            "id", "indonesian", "indonesia" -> false
+            else -> java.util.Locale.getDefault().language == "en"
+        }
     }
 
     private fun promoteForeground(notification: Notification) {

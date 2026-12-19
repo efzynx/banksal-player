@@ -116,7 +116,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.Intent
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import id.banksal.player.ui.resumeIndicatorLabel
+import id.banksal.player.ui.streamBufferLabel
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
@@ -187,6 +192,8 @@ fun NowPlayingSheet(
     val str = BanksalTheme.strings
     val player = state.player
     val track = player.currentTrack
+    val context = LocalContext.current
+    val resumeUiLanguageIsId = BanksalTheme.strings.isIndonesian
     val snap = player.snapshot
 
     var panel by remember { mutableStateOf(NowPlayingPanel.WHEEL) }
@@ -411,6 +418,32 @@ fun NowPlayingSheet(
                     }
                 }
 
+                if (track != null) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = if (resumeUiLanguageIsId) "Bagikan lagu" else "Share track",
+                        onClick = {
+                            val shareText = buildString {
+                                append(track.title)
+                                if (track.artist.isNotBlank()) append(" — ${track.artist}")
+                                if (track.album.isNotBlank()) append(" (${track.album})")
+                                append(
+                                    if (resumeUiLanguageIsId) {
+                                        "\nDiarahkan dengan BANKSAL Player"
+                                    } else {
+                                        "\nPlayed with BANKSAL Player"
+                                    },
+                                )
+                            }
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        },
+                        size = 38.dp,
+                    )
+                }
                 RoundIconButton(
                     icon = when (state.settings.theme) {
                         "dark" -> Icons.Rounded.DarkMode
@@ -1108,6 +1141,18 @@ private fun TrackTitleAndSlidersBlock(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
+            val resumedLabel = resumeIndicatorLabel(player.resumeAppliedMs, str.isIndonesian)
+            if (resumedLabel != null) {
+                Text(
+                    text = resumedLabel,
+                    color = c.accent,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
 
         if (!compact) {
@@ -2195,6 +2240,16 @@ fun AudioPipelineModalCard(
                     color = c.soft,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
+                )
+            }
+
+            val bufferLabel = streamBufferLabel(snapshot, str.isIndonesian)
+            if (bufferLabel != null) {
+                Text(
+                    text = bufferLabel,
+                    color = if (snapshot.streamFromCache) c.vault else c.soft,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
 

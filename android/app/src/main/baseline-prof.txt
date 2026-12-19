@@ -1,0 +1,10 @@
+Lid/banksal/player/BanksalApp;
+Lid/banksal/player/MainActivity;
+Lid/banksal/player/core/BanksalNativeBridge;
+Lid/banksal/player/ui/MainViewModel;
+Lid/banksal/player/ui/screens/HomeScreenKt;
+Lid/banksal/player/ui/screens/BrowseScreenKt;
+Lid/banksal/player/ui/screens/NowPlayingSheetKt;
+Lid/banksal/player/ui/theme/BanksalThemeKt;
+Lid/banksal/player/ui/theme/StringsKt;
+Lid/banksal/player/ui/components/CommonComponentsKt;
