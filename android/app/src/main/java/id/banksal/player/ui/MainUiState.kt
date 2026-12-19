@@ -32,6 +32,7 @@ import id.banksal.player.core.SavedAccount
 import id.banksal.player.core.UserProfile
 import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
+import id.banksal.player.core.normalizeTier
 import id.banksal.player.core.VaultQuota
 import java.io.File
 import java.util.UUID
@@ -189,5 +190,5 @@ data class MainUiState(
     val loggedIn: Boolean get() = account != null
     val cachedTrackIds: Set<String> get() = offlineEntries.mapTo(HashSet()) { it.track.id }
     val userCanDownload: Boolean get() = profileUser?.canDownload ?: true
-    val userTier: String get() = profileUser?.tier?.ifBlank { null } ?: account?.tier ?: "free"
+    val userTier: String get() = normalizeTier(profileUser?.tier?.ifBlank { null } ?: account?.tier ?: "free")
 }

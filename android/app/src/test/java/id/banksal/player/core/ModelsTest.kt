@@ -130,4 +130,13 @@ class ModelsTest {
         assertTrue(flacHi.isHiRes)
         assertEquals("Hi-Res Lossless", flacHi.displayQualityLabel)
     }
+
+    @Test
+    fun tierNormalizationMapsLegacyVvipToPremium() {
+        assertEquals("premium", normalizeTier("vvip"))
+        assertEquals("premium", normalizeTier("Premium"))
+        assertEquals("pro", normalizeTier("pro"))
+        assertEquals("free", normalizeTier("member"))
+        assertEquals("free", normalizeTier(""))
+    }
 }

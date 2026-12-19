@@ -68,8 +68,6 @@ import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -97,17 +95,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import coil.compose.AsyncImage
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.ui.BrowseTab
@@ -120,6 +121,9 @@ import id.banksal.player.ui.SettingsSubpage
 import id.banksal.player.ui.components.AddToPlaylistDialog
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.TierBadge
+import id.banksal.player.ui.components.tierDisplayLabel
+import id.banksal.player.ui.components.tierStyleFor
 import id.banksal.player.ui.components.TrackMetadataDialog
 import id.banksal.player.ui.screens.BrowseScreen
 import id.banksal.player.ui.screens.HomeScreen
@@ -131,6 +135,7 @@ import id.banksal.player.ui.screens.SettingsScreen
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -243,6 +248,43 @@ private fun SystemBarsSync() {
         val ctrl = WindowInsetsControllerCompat(window, view)
         ctrl.isAppearanceLightStatusBars = !isDark
         ctrl.isAppearanceLightNavigationBars = !isDark
+    }
+}
+
+@Composable
+private fun ProfileAvatar(
+    avatarPath: String?,
+    initials: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val c = BanksalTheme.colors
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(c.accentSoft)
+            .border(1.5.dp, c.accentBorder, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!avatarPath.isNullOrBlank()) {
+            AsyncImage(
+                model = File(avatarPath),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        } else {
+            Text(
+                text = initials.ifBlank { "B" },
+                color = c.accent,
+                fontSize = if (size >= 64.dp) 22.sp else if (size >= 36.dp) 12.sp else 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
     }
 }
 
@@ -478,12 +520,20 @@ private fun BanksalRootApp(
             SettingsSubpage.ABOUT -> str.settingsAboutTitle
         }
     }
+    val activeDisplayName = state.profileUser?.display?.takeIf { it.isNotBlank() }
+        ?: state.profileUser?.username?.takeIf { it.isNotBlank() }
+        ?: state.account?.username?.takeIf { it.isNotBlank() }
+        ?: "BANKSAL"
+    val activeInitials = activeDisplayName.take(2).uppercase()
+    val activeTier = state.userTier
     val headerSubtitle = when (state.dockTab) {
-        DockTab.HOME -> state.account?.let { "${it.username} · ${it.tier.uppercase()}" } ?: "v${state.appVersion}"
+        DockTab.HOME -> state.account?.username?.takeIf { it.isNotBlank() } ?: activeDisplayName
         DockTab.BROWSE -> "${str.songsCount(state.visibleTracks.size)} · ${str.albumsCount(state.visibleAlbums.size)}"
         DockTab.OFFLINE -> str.savedTracksCount(state.offlineEntries.size)
-        DockTab.SETTINGS -> "v${state.appVersion} · ${state.account?.tier.orEmpty()}"
+        DockTab.SETTINGS -> "v${state.appVersion}"
     }
+    val showHeaderTierBadge = state.account != null &&
+        (state.dockTab == DockTab.HOME || state.dockTab == DockTab.SETTINGS)
     val showBackInHeader = state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT
 
     Box(
@@ -521,25 +571,44 @@ private fun BanksalRootApp(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = headerSubtitle,
-                        color = c.soft,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = headerSubtitle,
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (showHeaderTierBadge) {
+                            TierBadge(
+                                label = tierDisplayLabel(activeTier, str),
+                                style = tierStyleFor(activeTier),
+                                compact = true,
+                            )
+                        }
+                    }
                 }
                 // ── Quick Profile Switcher Overlay Button ────────────────────
                 Box {
-                    RoundIconButton(
-                        icon = Icons.Rounded.Person,
-                        contentDescription = if (str.isIndonesian) "Pilih Profil" else "Switch Profile",
-                        onClick = {
-                            vm.refreshSavedAccounts()
-                            profileMenuOpen = true
-                        },
-                        size = 38.dp,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                vm.refreshSavedAccounts()
+                                profileMenuOpen = true
+                            },
+                    ) {
+                        ProfileAvatar(
+                            avatarPath = state.profileAvatarPath,
+                            initials = activeInitials,
+                            size = 38.dp,
+                            contentDescription = if (str.isIndonesian) "Pilih Profil" else "Switch Profile",
+                        )
+                    }
                     DropdownMenu(
                         expanded = profileMenuOpen,
                         onDismissRequest = { profileMenuOpen = false },
@@ -549,25 +618,48 @@ private fun BanksalRootApp(
                     ) {
                         val activeAcct = state.account
                         if (activeAcct != null) {
-                            Column(
+                            Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = activeAcct.username.ifBlank { "BANKSAL" },
-                                    color = c.ink,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                ProfileAvatar(
+                                    avatarPath = state.profileAvatarPath,
+                                    initials = activeInitials,
+                                    size = 32.dp,
+                                    contentDescription = activeDisplayName,
                                 )
-                                Text(
-                                    text = "${activeAcct.serverUrl} · ${activeAcct.tier}",
-                                    color = c.soft,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = activeAcct.username.ifBlank { "BANKSAL" },
+                                        color = c.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = activeAcct.serverUrl,
+                                            color = c.soft,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        TierBadge(
+                                            label = tierDisplayLabel(activeTier, str),
+                                            style = tierStyleFor(activeTier),
+                                            compact = true,
+                                        )
+                                    }
+                                }
                             }
                             DropdownMenuItem(
                                 text = {
@@ -616,7 +708,7 @@ private fun BanksalRootApp(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = acc.tier.ifBlank { acc.serverUrl },
+                                                text = "${tierDisplayLabel(acc.tier, str)} · ${acc.serverUrl}",
                                                 color = c.soft,
                                                 fontSize = 10.5.sp,
                                                 maxLines = 1,

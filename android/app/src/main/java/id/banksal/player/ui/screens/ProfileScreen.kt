@@ -94,7 +94,11 @@ import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.TierBadge
+import id.banksal.player.ui.components.TierBadgeStyle
 import id.banksal.player.ui.components.VaultMetadataEditDialog
+import id.banksal.player.ui.components.tierDisplayLabel
+import id.banksal.player.ui.components.tierStyleFor
 import id.banksal.player.ui.theme.BanksalStrings
 import id.banksal.player.ui.theme.BanksalTheme
 import java.io.File
@@ -129,12 +133,6 @@ private fun groupVaultTracks(
         val albumGroups = albums.map { (album, list) -> VaultAlbumGroup(album, list) }
         VaultArtistGroup(artist, albumGroups, albumGroups.flatMap { it.tracks })
     }
-}
-
-private fun tierLabel(tier: String, str: BanksalStrings): String = when (tier.lowercase()) {
-    "pro" -> str.tierLabelPro
-    "premium" -> str.tierLabelPremium
-    else -> str.tierLabelFree
 }
 
 private fun visibilityLabel(visibility: String, str: BanksalStrings): String = when (visibility) {
@@ -359,11 +357,16 @@ fun ProfileScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        val tierRaw = profile?.tier?.ifBlank { acct?.tier } ?: "free"
                                         TierBadge(
-                                            label = tierLabel(profile?.tier?.ifBlank { acct?.tier } ?: "free", str),
+                                            label = tierDisplayLabel(tierRaw, str),
+                                            style = tierStyleFor(tierRaw),
                                         )
                                         if (profile?.isOwner == true) {
-                                            TierBadge(label = str.badgeOwner, vault = true)
+                                            TierBadge(
+                                                label = str.badgeOwner,
+                                                style = TierBadgeStyle.OWNER,
+                                            )
                                         }
                                     }
                                     Text(
@@ -792,7 +795,7 @@ fun ProfileScreen(
                                                     maxLines = 1,
                                                 )
                                                 Text(
-                                                    text = "${saved.tier.uppercase()} · ${saved.serverUrl}",
+                                                    text = "${tierDisplayLabel(saved.tier, str)} · ${saved.serverUrl}",
                                                     color = c.soft,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
@@ -1225,7 +1228,7 @@ private fun VaultManagerContent(
                         fillColor = c.vault,
                     )
                     Text(
-                        text = "${tierLabel(state.userTier, str)} · ${str.vaultTrackCount(tracks.size)}",
+                        text = "${tierDisplayLabel(state.userTier, str)} · ${str.vaultTrackCount(tracks.size)}",
                         color = c.soft,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1858,28 +1861,6 @@ private fun VaultTrackManagerRow(
                 modifier = Modifier.size(15.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun TierBadge(
-    label: String,
-    vault: Boolean = false,
-) {
-    val c = BanksalTheme.colors
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (vault) c.vaultSoft else c.accentSoft)
-            .border(1.dp, if (vault) c.vaultBorder else c.accentBorder, RoundedCornerShape(999.dp))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = label,
-            color = if (vault) c.vault else c.accent,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
     }
 }
 

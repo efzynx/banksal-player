@@ -21,6 +21,13 @@ data class SavedAccount(
     val active: Boolean = false,
 )
 
+/** Normalisasi nama tier server: alias lama `vvip` dipetakan ke `premium`. */
+fun normalizeTier(raw: String): String = when (raw.trim().lowercase()) {
+    "vvip", "premium" -> "premium"
+    "pro" -> "pro"
+    else -> "free"
+}
+
 @Serializable
 data class VaultQuota(
     val tier: String = "free",
