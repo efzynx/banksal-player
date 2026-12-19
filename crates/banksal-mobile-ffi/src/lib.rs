@@ -905,49 +905,70 @@ fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> any
 }
 
 /// Menerjemahkan string status pipeline dari core (Indonesia) saat bahasa UI English.
+fn translate_pipeline_status(input: &str) -> String {
+    input
+        .replace("Nonaktif — menggunakan mixer OS", "Inactive — using OS mixer")
+        .replace(
+            "Nonaktif — melalui mixer audio OS (PipeWire/CPAL)",
+            "Inactive — via OS audio mixer (PipeWire/CPAL)",
+        )
+        .replace("Nonaktif — ", "Inactive — ")
+        .replace(" melalui AudioFlinger", " via AudioFlinger")
+        .replace(" lewat AudioFlinger", " via AudioFlinger")
+        .replace("Aktif — Bit-Perfect 1:1 langsung ke ", "Active — Bit-Perfect 1:1 direct to ")
+        .replace("Aktif — Bit-Perfect ", "Active — Bit-Perfect ")
+        .replace("Aktif — AAudio Exclusive 1:1 ke ", "Active — AAudio Exclusive 1:1 to ")
+        .replace("Aktif (Direct DAC ", "Active (Direct DAC ")
+        .replace("Aktif (Android AudioFlinger Shared)", "Active (Android AudioFlinger Shared)")
+        .replace("Aktif (PipeWire / Mixer OS)", "Active (PipeWire / OS Mixer)")
+        .replace("Aktif (PEQ · ", "Active (PEQ · ")
+        .replace("Aktif (10-Band GEQ · ", "Active (10-Band GEQ · ")
+        .replace("Aktif (", "Active (")
+        .replace("Nonaktif", "Inactive")
+        .replace(" 1:1 ke ", " 1:1 to ")
+        .replace("AudioFlinger & volume OS dilewati", "AudioFlinger & OS volume bypassed")
+        .replace("AudioFlinger dilewati", "AudioFlinger bypassed")
+        .replace("volume via aplikasi", "volume via app")
+        .replace("Volume via aplikasi", "Volume via app")
+        .replace("Mixer OS dilewati", "OS mixer bypassed")
+        .replace("mixer & volume OS dilewati", "OS mixer & volume bypassed")
+        .replace(
+            "ROM/HAL Android menolak MMAP Exclusive (diuji: ",
+            "Android ROM/HAL rejected MMAP Exclusive (tested: ",
+        )
+        .replace("); jalur 1:1 ", "); 1:1 path ")
+        .replace(" tetap aktif lewat AudioFlinger", " remains active via AudioFlinger")
+        .replace(
+            "Jalur Shared OS (perangkat direct tidak dipilih)",
+            "OS Shared path (no direct device selected)",
+        )
+        .replace("Dibisukan (Muted)", "Muted")
+        .replace("Aplikasi & Tombol HP", "In-App & Phone Keys")
+        .replace(
+            "Terkunci 100% (0 dB · DAC Knob Eksternal)",
+            "Locked 100% (0 dB · External DAC Knob)",
+        )
+        .replace("Bypassed (Netral)", "Bypassed (Neutral)")
+        .replace(
+            "Bypassed (Tombol volume OS nonaktif)",
+            "Bypassed (OS volume keys disabled)",
+        )
+        .replace(
+            "Endpoint ALSA DAC yang dipilih tidak ditemukan",
+            "Selected ALSA DAC endpoint not found",
+        )
+}
+
 fn localize_snapshot(snap: &mut AudioSnapshot, english: bool) {
     if !english {
         return;
     }
-    fn tr(input: &str) -> String {
-        input
-            .replace("Nonaktif — menggunakan mixer OS", "Inactive — using OS mixer")
-            .replace("Nonaktif — melalui mixer audio OS (PipeWire/CPAL)", "Inactive — via OS audio mixer (PipeWire/CPAL)")
-            .replace("Nonaktif — ", "Inactive — ")
-            .replace("Nonaktif", "Inactive")
-            .replace("Aktif — Bit-Perfect 1:1 langsung ke ", "Active — Bit-Perfect 1:1 direct to ")
-            .replace("Aktif — Bit-Perfect ", "Active — Bit-Perfect ")
-            .replace("Aktif — AAudio Exclusive 1:1 ke ", "Active — AAudio Exclusive 1:1 to ")
-            .replace("Aktif (Direct DAC ", "Active (Direct DAC ")
-            .replace("Aktif (Android AudioFlinger Shared)", "Active (Android AudioFlinger Shared)")
-            .replace("Aktif (PipeWire / Mixer OS)", "Active (PipeWire / OS Mixer)")
-            .replace("Aktif (PEQ · ", "Active (PEQ · ")
-            .replace("Aktif (10-Band GEQ · ", "Active (10-Band GEQ · ")
-            .replace("Aktif (", "Active (")
-            .replace(" 1:1 ke ", " 1:1 to ")
-            .replace("AudioFlinger & volume OS dilewati", "AudioFlinger & OS volume bypassed")
-            .replace("AudioFlinger dilewati", "AudioFlinger bypassed")
-            .replace("volume via aplikasi", "volume via app")
-            .replace("Volume via aplikasi", "Volume via app")
-            .replace("Mixer OS dilewati", "OS mixer bypassed")
-            .replace("mixer & volume OS dilewati", "OS mixer & volume bypassed")
-            .replace("ROM/HAL Android menolak MMAP Exclusive (diuji: ", "Android ROM/HAL rejected MMAP Exclusive (tested: ")
-            .replace("); jalur 1:1 ", "); 1:1 path ")
-            .replace(" tetap aktif lewat AudioFlinger", " remains active via AudioFlinger")
-            .replace("Jalur Shared OS (perangkat direct tidak dipilih)", "OS Shared path (no direct device selected)")
-            .replace("Dibisukan (Muted)", "Muted")
-            .replace("Aplikasi & Tombol HP", "In-App & Phone Keys")
-            .replace("Terkunci 100% (0 dB · DAC Knob Eksternal)", "Locked 100% (0 dB · External DAC Knob)")
-            .replace("Bypassed (Netral)", "Bypassed (Neutral)")
-            .replace("Bypassed (Tombol volume OS nonaktif)", "Bypassed (OS volume keys disabled)")
-            .replace("Endpoint ALSA DAC yang dipilih tidak ditemukan", "Selected ALSA DAC endpoint not found")
-    }
-    snap.bit_perfect_reason = tr(&snap.bit_perfect_reason);
-    snap.eq_status = tr(&snap.eq_status);
-    snap.volume_status = tr(&snap.volume_status);
-    snap.os_mixer_status = tr(&snap.os_mixer_status);
-    snap.replay_gain_status = tr(&snap.replay_gain_status);
-    snap.dsp_fx_status = tr(&snap.dsp_fx_status);
+    snap.bit_perfect_reason = translate_pipeline_status(&snap.bit_perfect_reason);
+    snap.eq_status = translate_pipeline_status(&snap.eq_status);
+    snap.volume_status = translate_pipeline_status(&snap.volume_status);
+    snap.os_mixer_status = translate_pipeline_status(&snap.os_mixer_status);
+    snap.replay_gain_status = translate_pipeline_status(&snap.replay_gain_status);
+    snap.dsp_fx_status = translate_pipeline_status(&snap.dsp_fx_status);
 }
 
 fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
@@ -3964,6 +3985,22 @@ mod tests {
         assert!(auto_resume_eligible(169_000, 180_000));
         // Durasi tidak diketahui: tetap resume selama > 5 detik
         assert!(auto_resume_eligible(6_000, 0));
+    }
+
+    #[test]
+    fn pipeline_status_translation_covers_shared_audioflinger() {
+        let input = "Nonaktif — AAudio Shared melalui AudioFlinger (AAudio Shared)";
+        let out = translate_pipeline_status(input);
+        assert_eq!(out, "Inactive — AAudio Shared via AudioFlinger (AAudio Shared)");
+        assert!(!out.contains("melalui"));
+        assert_eq!(
+            translate_pipeline_status("Aktif (Android AudioFlinger Shared)"),
+            "Active (Android AudioFlinger Shared)"
+        );
+        assert_eq!(
+            translate_pipeline_status("Aktif — Bit-Perfect AAudio 1:1 ke Speaker (AAudio Shared · AudioFlinger dilewati)"),
+            "Active — Bit-Perfect AAudio 1:1 to Speaker (AAudio Shared · AudioFlinger bypassed)"
+        );
     }
 
     #[test]
