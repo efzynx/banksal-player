@@ -4,7 +4,7 @@
 Menutup celah distribusi dan keamanan agar aplikasi siap diunggah ke Play Store / didistribusikan stabil tanpa mengorbankan alur beta APK yang sudah berjalan.
 
 ## Masalah Saat Ini (bukti kode)
-- CI hanya membangun APK (`assembleRelease` di `.github/workflows/ci.yml:123` dan `beta-preview.yml:537`), belum ada `bundleRelease` (AAB).
+- CI dan beta-preview hanya menghasilkan APK (`assembleRelease`); artefak `.aab` sengaja tidak disertakan di workflow.
 - Manifest memakai `android:icon="@drawable/ic_banksal"` dan `roundIcon` yang sama (`AndroidManifest.xml:25-27`), tidak ada `mipmap-anydpi-v26`/adaptive icon/monochrome layer untuk themed icon Android 13+.
 - `android:allowBackup="true"` (`AndroidManifest.xml:24`) tanpa `dataExtractionRules`/`fullBackupContent`; DB SQLite berisi tabel `accounts` (sesi multi-akun).
 - `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` ada di manifest tanpa penjelasan alur — berisiko ditinjau kebijakan Play.
@@ -14,9 +14,9 @@ Menutup celah distribusi dan keamanan agar aplikasi siap diunggah ke Play Store 
 ## Ruang Lingkup
 
 ### 1. Bundel Play Store (AAB) & Jalur Rilis
-- Tambah task `bundleRelease` di CI rilis (`beta-preview.yml`) dan simpan artefak `.aab` bersama `.apk` beta.
+- Jangan menambahkan `bundleRelease` atau artefak `.aab` ke `.github/workflows/ci.yml` maupun `.github/workflows/beta-preview.yml`; CI dan beta preview hanya menerbitkan APK. Jika AAB Play Store dibutuhkan, hasilkan secara manual/lokal di luar workflow CI.
 - Pastikan signing memakai keystore permanen dari secrets; gagalkan job rilis (bukan fallback keystore acak) bila secret tidak tersedia.
-- Pertahankan APK untuk distribusi beta/sideload; tambah catatan singkat di workflow bahwa AAB untuk Play, APK untuk beta.
+- Pertahankan APK untuk distribusi beta/sideload.
 - Jangan mengubah versi (`appVersionName`/`appVersionCode`) pada fase ini; bump hanya saat diminta maintainer (AGENTS.md).
 
 ### 2. Ikon Adaptive & Themed
@@ -48,7 +48,7 @@ Menutup celah distribusi dan keamanan agar aplikasi siap diunggah ke Play Store 
 | UI | `ui/screens/SettingsScreen.kt` (Tentang/Privasi), `ui/theme/Strings.kt` |
 
 ## Kriteria Selesai
-- CI menghasilkan `.aab` bertanda tangan keystore permanen dan `.apk` beta; job rilis gagal jelas bila keystore tidak tersedia.
+- CI dan beta preview hanya menerbitkan `.apk` beta bertanda tangan; `.aab` tidak disertakan dalam workflow, dan job rilis gagal jelas bila keystore tidak tersedia.
 - Launcher menampilkan icon adaptive dan themed icon di Android 13+ tanpa clipping.
 - Backup tidak menyertakan database sesi/token; aturan backup terverifikasi lewat `adb backup`/inspeksi.
 - Crash report opt-in berfungsi (uji dengan crash sengaja di build internal) dan dapat dimatikan pengguna.

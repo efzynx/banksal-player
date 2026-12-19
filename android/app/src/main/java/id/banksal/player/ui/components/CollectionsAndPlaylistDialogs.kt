@@ -99,7 +99,7 @@ fun CollectionsTabContent(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     val curTrackId = state.player.currentTrack?.id
     val isActivelyPlaying = state.player.snapshot.isPlaying && !state.settings.reduceMotion
 
@@ -356,10 +356,12 @@ fun CollectionsTabContent(
                     itemsIndexed(filteredFavs, key = { idx, t -> "fav_${t.id}_$idx" }) { idx, track ->
                         val isActive = curTrackId == track.id
                         val isCached = state.cachedTrackIds.contains(track.id)
+                        val canDownload = track.isDownloadPermitted(state.userCanDownload)
                         SwipeableTrackContainer(
                             isLocal = false,
                             isFavorite = true,
                             isCached = isCached,
+                            canDownload = canDownload,
                             onInspect = { onInspectTrack(track) },
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },
@@ -686,7 +688,7 @@ fun AddToPlaylistDialog(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     var showNew by remember { mutableStateOf(false) }
 
     Dialog(

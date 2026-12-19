@@ -78,7 +78,7 @@ fun HomeScreen(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     val player = state.player
     val curTrack = player.currentTrack
     val snap = player.snapshot
@@ -96,8 +96,8 @@ fun HomeScreen(
             .distinctBy { it.id }
             .take(8)
     }
-    val vaultCount = remember(state.serverTracks) {
-        state.serverTracks.count { it.scope == "personal" }
+    val vaultCount = remember(state.vaultTracks) {
+        state.vaultTracks.size
     }
 
     LazyColumn(

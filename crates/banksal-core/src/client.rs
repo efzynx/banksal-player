@@ -13,8 +13,9 @@ use url::Url;
 use crate::models::{
     AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, FavoritesResponse,
     HistoryResponse, LyricsResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
-    PlaylistSummary, PlaylistsResponse, ProfileStatsResponse, SessionResponse, StreamResponse,
-    TokenCreatedResponse, TracksPage, VaultDeleteResponse, VaultQuota,
+    PlaylistSummary, PlaylistsResponse, ProfileResponse, ProfileStatsResponse, SessionResponse,
+    StreamResponse, TokenCreatedResponse, TracksPage, UserInfo, VaultDeleteResponse, VaultQuota,
+    VaultVisibilityUpdateResponse,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -96,6 +97,17 @@ impl BanksalClient {
 
     pub fn bearer_token(&self) -> Option<String> {
         self.auth.read().ok().and_then(|st| st.bearer_token.clone())
+    }
+
+    /// Mengembalikan bearer token hanya untuk URL stream proxy `/media`.
+    /// Direct presigned URL (R2/BYO) sudah membawa tanda tangan sendiri dan
+    /// akan ditolak bila dikirimi header `Authorization` tambahan.
+    pub fn stream_auth_header(&self, stream: &StreamResponse) -> Option<String> {
+        if stream.direct {
+            None
+        } else {
+            self.bearer_token()
+        }
     }
 
     /// Resolusi path aset relatif API (`/api/v1/covers/...`) menjadi URL penuh.
@@ -657,6 +669,185 @@ impl BanksalClient {
         Err(parse_http_error(resp, status).await)
     }
 
+    /// Mengambil profil akun aktif (`GET /api/v1/me/profile`).
+    pub async fn get_me_profile(&self) -> Result<UserInfo, ApiError> {
+        let url = self.endpoint("/api/v1/me/profile")?;
+        let resp: ProfileResponse = self
+            .send_json::<ProfileResponse, ()>(Method::GET, url, None)
+            .await?;
+        Ok(resp.user)
+    }
+
+    /// Memperbarui field profil yang diberikan (`PATCH /api/v1/me/profile`).
+    pub async fn update_me_profile(
+        &self,
+        display_name: Option<&str>,
+        bio: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<UserInfo, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            display_name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bio: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            email: Option<&'a str>,
+        }
+        let url = self.endpoint("/api/v1/me/profile")?;
+        let resp: ProfileResponse = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    display_name,
+                    bio,
+                    email,
+                }),
+            )
+            .await?;
+        Ok(resp.user)
+    }
+
+    /// Mengganti kata sandi akun aktif (`POST /api/v1/me/password`).
+    pub async fn change_password(
+        &self,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            current_password: &'a str,
+            new_password: &'a str,
+        }
+        let url = self.endpoint("/api/v1/me/password")?;
+        let resp = self
+            .send_raw(
+                Method::POST,
+                url,
+                Some(&Body {
+                    current_password,
+                    new_password,
+                }),
+            )
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    fn auth_header_map(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let (bearer, csrf) = self
+            .auth
+            .read()
+            .map(|st| (st.bearer_token.clone(), st.csrf_token.clone()))
+            .unwrap_or((None, None));
+        if let Some(tok) = bearer {
+            if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                headers.insert(AUTHORIZATION, val);
+            }
+        } else if let Some(csrf_val) = csrf {
+            if let Ok(val) = HeaderValue::from_str(&csrf_val) {
+                headers.insert("X-CSRF-Token", val);
+            }
+        }
+        headers
+    }
+
+    /// Mengunggah avatar (raw bytes, maksimal 1 MiB) ke `PUT /api/v1/me/avatar`.
+    pub async fn upload_avatar_bytes(&self, bytes: &[u8]) -> Result<UserInfo, ApiError> {
+        let mime = if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            "image/jpeg"
+        } else if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+            "image/png"
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            "image/webp"
+        } else {
+            "application/octet-stream"
+        };
+        let url = self.endpoint("/api/v1/me/avatar")?;
+        let mut headers = self.auth_header_map();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+        let resp = self
+            .http
+            .request(Method::PUT, url)
+            .headers(headers)
+            .body(bytes.to_vec())
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        let parsed: ProfileResponse = resp.json().await?;
+        Ok(parsed.user)
+    }
+
+    /// Menghapus avatar akun (`DELETE /api/v1/me/avatar`).
+    pub async fn delete_avatar(&self) -> Result<UserInfo, ApiError> {
+        let url = self.endpoint("/api/v1/me/avatar")?;
+        let resp: ProfileResponse = self
+            .send_json::<ProfileResponse, ()>(Method::DELETE, url, None)
+            .await?;
+        Ok(resp.user)
+    }
+
+    /// Mengunduh bytes avatar publik milik user (`GET /api/v1/users/{id}/avatar`).
+    pub async fn fetch_user_avatar_bytes(
+        &self,
+        user_id: i64,
+        version: &str,
+    ) -> Result<Vec<u8>, ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend([
+                "api",
+                "v1",
+                "users",
+                &user_id.to_string(),
+                "avatar",
+            ]);
+        }
+        if !version.trim().is_empty() {
+            url.query_pairs_mut().append_pair("v", version.trim());
+        }
+        let resp = self.send_raw::<()>(Method::GET, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// Memperbarui visibilitas banyak track Personal Vault (`PATCH /api/v1/me/vault/visibility`).
+    pub async fn update_vault_visibility(
+        &self,
+        track_ids: &[String],
+        visibility: &str,
+    ) -> Result<VaultVisibilityUpdateResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            track_ids: &'a [String],
+            visibility: &'a str,
+        }
+        let url = self.endpoint("/api/v1/me/vault/visibility")?;
+        self.send_json(
+            Method::PATCH,
+            url,
+            Some(&Body {
+                track_ids,
+                visibility,
+            }),
+        )
+        .await
+    }
+
     /// Mengunggah berkas audio (.flac/.m4a/.alac) ke Personal Vault menggunakan protokol chunked 3-langkah:
     /// `POST /api/v1/me/vault/uploads` -> `PUT /api/v1/me/vault/uploads/{id}?offset=...` -> `POST .../complete`.
     pub async fn upload_vault_file_with_progress<F>(
@@ -864,11 +1055,9 @@ impl BanksalClient {
         for attempt in 0..MAX_ATTEMPTS {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-            if !stream.direct {
-                if let Some(tok) = self.bearer_token() {
-                    if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
-                        headers.insert(AUTHORIZATION, val);
-                    }
+            if let Some(tok) = self.stream_auth_header(stream) {
+                if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                    headers.insert(AUTHORIZATION, val);
                 }
             }
             if !buf.is_empty() {
@@ -1108,6 +1297,31 @@ mod tests {
         assert!(sess.authenticated);
         assert_eq!(tok.as_deref(), Some("bks_pat_minted_ok"));
         assert_eq!(client.bearer_token().as_deref(), Some("bks_pat_minted_ok"));
+    }
+
+    #[test]
+    fn stream_auth_header_only_for_proxy_streams() {
+        let client = BanksalClient::new(
+            "https://api.banksal.example",
+            Some("bks_pat_demo123".to_string()),
+        )
+        .unwrap();
+        let direct = StreamResponse {
+            url: "https://r2.example/audio.flac?X-Amz-Signature=abc".to_string(),
+            direct: true,
+            ..Default::default()
+        };
+        let proxy = StreamResponse {
+            url: "/api/v1/library/tracks/trk-1/media".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+
+        assert_eq!(client.stream_auth_header(&direct), None);
+        assert_eq!(
+            client.stream_auth_header(&proxy).as_deref(),
+            Some("bks_pat_demo123")
+        );
     }
 
     #[tokio::test]

@@ -1,11 +1,12 @@
 name: Build & Test BANKSAL Player
 
+# `beta` is the active integration branch; `main` is the stable release branch.
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, beta]
   workflow_dispatch:
 
 jobs:
@@ -57,6 +58,7 @@ jobs:
 
   android-apk:
     name: Android ARM64 APK Build (Kotlin Compose + Rust Core)
+    # APK-only: do not add bundleRelease/AAB artifacts to CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

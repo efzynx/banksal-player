@@ -12,6 +12,19 @@ pub struct SessionResponse {
     pub server: ApiServer,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Menyeragamkan nama tier server: alias lama `vvip` dipetakan ke `premium`.
+pub fn normalize_tier(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vvip" | "premium" => "premium".to_string(),
+        "pro" => "pro".to_string(),
+        _ => "free".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct UserInfo {
     pub id: i64,
@@ -19,9 +32,19 @@ pub struct UserInfo {
     #[serde(default)]
     pub display: String,
     #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
     pub role: String,
     #[serde(default)]
     pub tier: String,
+    #[serde(default = "default_true")]
+    pub can_stream: bool,
+    #[serde(default = "default_true")]
+    pub can_download: bool,
     #[serde(default)]
     pub storage_quota_bytes: i64,
     #[serde(default)]
@@ -30,6 +53,22 @@ pub struct UserInfo {
     pub byo_storage_enabled: bool,
     #[serde(default)]
     pub byo_active: bool,
+}
+
+/// Respons endpoint profil (`GET/PATCH /api/v1/me/profile`, avatar, dll.).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ProfileResponse {
+    #[serde(default)]
+    pub user: UserInfo,
+}
+
+/// Hasil pembaruan visibilitas banyak track Vault (`PATCH /api/v1/me/vault/visibility`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
+pub struct VaultVisibilityUpdateResponse {
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub visibility: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -152,6 +191,10 @@ pub struct PlayerTrack {
     pub cover_url: String,
     #[serde(default)]
     pub scope: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default = "default_true")]
+    pub download_allowed: bool,
     #[serde(default)]
     pub storage_id: Option<String>,
     #[serde(default)]

@@ -31,6 +31,7 @@ import id.banksal.player.core.ProfileStatsPayload
 import id.banksal.player.core.SavedAccount
 import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
+import id.banksal.player.core.UserProfile
 import id.banksal.player.core.VaultQuota
 import id.banksal.player.ui.theme.resolveBanksalStrings
 import java.io.File
@@ -299,10 +300,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setProfileOpen(open: Boolean) {
-        _ui.update { it.copy(profileOpen = open) }
+        _ui.update { it.copy(profileOpen = open, profileStartVault = false) }
         if (open) {
             refreshProfileData()
         }
+    }
+
+    fun openVaultManager() {
+        _ui.update { it.copy(profileOpen = true, profileStartVault = true) }
+        refreshProfileData()
+    }
+
+    fun consumeProfileStartVault() {
+        _ui.update { it.copy(profileStartVault = false) }
     }
 
     fun setAddAccountOpen(open: Boolean) {
@@ -334,6 +344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             account = acct,
                             addAccountOpen = false,
                             profileOpen = false,
+                    profileStartVault = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -349,6 +360,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
                             profileStats = ProfileStatsPayload(),
+                            profileUser = null,
+                            profileAvatarPath = null,
+                            profileBusy = false,
+                            avatarBusy = false,
+                            passwordBusy = false,
+                            vaultBulkBusy = false,
                             statusMessage = null,
                         )
                     }
@@ -383,6 +400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             account = acct,
                             addAccountOpen = false,
                             profileOpen = false,
+                    profileStartVault = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -398,6 +416,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
                             profileStats = ProfileStatsPayload(),
+                            profileUser = null,
+                            profileAvatarPath = null,
+                            profileBusy = false,
+                            avatarBusy = false,
+                            passwordBusy = false,
+                            vaultBulkBusy = false,
                             statusMessage = null,
                         )
                     }
@@ -423,6 +447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     account = null,
                     nowPlayingOpen = false,
                     profileOpen = false,
+                    profileStartVault = false,
                     addAccountOpen = false,
                     detailSheet = null,
                     serverTracks = emptyList(),
@@ -435,6 +460,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     plainLyrics = "",
                     player = PlayerStatePayload(),
                     vaultQuota = VaultQuota(),
+                    profileUser = null,
+                    profileAvatarPath = null,
+                    profileBusy = false,
+                    avatarBusy = false,
+                    passwordBusy = false,
+                    vaultBulkBusy = false,
                 )
             }
         }
@@ -1011,13 +1042,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val accts = bridge.listAccounts().getOrDefault(emptyList())
             val quota = bridge.vaultQuota().getOrNull()
             val stats = bridge.getProfileStats().getOrNull()
+            val profile = bridge.getProfile().getOrNull()
             val vaultLib = bridge.loadLibrary("personal", "").getOrNull()
+            val avatarPath = profile?.let { resolveAvatarPath(it) }
             _ui.update { s ->
                 s.copy(
                     savedAccounts = accts,
                     vaultQuota = quota ?: s.vaultQuota,
                     profileStats = stats ?: s.profileStats,
                     profileStatsLoading = false,
+                    profileUser = profile ?: s.profileUser,
+                    profileAvatarPath = if (profile != null) avatarPath else s.profileAvatarPath,
                     vaultTracks = vaultLib?.tracks ?: s.vaultTracks,
                     vaultTracksLoading = false,
                 )
@@ -1031,7 +1066,335 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun uiStrings() = resolveBanksalStrings(_ui.value.settings.language)
+
+    private fun avatarVersionFromUrl(url: String): String =
+        Regex("(?:[?&])v=([^&#]+)").find(url)?.groupValues?.getOrNull(1).orEmpty()
+
+    private fun resolveAvatarPath(profile: UserProfile): String? {
+        val version = avatarVersionFromUrl(profile.avatarUrl)
+        if (profile.id <= 0L || version.isEmpty()) return null
+        return bridge.fetchAvatarPath(profile.id, version)
+    }
+
+    fun saveProfile(displayName: String, bio: String, email: String) {
+        val str = uiStrings()
+        val display = displayName.trim()
+        val cleanBio = bio.trim()
+        val cleanEmail = email.trim()
+        if (display.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.profileDisplayRequiredMsg) }
+            return
+        }
+        if (display.length > 60 || cleanBio.length > 240 || cleanEmail.length > 160 ||
+            (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail))
+        ) {
+            _ui.update { it.copy(statusMessage = if (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)) str.profileEmailInvalidMsg else str.profileSaveFailedMsg) }
+            return
+        }
+        _ui.update { it.copy(profileBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.updateProfile(display, cleanBio, cleanEmail)
+                .onSuccess { user ->
+                    val avatarPath = resolveAvatarPath(user)
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            profileAvatarPath = avatarPath,
+                            profileBusy = false,
+                            statusMessage = str.profileSavedMsg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            profileBusy = false,
+                            statusMessage = err.message ?: str.profileSaveFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String) {
+        val str = uiStrings()
+        if (currentPassword.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
+            return
+        }
+        if (newPassword.length < 8) {
+            _ui.update { it.copy(statusMessage = str.passwordMinMsg) }
+            return
+        }
+        if (_ui.value.passwordBusy) return
+        _ui.update { it.copy(passwordBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.changePassword(currentPassword, newPassword)
+                .onSuccess {
+                    _ui.update {
+                        it.copy(
+                            passwordBusy = false,
+                            statusMessage = str.passwordChangedMsg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            passwordBusy = false,
+                            statusMessage = err.message ?: str.passwordChangeFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun uploadAvatarUri(uri: Uri) {
+        val app = getApplication<Application>()
+        val str = uiStrings()
+        if (_ui.value.avatarBusy) return
+        _ui.update { it.copy(avatarBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val tmpDir = File(app.cacheDir, "avatar_upload_tmp").apply { mkdirs() }
+            val tmpFile = File(tmpDir, "avatar_${UUID.randomUUID()}")
+            try {
+                val resolver = app.contentResolver
+                val input = resolver.openInputStream(uri)
+                if (input == null) {
+                    _ui.update { it.copy(avatarBusy = false, statusMessage = str.avatarUpdateFailedMsg) }
+                    return@launch
+                }
+                var total = 0L
+                var tooLarge = false
+                input.use { inp ->
+                    tmpFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 1024L * 1024L) {
+                                tooLarge = true
+                                break
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (tooLarge) {
+                    tmpFile.delete()
+                    _ui.update {
+                        it.copy(
+                            avatarBusy = false,
+                            statusMessage = if (str.isIndonesian) "Ukuran avatar maksimal 1 MB." else "Avatar size must be 1 MB or less.",
+                        )
+                    }
+                    return@launch
+                }
+                if (total <= 0L) {
+                    tmpFile.delete()
+                    _ui.update {
+                        it.copy(
+                            avatarBusy = false,
+                            statusMessage = if (str.isIndonesian) "Berkas avatar kosong." else "Avatar file is empty.",
+                        )
+                    }
+                    return@launch
+                }
+                bridge.uploadAvatar(tmpFile.absolutePath)
+                    .onSuccess { user ->
+                        val avatarPath = resolveAvatarPath(user)
+                        _ui.update { s ->
+                            s.copy(
+                                profileUser = user,
+                                profileAvatarPath = avatarPath,
+                                avatarBusy = false,
+                                statusMessage = str.profileAvatarUpdatedMsg,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _ui.update {
+                            it.copy(
+                                avatarBusy = false,
+                                statusMessage = err.message ?: str.avatarUpdateFailedMsg,
+                            )
+                        }
+                    }
+            } catch (_: Throwable) {
+                _ui.update {
+                    it.copy(
+                        avatarBusy = false,
+                        statusMessage = str.avatarUpdateFailedMsg,
+                    )
+                }
+            } finally {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    fun deleteAvatar() {
+        val str = uiStrings()
+        if (_ui.value.avatarBusy) return
+        _ui.update { it.copy(avatarBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.deleteAvatar()
+                .onSuccess { user ->
+                    _ui.update {
+                        it.copy(
+                            profileUser = user,
+                            profileAvatarPath = null,
+                            avatarBusy = false,
+                            statusMessage = str.profileAvatarDeletedMsg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            avatarBusy = false,
+                            statusMessage = err.message ?: str.avatarUpdateFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun deleteVaultTracks(tracks: List<PlayerTrack>, deleteFile: Boolean = true) {
+        val ids = tracks.map { it.id }.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty() || _ui.value.vaultBulkBusy) return
+        val str = uiStrings()
+        _ui.update { it.copy(vaultBulkBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var deletedTotal = 0
+            var lastUsedBytes: Long? = null
+            var failure: Throwable? = null
+            val deletedIds = mutableSetOf<String>()
+            try {
+                for (chunk in ids.chunked(100)) {
+                    val res = bridge.deleteVaultTracks(chunk, deleteFile).getOrElse { err ->
+                        failure = err
+                        null
+                    } ?: break
+                    deletedTotal += res.deleted
+                    lastUsedBytes = res.usedBytes
+                    deletedIds += chunk
+                }
+            } catch (t: Throwable) {
+                failure = t
+            }
+            if (failure != null && deletedIds.isEmpty()) {
+                _ui.update {
+                    it.copy(
+                        vaultBulkBusy = false,
+                        statusMessage = failure?.message ?: str.vaultActionFailedMsg,
+                    )
+                }
+                return@launch
+            }
+            val idSet = deletedIds
+            val cachedPaths = _ui.value.offlineEntries
+                .filter { it.track.id in idSet }
+                .map { it.localPath }
+                .filter { it.isNotBlank() }
+            for (p in cachedPaths) {
+                OfflineMusicStorage.deletePublicMusicEntry(getApplication(), p)
+            }
+            _ui.update { s ->
+                s.copy(
+                    vaultBulkBusy = false,
+                    vaultQuota = lastUsedBytes?.let { s.vaultQuota.copy(usedBytes = it) } ?: s.vaultQuota,
+                    vaultTracks = s.vaultTracks.filterNot { it.id in idSet },
+                    serverTracks = s.serverTracks.filterNot { it.id in idSet },
+                    favoriteTracks = s.favoriteTracks.filterNot { it.id in idSet },
+                    offlineEntries = s.offlineEntries.filterNot { it.track.id in idSet },
+                    offlineDownloads = s.offlineDownloads.filterNot { it.track.id in idSet },
+                    inspectedTrack = if (s.inspectedTrack?.id in idSet) null else s.inspectedTrack,
+                    detailSheet = s.detailSheet?.copy(tracks = s.detailSheet.tracks.filterNot { it.id in idSet }),
+                    statusMessage = if (deletedTotal > 0) str.vaultTracksDeleted(deletedTotal) else (failure?.message ?: str.vaultActionFailedMsg),
+                )
+            }
+            rebuildVisibleLibrary()
+            loadVaultQuota()
+            refreshProfileData()
+        }
+    }
+
+    fun updateVaultVisibility(tracks: List<PlayerTrack>, visibility: String) {
+        val allowed = setOf("private", "public_stream", "public_download")
+        val vis = visibility.trim().lowercase()
+        if (vis !in allowed) return
+        val ids = tracks.map { it.id }.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty() || _ui.value.vaultBulkBusy) return
+        val str = uiStrings()
+        _ui.update { it.copy(vaultBulkBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var updatedTotal = 0
+            var failure: Throwable? = null
+            val updatedIds = mutableSetOf<String>()
+            try {
+                for (chunk in ids.chunked(100)) {
+                    val res = bridge.updateVaultVisibility(chunk, vis).getOrElse { err ->
+                        failure = err
+                        null
+                    } ?: break
+                    updatedTotal += res.updated
+                    updatedIds += chunk
+                }
+            } catch (t: Throwable) {
+                failure = t
+            }
+            if (failure != null && updatedTotal == 0) {
+                _ui.update {
+                    it.copy(
+                        vaultBulkBusy = false,
+                        statusMessage = failure?.message ?: str.vaultActionFailedMsg,
+                    )
+                }
+                return@launch
+            }
+            val idSet = updatedIds
+            fun patch(list: List<PlayerTrack>) = list.map { t ->
+                if (t.id in idSet) {
+                    t.copy(
+                        visibility = vis,
+                        downloadAllowed = vis != "public_stream",
+                    )
+                } else t
+            }
+            val label = when (vis) {
+                "public_stream" -> str.vaultVisibilityPublicStream
+                "public_download" -> str.vaultVisibilityPublicDownload
+                else -> str.vaultVisibilityPrivate
+            }
+            _ui.update { s ->
+                s.copy(
+                    vaultBulkBusy = false,
+                    vaultTracks = patch(s.vaultTracks),
+                    serverTracks = patch(s.serverTracks),
+                    favoriteTracks = patch(s.favoriteTracks),
+                    detailSheet = s.detailSheet?.copy(tracks = patch(s.detailSheet.tracks)),
+                    offlineEntries = s.offlineEntries.map { e ->
+                        if (e.track.id in idSet) e.copy(track = e.track.copy(visibility = vis, downloadAllowed = vis != "public_stream")) else e
+                    },
+                    inspectedTrack = s.inspectedTrack?.let { t ->
+                        if (t.id in idSet) t.copy(visibility = vis, downloadAllowed = vis != "public_stream") else t
+                    },
+                    statusMessage = if (updatedTotal > 0) str.vaultVisibilityUpdated(updatedTotal, label) else (failure?.message ?: str.vaultActionFailedMsg),
+                )
+            }
+            rebuildVisibleLibrary()
+        }
+    }
+
     fun deleteVaultTrack(track: PlayerTrack, deleteFile: Boolean = true) {
+        deleteVaultTracks(listOf(track), deleteFile)
+    }
+
+    @Deprecated("Use deleteVaultTracks")
+    private fun legacyDeleteVaultTrack(track: PlayerTrack, deleteFile: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             val cachedPath = _ui.value.offlineEntries.firstOrNull { it.track.id == track.id }?.localPath
             bridge.deleteVaultTrack(track.id, deleteFile)
@@ -1136,6 +1499,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             profileStats = ProfileStatsPayload(),
+                            profileUser = null,
+                            profileAvatarPath = null,
+                            profileBusy = false,
+                            avatarBusy = false,
+                            passwordBusy = false,
+                            vaultBulkBusy = false,
                             statusMessage = "Beralih ke akun ${acct.username}.",
                         )
                     }
@@ -1166,9 +1535,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 account = null,
                                 savedAccounts = remaining,
                                 profileOpen = false,
+                                profileStartVault = false,
                                 nowPlayingOpen = false,
                                 detailSheet = null,
                                 player = PlayerStatePayload(),
+                                profileUser = null,
+                                profileAvatarPath = null,
+                                vaultUploads = emptyList(),
+                                vaultBulkBusy = false,
                             )
                         }
                     } else {
@@ -2101,16 +2475,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun canDownloadTrack(track: PlayerTrack): Boolean =
+        track.isDownloadPermitted(_ui.value.userCanDownload)
+
+    private fun downloadBlockedMessage(track: PlayerTrack): String {
+        val str = uiStrings()
+        return if (track.isStreamOnly || !track.downloadAllowed) str.downloadStreamOnlyMsg else str.downloadNotAllowedMsg
+    }
+
     fun downloadTracksOfflineBatch(tracks: List<PlayerTrack>) {
+        val str = uiStrings()
         val cachedIds = _ui.value.cachedTrackIds
         val existingIds = _ui.value.offlineDownloads
             .filter { it.stage != DownloadStage.FAILED }
             .mapTo(HashSet()) { it.track.id }
-        val toQueue = tracks.filter { t ->
+        val candidates = tracks.filter { t ->
             !t.id.startsWith("local::") && !cachedIds.contains(t.id) && !existingIds.contains(t.id)
         }
+        val (blocked, toQueue) = candidates.partition { !canDownloadTrack(it) }
         if (toQueue.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Semua lagu sudah tersimpan offline.") }
+            val msg = when {
+                blocked.isEmpty() -> if (str.isIndonesian) "Semua lagu sudah tersimpan offline." else "All tracks are already cached offline."
+                blocked.size == 1 -> if (!_ui.value.userCanDownload) str.downloadNotAllowedMsg else downloadBlockedMessage(blocked[0])
+                !_ui.value.userCanDownload -> str.downloadNotAllowedMsg
+                else -> str.downloadSkippedBatchMsg(blocked.size)
+            }
+            _ui.update { it.copy(statusMessage = msg) }
             return
         }
         _ui.update { s ->
@@ -2122,9 +2512,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     totalBytes = t.sizeBytes.coerceAtLeast(0L),
                 )
             }
+            val queuedMsg = if (str.isIndonesian) {
+                "${toQueue.size} lagu dimasukkan ke antrean offline."
+            } else {
+                "${toQueue.size} tracks added to the offline queue."
+            }
+            val skippedMsg = if (blocked.isNotEmpty()) " ${str.downloadSkippedBatchMsg(blocked.size)}" else ""
             s.copy(
                 offlineDownloads = cleaned + added,
-                statusMessage = "${toQueue.size} lagu dimasukkan ke antrean offline.",
+                statusMessage = queuedMsg + skippedMsg,
             )
         }
         ensureDownloadWorkerRunning()
@@ -2137,6 +2533,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val nextTask = _ui.value.offlineDownloads.firstOrNull { it.stage == DownloadStage.QUEUED }
                     ?: break
                 val track = nextTask.track
+                if (!canDownloadTrack(track)) {
+                    val blockedMsg = downloadBlockedMessage(track)
+                    _ui.update { s ->
+                        s.copy(
+                            offlineDownloads = s.offlineDownloads.map {
+                                if (it.track.id == track.id) {
+                                    it.copy(stage = DownloadStage.FAILED, errorMessage = blockedMsg)
+                                } else it
+                            },
+                            statusMessage = blockedMsg,
+                        )
+                    }
+                    continue
+                }
                 if (_ui.value.cachedTrackIds.contains(track.id)) {
                     _ui.update { s ->
                         s.copy(offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id })
@@ -2164,6 +2574,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun executeSingleOfflineDownload(track: PlayerTrack) {
+        if (!canDownloadTrack(track)) {
+            val blockedMsg = downloadBlockedMessage(track)
+            _ui.update { s ->
+                s.copy(
+                    offlineDownloads = s.offlineDownloads.map {
+                        if (it.track.id == track.id) {
+                            it.copy(stage = DownloadStage.FAILED, errorMessage = blockedMsg)
+                        } else it
+                    },
+                    statusMessage = blockedMsg,
+                )
+            }
+            lastProgressSample.remove(track.id)
+            return
+        }
         bridge.toggleCache(track)
             .onSuccess { cached ->
                 if (cached) {
@@ -2227,6 +2652,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val willDownload = existingPath == null && !_ui.value.cachedTrackIds.contains(track.id)
 
         if (willDownload) {
+            if (!canDownloadTrack(track)) {
+                val blockedMsg = downloadBlockedMessage(track)
+                _ui.update { it.copy(statusMessage = blockedMsg) }
+                return
+            }
+            val str = uiStrings()
             _ui.update { s ->
                 val cleaned = s.offlineDownloads.filterNot { it.track.id == track.id }
                 s.copy(
@@ -2235,7 +2666,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         stage = DownloadStage.QUEUED,
                         totalBytes = track.sizeBytes.coerceAtLeast(0L),
                     ),
-                    statusMessage = "Mengunduh ${track.title} untuk offline...",
+                    statusMessage = if (str.isIndonesian) {
+                        "Mengunduh ${track.title} untuk offline..."
+                    } else {
+                        "Downloading ${track.title} for offline..."
+                    },
                 )
             }
             ensureDownloadWorkerRunning()

@@ -1405,8 +1405,8 @@ private fun SettingsLocalMusicPage(
             }
 
             SettingSwitchRow(
-                title = if (str.cancelBtn == "Cancel") "Exclude Music/banksal/ offline folder" else "Kecualikan folder offline Music/banksal/",
-                subtitle = if (str.cancelBtn == "Cancel") {
+                title = if (!str.isIndonesian) "Exclude Music/banksal/ offline folder" else "Kecualikan folder offline Music/banksal/",
+                subtitle = if (!str.isIndonesian) {
                     "Prevent offline-downloaded tracks from appearing twice in All library"
                 } else {
                     "Cegah lagu unduhan offline muncul ganda di filter Semua"

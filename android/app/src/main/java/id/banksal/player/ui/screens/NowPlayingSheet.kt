@@ -237,6 +237,8 @@ fun NowPlayingSheet(
     } ?: player.currentCoverPath
     val isBuffering = snap.isLoading ||
         (snap.isPlaying && snap.streamRangeSupported && snap.streamBufferedAheadMs in 0..500L)
+    val canCacheCurrent = track != null && !track.id.startsWith("local::") &&
+        (player.currentCached || track.isDownloadPermitted(state.userCanDownload))
 
     val pillBg = when {
         snap.bitPerfectActive && player.isHires -> c.hiResBitPerfectBg
@@ -683,6 +685,7 @@ fun NowPlayingSheet(
                                         isFavorite = track?.favorite == true,
                                         isCached = player.currentCached,
                                         canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
+                                        canCache = canCacheCurrent,
                                         onToggleUtilityMode = { utilityMode = !utilityMode },
                                         onLongPressCenter = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -817,6 +820,7 @@ fun NowPlayingSheet(
                                 isFavorite = track?.favorite == true,
                                 isCached = player.currentCached,
                                 canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
+                                canCache = canCacheCurrent,
                                 onToggleUtilityMode = { utilityMode = !utilityMode },
                                 onLongPressCenter = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1403,6 +1407,7 @@ private fun ClickWheelDial(
     isFavorite: Boolean,
     isCached: Boolean,
     canFavoriteOrCache: Boolean,
+    canCache: Boolean = true,
     onToggleUtilityMode: () -> Unit,
     onLongPressCenter: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -1417,6 +1422,9 @@ private fun ClickWheelDial(
     onOpenQueue: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val isId = BanksalTheme.strings.isIndonesian
+    val str = BanksalTheme.strings
+    val offlineAllowed = isCached || canCache
     Surface(
         modifier = Modifier.size(dialSize),
         shape = CircleShape,
@@ -1429,7 +1437,7 @@ private fun ClickWheelDial(
                 // Default 4 transport controls
                 WheelIconAction(
                     icon = Icons.Rounded.Shuffle,
-                    contentDescription = "Acak",
+                    contentDescription = if (isId) "Acak" else "Shuffle",
                     active = shuffleOn,
                     onClick = onToggleShuffle,
                     modifier = Modifier
@@ -1438,7 +1446,7 @@ private fun ClickWheelDial(
                 )
                 WheelIconAction(
                     icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Sebelumnya",
+                    contentDescription = if (isId) "Sebelumnya" else "Previous",
                     onClick = onPrev,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -1446,7 +1454,7 @@ private fun ClickWheelDial(
                 )
                 WheelIconAction(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Berikutnya",
+                    contentDescription = if (isId) "Berikutnya" else "Next",
                     onClick = onNext,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -1471,7 +1479,7 @@ private fun ClickWheelDial(
                     } else {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Jeda" else "Putar",
+                            contentDescription = if (isPlaying) (if (isId) "Jeda" else "Pause") else (if (isId) "Putar" else "Play"),
                             tint = c.onPrimary,
                             modifier = Modifier.size(26.dp),
                         )
@@ -1490,41 +1498,46 @@ private fun ClickWheelDial(
 
                 WheelIconAction(
                     icon = Icons.Rounded.Repeat,
-                    contentDescription = "Ulangi",
+                    contentDescription = if (isId) "Ulangi" else "Repeat",
                     active = repeatOn,
                     onClick = onToggleRepeat,
                     modifier = hexOffset(-90.0),
                 )
                 WheelIconAction(
                     icon = Icons.Rounded.Lyrics,
-                    contentDescription = "Lirik",
+                    contentDescription = str.lyricsTitle,
                     onClick = onOpenLyrics,
                     modifier = hexOffset(-30.0),
                 )
                 WheelIconAction(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Antrean",
+                    contentDescription = if (isId) "Antrean" else "Queue",
                     onClick = onOpenQueue,
                     modifier = hexOffset(30.0),
                 )
                 WheelIconAction(
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    contentDescription = "Tambah ke Playlist",
+                    contentDescription = if (isId) "Tambah ke Playlist" else "Add to Playlist",
                     enabled = canFavoriteOrCache,
                     onClick = onAddToPlaylist,
                     modifier = hexOffset(90.0),
                 )
                 WheelIconAction(
                     icon = if (isCached) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    contentDescription = "Simpan offline",
+                    contentDescription = when {
+                        isCached -> str.removeThisTrack
+                        offlineAllowed -> str.saveOfflineDesc
+                        else -> str.saveOfflineDisabledDesc
+                    },
                     active = isCached,
                     enabled = canFavoriteOrCache,
+                    muted = !offlineAllowed,
                     onClick = onToggleCache,
                     modifier = hexOffset(150.0),
                 )
                 WheelIconAction(
                     icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Favorit",
+                    contentDescription = str.favoriteDesc,
                     active = isFavorite,
                     enabled = canFavoriteOrCache,
                     onClick = onToggleFavorite,
@@ -1552,7 +1565,7 @@ private fun ClickWheelDial(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (utilityMode) Icons.Rounded.Close else Icons.Rounded.Tune,
-                        contentDescription = if (utilityMode) "Kembali ke kontrol putar" else "Menu utilitas",
+                        contentDescription = if (utilityMode) (if (isId) "Kembali ke kontrol putar" else "Back to transport controls") else (if (isId) "Menu utilitas" else "Utility menu"),
                         tint = if (utilityMode) c.accent else c.ink,
                         modifier = Modifier.size(26.dp),
                     )
@@ -1570,6 +1583,7 @@ private fun WheelIconAction(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     enabled: Boolean = true,
+    muted: Boolean = false,
 ) {
     val c = BanksalTheme.colors
     Box(
@@ -1584,7 +1598,7 @@ private fun WheelIconAction(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = when {
-                !enabled -> c.placeholder.copy(alpha = 0.45f)
+                !enabled || muted -> c.placeholder.copy(alpha = if (enabled) 0.75f else 0.45f)
                 active -> c.accent
                 else -> c.ink
             },
@@ -1842,7 +1856,7 @@ private fun QueuePanel(
             leadingSlot = {
                 RoundIconButton(
                     icon = Icons.Rounded.Shuffle,
-                    contentDescription = "Acak",
+                    contentDescription = if (isId) "Acak" else "Shuffle",
                     onClick = onToggleShuffle,
                     size = 38.dp,
                     primary = state.player.shuffleOn,
@@ -2243,6 +2257,7 @@ private fun CompactTransportBar(
     leadingSlot: (@Composable () -> Unit)? = null,
     trailingSlot: (@Composable () -> Unit)? = null,
 ) {
+    val isId = BanksalTheme.strings.isIndonesian
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2255,20 +2270,20 @@ private fun CompactTransportBar(
         }
         RoundIconButton(
             icon = Icons.Rounded.SkipPrevious,
-            contentDescription = "Sebelumnya",
+            contentDescription = if (isId) "Sebelumnya" else "Previous",
             onClick = onPrev,
             size = 42.dp,
         )
         RoundIconButton(
             icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = if (isPlaying) "Jeda" else "Putar",
+            contentDescription = if (isPlaying) (if (isId) "Jeda" else "Pause") else (if (isId) "Putar" else "Play"),
             onClick = onTogglePlay,
             size = 54.dp,
             primary = true,
         )
         RoundIconButton(
             icon = Icons.Rounded.SkipNext,
-            contentDescription = "Berikutnya",
+            contentDescription = if (isId) "Berikutnya" else "Next",
             onClick = onNext,
             size = 42.dp,
         )

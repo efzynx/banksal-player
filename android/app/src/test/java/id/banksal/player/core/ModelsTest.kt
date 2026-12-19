@@ -72,6 +72,41 @@ class ModelsTest {
     }
 
     @Test
+    fun downloadPermissionRespectsTierAndVisibility() {
+        val local = PlayerTrack(id = "local::1", scope = "local", downloadAllowed = false)
+        assertTrue(local.isDownloadPermitted(false))
+
+        val global = PlayerTrack(id = "t1", scope = "global", downloadAllowed = true)
+        assertTrue(global.isDownloadPermitted(true))
+        assertEquals(false, global.isDownloadPermitted(false))
+
+        val streamOnly = PlayerTrack(
+            id = "v1",
+            scope = "personal",
+            visibility = "public_stream",
+            downloadAllowed = true,
+        )
+        assertEquals(false, streamOnly.isDownloadPermitted(true))
+
+        val privateVault = PlayerTrack(
+            id = "v2",
+            scope = "personal",
+            visibility = "private",
+            downloadAllowed = true,
+        )
+        assertTrue(privateVault.isDownloadPermitted(true))
+        assertEquals(false, privateVault.isDownloadPermitted(false))
+
+        val noDownload = PlayerTrack(
+            id = "v3",
+            scope = "personal",
+            visibility = "public_download",
+            downloadAllowed = false,
+        )
+        assertEquals(false, noDownload.isDownloadPermitted(true))
+    }
+
+    @Test
     fun lossyAacWithHighQualityIsNeverHiRes() {
         val aac = PlayerTrack(
             codec = "aac",
@@ -94,5 +129,14 @@ class ModelsTest {
         assertTrue(flacHi.isLossless)
         assertTrue(flacHi.isHiRes)
         assertEquals("Hi-Res Lossless", flacHi.displayQualityLabel)
+    }
+
+    @Test
+    fun tierNormalizationMapsLegacyVvipToPremium() {
+        assertEquals("premium", normalizeTier("vvip"))
+        assertEquals("premium", normalizeTier("Premium"))
+        assertEquals("pro", normalizeTier("pro"))
+        assertEquals("free", normalizeTier("member"))
+        assertEquals("free", normalizeTier(""))
     }
 }
