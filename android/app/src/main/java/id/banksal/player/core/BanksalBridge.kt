@@ -86,6 +86,14 @@ open class BanksalBridge {
     open fun ejectUsbDac(): Result<PlayerStatePayload> = BanksalNativeBridge.ejectUsbDac()
     open fun parseAutoEq(rawText: String, profileName: String = ""): Result<AutoEqParseResult> = BanksalNativeBridge.parseAutoEq(rawText, profileName)
     open fun deleteVaultTrack(trackId: String, deleteFile: Boolean = true): Result<VaultDeleteResult> = BanksalNativeBridge.deleteVaultTrack(trackId, deleteFile)
+    open fun deleteVaultTracks(trackIds: List<String>, deleteFile: Boolean = true): Result<VaultDeleteResult> = BanksalNativeBridge.deleteVaultTracks(trackIds, deleteFile)
+    open fun updateVaultVisibility(trackIds: List<String>, visibility: String): Result<VaultVisibilityResult> = BanksalNativeBridge.updateVaultVisibility(trackIds, visibility)
+    open fun getProfile(): Result<UserProfile> = BanksalNativeBridge.getProfile()
+    open fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> = BanksalNativeBridge.updateProfile(displayName, bio, email)
+    open fun changePassword(currentPassword: String, newPassword: String): Result<Boolean> = BanksalNativeBridge.changePassword(currentPassword, newPassword)
+    open fun uploadAvatar(filePath: String): Result<UserProfile> = BanksalNativeBridge.uploadAvatar(filePath)
+    open fun deleteAvatar(): Result<UserProfile> = BanksalNativeBridge.deleteAvatar()
+    open fun fetchAvatarPath(userId: Long, version: String): String? = BanksalNativeBridge.fetchAvatarPath(userId, version)
     open fun updateVaultTrackMetadata(trackId: String,
         title: String,
         artist: String,

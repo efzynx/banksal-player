@@ -78,7 +78,7 @@ fun HomeScreen(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     val player = state.player
     val curTrack = player.currentTrack
     val snap = player.snapshot
