@@ -44,6 +44,32 @@ data class VaultMetadataUpdateResult(
 )
 
 @Serializable
+data class UserProfile(
+    val id: Long = 0,
+    val username: String = "",
+    val display: String = "",
+    val bio: String = "",
+    val email: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+    val role: String = "",
+    val tier: String = "",
+    @SerialName("can_stream") val canStream: Boolean = true,
+    @SerialName("can_download") val canDownload: Boolean = true,
+    @SerialName("storage_quota_bytes") val storageQuotaBytes: Long = 0,
+    @SerialName("storage_used_bytes") val storageUsedBytes: Long = 0,
+    @SerialName("byo_storage_enabled") val byoStorageEnabled: Boolean = false,
+    @SerialName("byo_active") val byoActive: Boolean = false,
+) {
+    val isOwner: Boolean get() = role.equals("owner", ignoreCase = true)
+}
+
+@Serializable
+data class VaultVisibilityResult(
+    val updated: Int = 0,
+    val visibility: String = "private",
+)
+
+@Serializable
 data class PeqFilter(
     val enabled: Boolean = true,
     @SerialName("filter_type") val filterType: String = "peaking",
@@ -146,6 +172,8 @@ data class PlayerTrack(
     @SerialName("cover_hash") val coverHash: String = "",
     @SerialName("cover_url") val coverUrl: String = "",
     val scope: String = "global",
+    val visibility: String = "",
+    @SerialName("download_allowed") val downloadAllowed: Boolean = true,
     @SerialName("storage_id") val storageId: String? = null,
     @SerialName("has_lyrics") val hasLyrics: Boolean = false,
     @SerialName("lyrics_synced") val lyricsSynced: Boolean = false,
@@ -169,6 +197,19 @@ data class PlayerTrack(
             isLossless -> "Lossless"
             else -> codec.uppercase().ifBlank { quality.ifBlank { "Lossy" } }
         }
+
+    val isPersonalVaultTrack: Boolean
+        get() = scope == "personal"
+
+    val isStreamOnly: Boolean
+        get() = isPersonalVaultTrack && visibility == "public_stream"
+
+    /** Gate unduhan: track lokal selalu boleh; track server butuh izin tier + kebijakan visibilitas. */
+    fun isDownloadPermitted(userCanDownload: Boolean): Boolean {
+        if (id.startsWith("local::") || scope == "local") return true
+        if (!downloadAllowed || isStreamOnly) return false
+        return userCanDownload
+    }
 
     val shortSpec: String
         get() = if (bitDepth > 0 && sampleRate > 0) {

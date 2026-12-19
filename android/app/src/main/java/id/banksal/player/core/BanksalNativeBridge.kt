@@ -80,6 +80,14 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeSwitchAccount(accountId: String): String
     @JvmStatic private external fun nativeRemoveAccount(accountId: String): String
     @JvmStatic private external fun nativeGetProfileStats(): String
+    @JvmStatic private external fun nativeGetProfile(): String
+    @JvmStatic private external fun nativeUpdateProfile(displayName: String, bio: String, email: String): String
+    @JvmStatic private external fun nativeChangePassword(currentPassword: String, newPassword: String): String
+    @JvmStatic private external fun nativeUploadAvatar(filePath: String): String
+    @JvmStatic private external fun nativeDeleteAvatar(): String
+    @JvmStatic private external fun nativeFetchAvatarPath(userId: Long, version: String): String
+    @JvmStatic private external fun nativeDeleteVaultTracks(trackIdsJson: String, deleteFile: Boolean): String
+    @JvmStatic private external fun nativeUpdateVaultVisibility(trackIdsJson: String, visibility: String): String
     @JvmStatic private external fun nativeUploadVaultFile(localPath: String, filename: String): String
     @JvmStatic private external fun nativeGetUploadProgress(): String
     @JvmStatic private external fun nativeRemoveQueueIndex(index: Int): String
@@ -279,6 +287,26 @@ object BanksalNativeBridge {
 
     fun deleteVaultTrack(trackId: String, deleteFile: Boolean = true): Result<VaultDeleteResult> =
         decode(nativeDeleteVaultTrack(trackId, deleteFile))
+
+    fun deleteVaultTracks(trackIds: List<String>, deleteFile: Boolean = true): Result<VaultDeleteResult> {
+        val raw = json.encodeToString(ListSerializer(String.serializer()), trackIds)
+        return decode(nativeDeleteVaultTracks(raw, deleteFile))
+    }
+
+    fun updateVaultVisibility(trackIds: List<String>, visibility: String): Result<VaultVisibilityResult> {
+        val raw = json.encodeToString(ListSerializer(String.serializer()), trackIds)
+        return decode(nativeUpdateVaultVisibility(raw, visibility))
+    }
+
+    fun getProfile(): Result<UserProfile> = decode(nativeGetProfile())
+    fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> =
+        decode(nativeUpdateProfile(displayName, bio, email))
+    fun changePassword(currentPassword: String, newPassword: String): Result<Boolean> =
+        decode(nativeChangePassword(currentPassword, newPassword))
+    fun uploadAvatar(filePath: String): Result<UserProfile> = decode(nativeUploadAvatar(filePath))
+    fun deleteAvatar(): Result<UserProfile> = decode(nativeDeleteAvatar())
+    fun fetchAvatarPath(userId: Long, version: String): String? =
+        decodeNullableString(nativeFetchAvatarPath(userId, version))
 
     fun updateVaultTrackMetadata(
         trackId: String,

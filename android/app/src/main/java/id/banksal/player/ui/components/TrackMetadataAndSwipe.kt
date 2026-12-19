@@ -95,11 +95,12 @@ fun SwipeableTrackContainer(
     trackTitle: String = "",
     trackArtist: String = "",
     isOfflineRemoveOnly: Boolean = false,
+    canDownload: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -219,6 +220,7 @@ fun SwipeableTrackContainer(
             isEnglish = isEn,
             isFavorite = isFavorite,
             isCached = isCached,
+            canDownload = canDownload,
             isOfflineRemoveOnly = isOfflineRemoveOnly,
             hasPlaylistAction = hasPlaylistAction,
             hasFavAction = hasFavAction,
@@ -255,6 +257,7 @@ private fun TrackQuickActionsDialog(
     isEnglish: Boolean,
     isFavorite: Boolean,
     isCached: Boolean,
+    canDownload: Boolean,
     isOfflineRemoveOnly: Boolean,
     hasPlaylistAction: Boolean,
     hasFavAction: Boolean,
@@ -267,6 +270,7 @@ private fun TrackQuickActionsDialog(
     onInspect: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -346,6 +350,7 @@ private fun TrackQuickActionsDialog(
                 )
                 if (hasOfflineAction) {
                     val removeMode = isOfflineRemoveOnly || isCached
+                    val offlineAllowed = removeMode || canDownload
                     QuickActionMenuRow(
                         icon = when {
                             isOfflineRemoveOnly -> Icons.Rounded.DeleteOutline
@@ -354,9 +359,14 @@ private fun TrackQuickActionsDialog(
                         },
                         label = when {
                             removeMode -> if (isEnglish) "Remove Offline Copy" else "Hapus dari Offline"
+                            !offlineAllowed -> str.saveOfflineDisabledDesc
                             else -> if (isEnglish) "Save Offline (Music/banksal/)" else "Simpan Offline (Music/banksal/)"
                         },
-                        tint = if (isOfflineRemoveOnly) c.error else c.vault,
+                        tint = when {
+                            isOfflineRemoveOnly -> c.error
+                            !offlineAllowed -> c.placeholder
+                            else -> c.vault
+                        },
                         onClick = onToggleOffline,
                     )
                 }
@@ -447,6 +457,7 @@ fun TrackMetadataDialog(
     coverPath: String?,
     localFilePath: String?,
     isCached: Boolean,
+    canDownload: Boolean = true,
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
@@ -455,9 +466,10 @@ fun TrackMetadataDialog(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val isEn = str.cancelBtn == "Cancel"
+    val isEn = !str.isIndonesian
     val isLocal = track.scope == "local" || track.id.startsWith("local::")
     val isVault = track.scope == "personal" && !isLocal
+    val canOffline = isCached || track.isDownloadPermitted(canDownload)
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val resolvedPath = localFilePath?.takeIf { it.isNotBlank() }
@@ -628,11 +640,26 @@ fun TrackMetadataDialog(
                                 .weight(1f)
                                 .height(40.dp),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (isCached) c.vaultBorder else c.borderSolid),
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isCached -> c.vaultBorder
+                                    canOffline -> c.borderSolid
+                                    else -> c.border
+                                },
+                            ),
                         ) {
                             Text(
-                                text = if (isCached) str.removeThisTrack else str.saveOfflineDesc,
-                                color = if (isCached) c.vault else c.ink,
+                                text = when {
+                                    isCached -> str.removeThisTrack
+                                    canOffline -> str.saveOfflineDesc
+                                    else -> str.saveOfflineDisabledDesc
+                                },
+                                color = when {
+                                    isCached -> c.vault
+                                    canOffline -> c.ink
+                                    else -> c.placeholder
+                                },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -659,7 +686,7 @@ fun TrackMetadataDialog(
                                 Icon(Icons.Rounded.Edit, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = if (isEn) "Edit Metadata" else "Edit Metadata",
+                                    text = str.editMetadataBtn,
                                     color = c.accent,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -679,7 +706,7 @@ fun TrackMetadataDialog(
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = c.error, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = if (isEn) "Delete Vault" else "Hapus Vault",
+                                    text = str.deleteVaultBtn,
                                     color = c.error,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
