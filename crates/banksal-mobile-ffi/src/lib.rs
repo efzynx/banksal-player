@@ -733,6 +733,7 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
     let tid = track.id.clone();
     let codec = track.codec.clone();
     let expected_bps = estimate_track_bytes_per_sec(track);
+    let auth_header = cli.bearer_token();
     let core_c = core.clone();
     core.rt.spawn(async move {
         if let Ok(stream) = cli.track_stream(&tid).await {
@@ -742,6 +743,7 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
                     url,
                     codec_hint: codec,
                     expected_bytes_per_sec: expected_bps,
+                    auth_header,
                 });
             }
         }
@@ -840,6 +842,7 @@ fn start_track_on_engine(
                         url,
                         codec_hint: codec,
                         expected_bytes_per_sec: expected_bps,
+                        auth_header: cli_stream.bearer_token(),
                     },
                     None,
                     exclusive,
