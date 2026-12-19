@@ -1962,12 +1962,13 @@ fn start_queue_at_internal(
                         return;
                     }
                     let full_url = c_play.resolve_asset_url(&stream.url);
+                    let auth_header = c_play.stream_auth_header(&stream);
                     audio.play_at(
                         AudioInput::HttpUrl {
                             url: full_url,
                             codec_hint,
                             expected_bytes_per_sec: None,
-                            auth_header: c_play.bearer_token(),
+                            auth_header,
                         },
                         pref_dev,
                         exclusive,

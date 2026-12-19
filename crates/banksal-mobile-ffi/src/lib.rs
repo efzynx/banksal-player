@@ -733,12 +733,12 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
     let tid = track.id.clone();
     let codec = track.codec.clone();
     let expected_bps = estimate_track_bytes_per_sec(track);
-    let auth_header = cli.bearer_token();
     let core_c = core.clone();
     core.rt.spawn(async move {
         if let Ok(stream) = cli.track_stream(&tid).await {
             if core_c.playback.lock().unwrap().generation == expected_gen {
                 let url = cli.resolve_asset_url(&stream.url);
+                let auth_header = cli.stream_auth_header(&stream);
                 core_c.audio.preload_next(AudioInput::HttpUrl {
                     url,
                     codec_hint: codec,
@@ -837,12 +837,13 @@ fn start_track_on_engine(
                     return;
                 }
                 let url = cli_stream.resolve_asset_url(&stream.url);
+                let auth_header = cli_stream.stream_auth_header(&stream);
                 core_clone.audio.play_at(
                     AudioInput::HttpUrl {
                         url,
                         codec_hint: codec,
                         expected_bytes_per_sec: expected_bps,
-                        auth_header: cli_stream.bearer_token(),
+                        auth_header,
                     },
                     None,
                     exclusive,

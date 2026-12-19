@@ -99,6 +99,17 @@ impl BanksalClient {
         self.auth.read().ok().and_then(|st| st.bearer_token.clone())
     }
 
+    /// Mengembalikan bearer token hanya untuk URL stream proxy `/media`.
+    /// Direct presigned URL (R2/BYO) sudah membawa tanda tangan sendiri dan
+    /// akan ditolak bila dikirimi header `Authorization` tambahan.
+    pub fn stream_auth_header(&self, stream: &StreamResponse) -> Option<String> {
+        if stream.direct {
+            None
+        } else {
+            self.bearer_token()
+        }
+    }
+
     /// Resolusi path aset relatif API (`/api/v1/covers/...`) menjadi URL penuh.
     pub fn resolve_asset_url(&self, path_or_url: &str) -> String {
         let s = path_or_url.trim();
@@ -1044,11 +1055,9 @@ impl BanksalClient {
         for attempt in 0..MAX_ATTEMPTS {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-            if !stream.direct {
-                if let Some(tok) = self.bearer_token() {
-                    if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
-                        headers.insert(AUTHORIZATION, val);
-                    }
+            if let Some(tok) = self.stream_auth_header(stream) {
+                if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                    headers.insert(AUTHORIZATION, val);
                 }
             }
             if !buf.is_empty() {
@@ -1288,6 +1297,31 @@ mod tests {
         assert!(sess.authenticated);
         assert_eq!(tok.as_deref(), Some("bks_pat_minted_ok"));
         assert_eq!(client.bearer_token().as_deref(), Some("bks_pat_minted_ok"));
+    }
+
+    #[test]
+    fn stream_auth_header_only_for_proxy_streams() {
+        let client = BanksalClient::new(
+            "https://api.banksal.example",
+            Some("bks_pat_demo123".to_string()),
+        )
+        .unwrap();
+        let direct = StreamResponse {
+            url: "https://r2.example/audio.flac?X-Amz-Signature=abc".to_string(),
+            direct: true,
+            ..Default::default()
+        };
+        let proxy = StreamResponse {
+            url: "/api/v1/library/tracks/trk-1/media".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+
+        assert_eq!(client.stream_auth_header(&direct), None);
+        assert_eq!(
+            client.stream_auth_header(&proxy).as_deref(),
+            Some("bks_pat_demo123")
+        );
     }
 
     #[tokio::test]
