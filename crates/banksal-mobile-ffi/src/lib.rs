@@ -904,9 +904,60 @@ fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> any
     Ok(Some(target_track))
 }
 
+/// Menerjemahkan string status pipeline dari core (Indonesia) saat bahasa UI English.
+fn localize_snapshot(snap: &mut AudioSnapshot, english: bool) {
+    if !english {
+        return;
+    }
+    fn tr(input: &str) -> String {
+        input
+            .replace("Nonaktif — menggunakan mixer OS", "Inactive — using OS mixer")
+            .replace("Nonaktif — melalui mixer audio OS (PipeWire/CPAL)", "Inactive — via OS audio mixer (PipeWire/CPAL)")
+            .replace("Nonaktif — ", "Inactive — ")
+            .replace("Nonaktif", "Inactive")
+            .replace("Aktif — Bit-Perfect 1:1 langsung ke ", "Active — Bit-Perfect 1:1 direct to ")
+            .replace("Aktif — Bit-Perfect ", "Active — Bit-Perfect ")
+            .replace("Aktif — AAudio Exclusive 1:1 ke ", "Active — AAudio Exclusive 1:1 to ")
+            .replace("Aktif (Direct DAC ", "Active (Direct DAC ")
+            .replace("Aktif (Android AudioFlinger Shared)", "Active (Android AudioFlinger Shared)")
+            .replace("Aktif (PipeWire / Mixer OS)", "Active (PipeWire / OS Mixer)")
+            .replace("Aktif (PEQ · ", "Active (PEQ · ")
+            .replace("Aktif (10-Band GEQ · ", "Active (10-Band GEQ · ")
+            .replace("Aktif (", "Active (")
+            .replace(" 1:1 ke ", " 1:1 to ")
+            .replace("AudioFlinger & volume OS dilewati", "AudioFlinger & OS volume bypassed")
+            .replace("AudioFlinger dilewati", "AudioFlinger bypassed")
+            .replace("volume via aplikasi", "volume via app")
+            .replace("Volume via aplikasi", "Volume via app")
+            .replace("Mixer OS dilewati", "OS mixer bypassed")
+            .replace("mixer & volume OS dilewati", "OS mixer & volume bypassed")
+            .replace("ROM/HAL Android menolak MMAP Exclusive (diuji: ", "Android ROM/HAL rejected MMAP Exclusive (tested: ")
+            .replace("); jalur 1:1 ", "); 1:1 path ")
+            .replace(" tetap aktif lewat AudioFlinger", " remains active via AudioFlinger")
+            .replace("Jalur Shared OS (perangkat direct tidak dipilih)", "OS Shared path (no direct device selected)")
+            .replace("Dibisukan (Muted)", "Muted")
+            .replace("Aplikasi & Tombol HP", "In-App & Phone Keys")
+            .replace("Terkunci 100% (0 dB · DAC Knob Eksternal)", "Locked 100% (0 dB · External DAC Knob)")
+            .replace("Bypassed (Netral)", "Bypassed (Neutral)")
+            .replace("Bypassed (Tombol volume OS nonaktif)", "Bypassed (OS volume keys disabled)")
+            .replace("Endpoint ALSA DAC yang dipilih tidak ditemukan", "Selected ALSA DAC endpoint not found")
+    }
+    snap.bit_perfect_reason = tr(&snap.bit_perfect_reason);
+    snap.eq_status = tr(&snap.eq_status);
+    snap.volume_status = tr(&snap.volume_status);
+    snap.os_mixer_status = tr(&snap.os_mixer_status);
+    snap.replay_gain_status = tr(&snap.replay_gain_status);
+    snap.dsp_fx_status = tr(&snap.dsp_fx_status);
+}
+
 fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
     let mut snap = core.audio.snapshot();
     let settings = core.settings.lock().unwrap().clone();
+    let english = {
+        let lang = settings.language.trim().to_ascii_lowercase();
+        lang == "en" || lang == "english"
+    };
+    localize_snapshot(&mut snap, english);
     let pb = core.playback.lock().unwrap();
     let cur = pb.queue_index.and_then(|i| pb.queue.get(i).cloned());
     if snap.status == PlaybackStatus::Stopped {
@@ -1752,15 +1803,39 @@ pub fn op_save_settings(settings_json: &str) -> String {
 }
 
 pub fn op_list_dac_devices() -> String {
+    let english = get_core()
+        .ok()
+        .map(|c| {
+            let lang = c.settings.lock().unwrap().language.trim().to_ascii_lowercase();
+            lang == "en" || lang == "english"
+        })
+        .unwrap_or(false);
     let mut devs = vec![DacDeviceInfo {
         hw_id: "auto".to_string(),
-        name: "Otomatis (Prioritas USB DAC)".to_string(),
-        subtitle: "Pilih USB Direct (UAC) otomatis bila terhubung".to_string(),
+        name: if english {
+            "Automatic (USB DAC Priority)".to_string()
+        } else {
+            "Otomatis (Prioritas USB DAC)".to_string()
+        },
+        subtitle: if english {
+            "Choose USB Direct (UAC) automatically when connected".to_string()
+        } else {
+            "Pilih USB Direct (UAC) otomatis bila terhubung".to_string()
+        },
         rates_label: "Auto".to_string(),
         is_usb: false,
         profile_key: String::new(),
     }];
     devs.extend(AudioEngine::list_dac_devices());
+    if english {
+        for d in &mut devs {
+            d.subtitle = d
+                .subtitle
+                .replace("Izin USB aktif", "USB permission granted")
+                .replace("Minta izin USB saat play", "Grant USB permission on play")
+                .replace("Tidak ada perangkat USB terhubung", "No USB device connected");
+        }
+    }
     ok_json(devs)
 }
 

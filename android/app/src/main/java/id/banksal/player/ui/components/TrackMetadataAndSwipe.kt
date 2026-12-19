@@ -549,7 +549,7 @@ fun TrackMetadataDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PipelineSpecRow(str.metaAlbum, track.album.ifBlank { "Single / Tanpa Album" })
+                    PipelineSpecRow(str.metaAlbum, track.album.ifBlank { str.singleNoAlbumLabel })
                     if (track.albumArtist.isNotBlank() && track.albumArtist != track.artist) {
                         PipelineSpecRow(str.metaAlbumArtist, track.albumArtist)
                     }
@@ -585,9 +585,9 @@ fun TrackMetadataDialog(
                     PipelineSpecRow(
                         str.metaLyrics,
                         when {
-                            track.lyricsSynced -> "Tersinkron (LRC)"
-                            track.hasLyrics -> "Tersedia"
-                            else -> "Otomatis Online"
+                            track.lyricsSynced -> str.metaLyricsSynced
+                            track.hasLyrics -> str.metaLyricsAvailable
+                            else -> str.metaLyricsAuto
                         },
                     )
                     if (!resolvedPath.isNullOrBlank()) {
