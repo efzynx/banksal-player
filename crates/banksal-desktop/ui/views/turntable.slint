@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
 import { TrackRowData, LyricRowData } from "../types.slint";
-import { TactileRound, SecondaryButton, TrackRow } from "../components.slint";
+import { TactileRound, SecondaryButton, TrackRow, BufferingPill } from "../components.slint";
 
 export component TurntableView inherits Rectangle {
     in property <string> track-title: "Belum ada lagu diputar";
@@ -38,6 +38,7 @@ export component TurntableView inherits Rectangle {
     in property <float> volume: 0.85;
     in property <bool> muted: false;
     in property <bool> playing: false;
+    in property <bool> buffering: false;
     in property <bool> favorite: false;
     in property <bool> shuffle: false;
     in property <bool> repeat-on: false;
@@ -434,6 +435,10 @@ export component TurntableView inherits Rectangle {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        BufferingPill {
+                            y: (parent.height - self.height) / 2;
+                            active: root.buffering;
+                        }
                         SecondaryButton {
                             icon: "volume_up";
                             label: dac-pill;

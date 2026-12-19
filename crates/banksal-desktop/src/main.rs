@@ -2486,7 +2486,15 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
     Theme::get(ui).set_is_english(resolve_is_english(&lang_str));
 }
 
+fn is_snapshot_buffering(snap: &AudioSnapshot) -> bool {
+    snap.status == PlaybackStatus::Loading
+        || (snap.status == PlaybackStatus::Playing
+            && snap.stream_range_supported
+            && snap.stream_buffered_ahead_ms <= 500)
+}
+
 fn sync_audio_pipeline_to_ui(ui: &MainWindow, snap: &AudioSnapshot, settings: &AppSettings) {
+    ui.set_buffering(is_snapshot_buffering(snap));
     ui.set_bit_perfect_active(snap.bit_perfect_active);
     ui.set_app_volume_enabled(snap.app_volume_enabled || settings.bit_perfect_app_volume);
     ui.set_audio_pipeline_text(snap.pipeline_summary().into());

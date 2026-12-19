@@ -71,6 +71,7 @@ export component MainWindow inherits Window {
     in-out property <float> volume: 0.85;
     in-out property <bool> muted: false;
     in-out property <bool> playing: false;
+    in-out property <bool> buffering: false;
     in-out property <bool> cur-favorite: false;
     in-out property <bool> shuffle: false;
     in-out property <bool> repeat-on: false;
@@ -394,6 +395,7 @@ export component MainWindow inherits Window {
             title: root.cur-title;
             subtitle: root.cur-artist + (root.cur-album-line != "" ? " · " + root.cur-album-line : "") + " · " + root.cur-quality-badge;
             playing: root.playing;
+            buffering: root.buffering;
             bit-perfect-active: root.bit-perfect-active;
             has-cover: root.has-cover;
             cover: root.cur-cover;
@@ -444,6 +446,7 @@ export component MainWindow inherits Window {
         volume: root.volume;
         muted: root.muted;
         playing: root.playing;
+        buffering: root.buffering;
         favorite: root.cur-favorite;
         shuffle: root.shuffle;
         repeat-on: root.repeat-on;
