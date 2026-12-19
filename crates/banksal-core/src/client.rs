@@ -13,8 +13,8 @@ use url::Url;
 use crate::models::{
     AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, FavoritesResponse,
     HistoryResponse, LyricsResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
-    PlaylistSummary, PlaylistsResponse, SessionResponse, StreamResponse, TokenCreatedResponse,
-    TracksPage, VaultDeleteResponse, VaultQuota,
+    PlaylistSummary, PlaylistsResponse, ProfileStatsResponse, SessionResponse, StreamResponse,
+    TokenCreatedResponse, TracksPage, VaultDeleteResponse, VaultQuota,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -532,6 +532,23 @@ impl BanksalClient {
         url.query_pairs_mut().append_pair("limit", &limit.to_string());
         self.send_json::<HistoryResponse, ()>(Method::GET, url, None)
             .await
+    }
+
+    /// Mengambil statistik mendengar sepanjang waktu dari `GET /api/v1/me/stats`.
+    /// Mengembalikan `Ok(None)` jika server belum menyediakan endpoint tersebut (HTTP 404/405).
+    pub async fn get_me_stats(&self, limit: u32) -> Result<Option<ProfileStatsResponse>, ApiError> {
+        let mut url = self.endpoint("/api/v1/me/stats")?;
+        url.query_pairs_mut().append_pair("limit", &limit.to_string());
+        let resp = self.send_raw::<()>(Method::GET, url, None).await?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        let body: ProfileStatsResponse = resp.json().await?;
+        Ok(Some(body))
     }
 
     pub async fn record_history(
