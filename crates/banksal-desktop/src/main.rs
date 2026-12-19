@@ -11,8 +11,8 @@ use banksal_core::{
         clean_lyric_lines, clean_plain_lyrics, fetch_lyrics_from_provider, fetch_online_lyrics,
     },
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
-    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount,
-    ThemeMode, TrackMetaOverride, UserInfo, VaultQuota, normalize_tier,
+    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, ProfileStatsResponse,
+    SavedAccount, ThemeMode, TrackMetaOverride, UserInfo, VaultQuota, normalize_tier,
 };
 mod media;
 mod tray;
@@ -33,6 +33,8 @@ enum UiMsg {
         favorites: Option<Vec<PlayerTrack>>,
         playlists: Option<Vec<PlaylistSummary>>,
         history: Option<Vec<HistoryItem>>,
+        stats: Option<ProfileStatsResponse>,
+        stats_capped: bool,
         quota: Option<VaultQuota>,
     },
     ProfileLoaded {
@@ -116,6 +118,7 @@ struct AppState {
     avatar: Option<Image>,
     vault_tracks: Vec<PlayerTrack>,
     vault_selected: HashSet<String>,
+    user_can_download: bool,
 
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
@@ -195,6 +198,7 @@ impl AppState {
             avatar: None,
             vault_tracks: Vec::new(),
             vault_selected: HashSet::new(),
+            user_can_download: true,
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
@@ -328,6 +332,7 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                         user.display.clone()
                     };
                     state.borrow_mut().profile = Some(user.clone());
+                    state.borrow_mut().user_can_download = user.can_download;
                     ui.set_profile_display_name(display.clone().into());
                     ui.set_profile_bio(user.bio.clone().into());
                     ui.set_profile_email(user.email.clone().into());
@@ -384,6 +389,8 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             favorites,
             playlists,
             history,
+            stats,
+            stats_capped,
             quota,
         } => {
             let mut s = state.borrow_mut();
@@ -398,7 +405,9 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.playlists = pls;
                 ui.set_playlists(build_playlist_model(&s.playlists));
             }
-            if let Some(hist) = history {
+            if let Some(st) = stats {
+                apply_profile_stats(ui, &mut s, &st, stats_capped);
+            } else if let Some(hist) = history {
                 apply_listening_stats(ui, &mut s, &hist);
             }
             if let Some(q) = quota {
@@ -2112,17 +2121,30 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     rt.spawn(async move {
-        let (fav_res, pl_res, hist_res, quota_res, vault_res) = tokio::join!(
+        let (fav_res, pl_res, quota_res, vault_res) = tokio::join!(
             cli.list_favorites(),
             cli.list_playlists(),
-            cli.list_history(200),
             cli.vault_quota(),
             cli.list_all_tracks("personal", "", "", "")
         );
+        let stats_res = cli.get_me_stats(5).await;
+        let (stats, history, stats_capped) = match stats_res {
+            Ok(Some(st)) => {
+                let capped = st.history_capped;
+                (Some(st), None, capped)
+            }
+            _ => {
+                let hist = cli.list_history(200).await.ok().map(|h| h.history);
+                let capped = hist.as_ref().map(|h| h.len() >= 200).unwrap_or(false);
+                (None, hist, capped)
+            }
+        };
         post_ui(UiMsg::ProfileDataLoaded {
             favorites: fav_res.ok().map(|f| f.tracks),
             playlists: pl_res.ok().map(|p| p.playlists),
-            history: hist_res.ok().map(|h| h.history),
+            history,
+            stats,
+            stats_capped,
             quota: quota_res.ok(),
         });
         post_ui(UiMsg::VaultTracksLoaded(
@@ -2762,6 +2784,32 @@ fn toggle_favorite_by_id(state: &Rc<RefCell<AppState>>, id: String) {
     });
 }
 
+fn download_permitted(track: &PlayerTrack, user_can_download: bool) -> bool {
+    if track.id.starts_with("local::") || track.scope == "local" {
+        return true;
+    }
+    if !track.download_allowed
+        || (track.scope == "personal" && track.visibility == "public_stream")
+    {
+        return false;
+    }
+    user_can_download
+}
+
+fn download_blocked_message(track: &PlayerTrack, is_en: bool) -> String {
+    if track.scope == "personal" && track.visibility == "public_stream" {
+        if is_en {
+            "This track is stream-only (downloads are not allowed).".into()
+        } else {
+            "Lagu ini hanya bisa di-stream (unduhan tidak diizinkan).".into()
+        }
+    } else if is_en {
+        "Your account does not include offline downloads. Subscribe to PRO or PREMIUM first.".into()
+    } else {
+        "Akun Anda belum termasuk unduhan offline. Berlangganan paket PRO atau PREMIUM terlebih dahulu.".into()
+    }
+}
+
 fn toggle_offline_cache(ui: &MainWindow, state: &Rc<RefCell<AppState>>, id: String) {
     let is_cached = state.borrow().cached_ids.contains(&id);
     if is_cached {
@@ -2775,18 +2823,36 @@ fn toggle_offline_cache(ui: &MainWindow, state: &Rc<RefCell<AppState>>, id: Stri
         return;
     }
 
-    let (cli, rt, store, track_opt) = {
+    let (cli, rt, store, track_opt, allowed, is_en) = {
         let s = state.borrow();
         let trk = s
             .detail_tracks
             .iter()
             .chain(s.queue.iter())
             .chain(s.collection_tracks.iter())
+            .chain(s.vault_tracks.iter())
+            .chain(s.offline_tracks.iter())
             .find(|t| t.id == id)
             .cloned();
-        (s.client.clone(), s.rt.clone(), s.store.clone(), trk)
+        let allowed = trk
+            .as_ref()
+            .map(|t| download_permitted(t, s.user_can_download))
+            .unwrap_or(false);
+        (
+            s.client.clone(),
+            s.rt.clone(),
+            s.store.clone(),
+            trk,
+            allowed,
+            resolve_is_english(&s.settings.language),
+        )
     };
-    let (Some(cli), Some(trk)) = (cli, track_opt) else { return };
+    let (Some(_cli), Some(trk)) = (cli, track_opt) else { return };
+    if !allowed {
+        ui.set_status_text(download_blocked_message(&trk, is_en).into());
+        return;
+    }
+    let cli = _cli;
     ui.set_status_text(format!("Mengunduh {} untuk cache offline...", trk.title).into());
 
     rt.spawn(async move {
@@ -3539,7 +3605,7 @@ fn build_top_song_model(
 
 fn apply_listening_stats(ui: &MainWindow, state: &mut AppState, items: &[HistoryItem]) {
     let stats = compute_listening_stats(items);
-    ui.set_stat_total_plays(format!("{}x", stats.total_plays).into());
+    ui.set_stat_total_plays(if items.len() >= 200 { format!("{}x+", stats.total_plays).into() } else { format!("{}x", stats.total_plays).into() });
     ui.set_stat_total_sub(format!("{} lagu unik", stats.unique_tracks).into());
     ui.set_stat_listen_time(format_listen_duration(stats.total_ms).into());
     ui.set_stat_listen_sub(format!("{} artis unik", stats.unique_artists).into());
@@ -3569,6 +3635,77 @@ fn apply_listening_stats(ui: &MainWindow, state: &mut AppState, items: &[History
 
     state.top_song_tracks = stats.top_songs.iter().map(|(t, _)| t.clone()).collect();
     state.top_song_counts = stats.top_songs.iter().map(|(_, c)| *c).collect();
+    ui.set_top_songs(build_top_song_model(
+        state,
+        &state.top_song_tracks,
+        &state.top_song_counts,
+    ));
+}
+
+fn apply_profile_stats(
+    ui: &MainWindow,
+    state: &mut AppState,
+    stats: &ProfileStatsResponse,
+    history_capped: bool,
+) {
+    ui.set_stat_total_plays(
+        if history_capped {
+            format!("{}+", stats.total_plays).into()
+        } else {
+            format!("{}x", stats.total_plays).into()
+        },
+    );
+    ui.set_stat_total_sub(format!("{} lagu unik", stats.unique_tracks).into());
+    ui.set_stat_listen_time(format_listen_duration(stats.total_listen_ms).into());
+    ui.set_stat_listen_sub(format!("{} artis unik", stats.unique_artists).into());
+    ui.set_stat_hires_pct(format!("{}%", stats.hires_pct).into());
+    ui.set_stat_hires_sub(
+        if stats.total_plays == 0 || stats.hires_pct >= 50 {
+            "Hi-Res Lossless".into()
+        } else {
+            "Lossless".into()
+        },
+    );
+    if stats.top_album.trim().is_empty() {
+        ui.set_stat_top_album("—".into());
+        ui.set_stat_top_album_sub("Belum ada data".into());
+    } else {
+        ui.set_stat_top_album(stats.top_album.clone().into());
+        ui.set_stat_top_album_sub(
+            format!(
+                "{} · {}x",
+                stats.top_album_artist.trim(),
+                stats.top_album_plays
+            )
+            .into(),
+        );
+    }
+
+    let max_artist = stats
+        .top_artists
+        .first()
+        .map(|a| a.plays.max(1) as f32)
+        .unwrap_or(1.0);
+    let artist_rows: Vec<TopArtistRowData> = stats
+        .top_artists
+        .iter()
+        .enumerate()
+        .map(|(idx, a)| TopArtistRowData {
+            rank_str: format!("{:02}.", idx + 1).into(),
+            artist: a.artist.clone().into(),
+            stat_str: format!("{}x", a.plays).into(),
+            ratio: (a.plays as f32 / max_artist).clamp(0.0, 1.0),
+            is_first: idx == 0,
+        })
+        .collect();
+    ui.set_top_artists(ModelRc::new(VecModel::from(artist_rows)));
+
+    state.top_song_tracks = stats.top_songs.iter().map(|s| s.track.clone()).collect();
+    state.top_song_counts = stats
+        .top_songs
+        .iter()
+        .map(|s| s.plays.max(0) as usize)
+        .collect();
     ui.set_top_songs(build_top_song_model(
         state,
         &state.top_song_tracks,
