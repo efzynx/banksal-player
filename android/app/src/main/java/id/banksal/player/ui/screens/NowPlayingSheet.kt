@@ -1245,6 +1245,18 @@ private fun TrackTitleAndSlidersBlock(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
+            val vaultCredit = track?.publicVaultCredit.orEmpty()
+            if (vaultCredit.isNotBlank()) {
+                Text(
+                    text = str.publicVaultCreditLabel(vaultCredit),
+                    color = c.vault,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
             val resumedLabel = resumeIndicatorLabel(player.resumeAppliedMs, str.isIndonesian)
             if (resumedLabel != null) {
                 Text(
@@ -1781,6 +1793,17 @@ private fun QueuePanel(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val credit = track.publicVaultCredit
+                                if (credit.isNotBlank()) {
+                                    Text(
+                                        text = str.publicVaultCreditLabel(credit),
+                                        color = c.vault,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (isCurrent) {
                                 AnimatedEqualizerBars(
