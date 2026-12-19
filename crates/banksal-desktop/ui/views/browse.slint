@@ -94,6 +94,7 @@ export component BrowseView inherits HorizontalLayout {
     in property <string> selected-playlist-name: "";
     in-out property <string> collections-tab: "favorites";
     in-out property <string> new-playlist-name: "";
+    in-out property <string> queue-playlist-name: "";
     in property <[TrackRowData]> offline-tracks;
     in property <string> offline-summary: "0 berkas · 0 MB";
     in property <bool> show-inspector: true;
@@ -116,6 +117,11 @@ export component BrowseView inherits HorizontalLayout {
     callback select-playlist(string);
     callback create-playlist(string);
     callback delete-playlist(string);
+    callback queue-remove(int);
+    callback queue-move-up(int);
+    callback queue-move-down(int);
+    callback queue-clear-upcoming();
+    callback save-queue-playlist(string);
 
     property <bool> is-library: active-route == "browse" || active-route == "vault";
 
@@ -547,6 +553,16 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    horizontal-stretch: 1; height: 30px; border-radius: 9px; background: Theme.lowest; border-width: 1px; border-color: Theme.border-solid;
+                    TextInput { x: 8px; y: 0; width: parent.width - 16px; height: parent.height; text <=> queue-playlist-name; color: Theme.ink; font-size: 11px; vertical-alignment: center; single-line: true; }
+                }
+                SecondaryButton { label: Theme.is-english ? "Save" : "Simpan"; clicked => { root.save-queue-playlist(queue-playlist-name); } }
+                SecondaryButton { icon: "delete"; destructive: true; label: ""; clicked => { root.queue-clear-upcoming(); } }
+            }
+
             Rectangle { height: 1px; background: Theme.border; }
 
             Flickable {
@@ -586,6 +602,8 @@ export component BrowseView inherits HorizontalLayout {
                                 Text { text: trk.title; color: trk.active ? Theme.accent : Theme.ink; font-size: 12.5px; font-weight: 600; overflow: elide; }
                                 Text { text: trk.artist; color: Theme.soft; font-size: 11px; overflow: elide; }
                             }
+                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 24px; subtle: true; icon: "chevron_left"; clicked => { root.queue-move-up(idx); } }
+                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 24px; subtle: true; icon: "delete"; clicked => { root.queue-remove(idx); } }
                             Text { text: trk.duration-str; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
                         }
                     }

@@ -28,6 +28,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> crossfeed-enabled: false;
     in property <float> balance-lr-db: 0.0;
     in-out property <string> autoeq-path: "";
+    in property <string> sleep-timer-label: "";
     in property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in property <string> pipe-api: "CPAL Shared";
     in property <string> pipe-out-rate: "—";
@@ -67,6 +68,8 @@ export component SettingsView inherits Rectangle {
     callback balance-step(int);
     callback import-autoeq(string);
     callback save-output-profile();
+    callback sleep-timer-start(int);
+    callback sleep-timer-end-of-track();
     callback open-audio-pipeline();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
@@ -660,6 +663,14 @@ export component SettingsView inherits Rectangle {
                                 spacing: 8px;
                                 SecondaryButton { icon: "tune"; label: Theme.is-english ? "Import AutoEQ .txt" : "Impor AutoEQ .txt"; clicked => { root.import-autoeq(autoeq-path); } }
                                 SecondaryButton { icon: "offline_pin"; label: Theme.is-english ? "Save output profile" : "Simpan profil output"; clicked => { root.save-output-profile(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { vertical-alignment: center; text: (Theme.is-english ? "Sleep timer" : "Sleep timer") + (sleep-timer-label != "" ? ": " + sleep-timer-label : ""); color: Theme.soft; font-size: 11.5px; }
+                                SecondaryButton { label: "15m"; clicked => { root.sleep-timer-start(15); } }
+                                SecondaryButton { label: "30m"; clicked => { root.sleep-timer-start(30); } }
+                                SecondaryButton { label: Theme.is-english ? "End track" : "Akhir lagu"; clicked => { root.sleep-timer-end-of-track(); } }
+                                SecondaryButton { label: Theme.is-english ? "Off" : "Mati"; clicked => { root.sleep-timer-start(0); } }
                             }
                         }
                     }

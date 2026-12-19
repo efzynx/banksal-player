@@ -109,6 +109,9 @@ export component MainWindow inherits Window {
     in-out property <bool> crossfeed-enabled: false;
     in-out property <float> balance-lr-db: 0.0;
     in-out property <string> autoeq-path: "";
+    in-out property <int> lyric-offset-ms: 0;
+    in-out property <string> sleep-timer-label: "";
+    in-out property <string> queue-playlist-name: "";
     in-out property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in-out property <string> bp-reason-text: "Nonaktif — menggunakan mixer audio OS";
     in-out property <string> pipe-src-rate: "—";
@@ -245,6 +248,15 @@ export component MainWindow inherits Window {
     callback balance-step(int);
     callback import-autoeq(string);
     callback save-output-profile();
+    callback queue-remove(int);
+    callback queue-move-up(int);
+    callback queue-move-down(int);
+    callback queue-clear-upcoming();
+    callback save-queue-playlist(string);
+    callback lyric-offset-step(int);
+    callback sleep-timer-start(int);
+    callback sleep-timer-end-of-track();
+    callback open-web-player();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
@@ -330,6 +342,7 @@ export component MainWindow inherits Window {
                 selected-playlist-name: root.selected-playlist-name;
                 collections-tab <=> root.collections-tab;
                 new-playlist-name <=> root.new-playlist-name;
+                queue-playlist-name <=> root.queue-playlist-name;
                 offline-tracks: root.offline-tracks;
                 offline-summary: root.offline-summary;
                 show-inspector: root.show-inspector;
@@ -350,6 +363,11 @@ export component MainWindow inherits Window {
                 select-playlist(id) => { root.select-playlist(id); }
                 create-playlist(name) => { root.create-playlist(name); }
                 delete-playlist(id) => { root.delete-playlist(id); }
+                queue-remove(i) => { root.queue-remove(i); }
+                queue-move-up(i) => { root.queue-move-up(i); }
+                queue-move-down(i) => { root.queue-move-down(i); }
+                queue-clear-upcoming => { root.queue-clear-upcoming(); }
+                save-queue-playlist(n) => { root.save-queue-playlist(n); }
             }
 
             if active-route == "settings" : SettingsView {
@@ -377,6 +395,7 @@ export component MainWindow inherits Window {
                 crossfeed-enabled <=> root.crossfeed-enabled;
                 balance-lr-db: root.balance-lr-db;
                 autoeq-path <=> root.autoeq-path;
+                sleep-timer-label: root.sleep-timer-label;
                 audio-pipeline-text: root.audio-pipeline-text;
                 pipe-api: root.pipe-api;
                 pipe-out-rate: root.pipe-out-rate;
@@ -415,6 +434,8 @@ export component MainWindow inherits Window {
                 balance-step(d) => { root.balance-step(d); }
                 import-autoeq(p) => { root.import-autoeq(p); }
                 save-output-profile => { root.save-output-profile(); }
+                sleep-timer-start(m) => { root.sleep-timer-start(m); }
+                sleep-timer-end-of-track => { root.sleep-timer-end-of-track(); }
                 open-audio-pipeline => {
                     root.turntable-spec-open = true;
                     root.now-open = true;
@@ -559,6 +580,8 @@ export component MainWindow inherits Window {
         queue-tracks: root.queue-tracks;
         lyric-lines: root.lyric-lines;
         plain-lyrics: root.plain-lyrics;
+        lyric-offset-ms: root.lyric-offset-ms;
+        sleep-timer-label: root.sleep-timer-label;
         lyrics-source: root.lyrics-source;
         active-lyric-index: root.active-lyric-index;
         close-player => { root.now-open = false; }
@@ -575,6 +598,8 @@ export component MainWindow inherits Window {
         play-queue-index(i) => { root.play-queue-index(i); }
         seek-ms(ms) => { root.seek-ms(ms); }
         switch-lyrics-source(src) => { root.switch-lyrics-source(src); }
+        lyric-offset-step(d) => { root.lyric-offset-step(d); }
+        open-web-player => { root.open-web-player(); }
         inspect-track(id) => { root.inspect-track(id); }
         inspect-current-track => { root.inspect-current-track(); }
     }

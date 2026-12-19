@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banksal_core::{
     audio::format_hz_khz,
@@ -122,6 +122,10 @@ struct AppState {
     vault_selected: HashSet<String>,
     user_can_download: bool,
     account_id: String,
+    lyric_offset_ms: i64,
+    sleep_deadline: Option<Instant>,
+    sleep_end_of_track: bool,
+    sleep_label: String,
 
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
@@ -208,6 +212,10 @@ impl AppState {
             vault_selected: HashSet::new(),
             user_can_download: true,
             account_id: String::new(),
+            lyric_offset_ms: 0,
+            sleep_deadline: None,
+            sleep_end_of_track: false,
+            sleep_label: String::new(),
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
@@ -1883,6 +1891,205 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let ui_w = ui.as_weak();
         let st = state.clone();
+        ui.on_queue_remove(move |idx| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let idx = idx.max(0) as usize;
+            if idx >= s.queue.len() {
+                return;
+            }
+            let cur = s.queue_index.unwrap_or(0);
+            s.queue.remove(idx);
+            if s.queue.is_empty() {
+                s.queue_index = None;
+            } else {
+                s.queue_index = Some(if idx < cur { cur - 1 } else { cur.min(s.queue.len() - 1) });
+            }
+            u.set_queue_tracks(build_track_model_indexed(&s, &s.queue, s.queue_index));
+            save_playback_session(&s);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_queue_move_up(move |idx| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let idx = idx.max(0) as usize;
+            if idx == 0 || idx >= s.queue.len() {
+                return;
+            }
+            s.queue.swap(idx, idx - 1);
+            if s.queue_index == Some(idx) {
+                s.queue_index = Some(idx - 1);
+            } else if s.queue_index == Some(idx - 1) {
+                s.queue_index = Some(idx);
+            }
+            u.set_queue_tracks(build_track_model_indexed(&s, &s.queue, s.queue_index));
+            save_playback_session(&s);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_queue_move_down(move |idx| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let idx = idx.max(0) as usize;
+            if idx + 1 >= s.queue.len() {
+                return;
+            }
+            s.queue.swap(idx, idx + 1);
+            if s.queue_index == Some(idx) {
+                s.queue_index = Some(idx + 1);
+            } else if s.queue_index == Some(idx + 1) {
+                s.queue_index = Some(idx);
+            }
+            u.set_queue_tracks(build_track_model_indexed(&s, &s.queue, s.queue_index));
+            save_playback_session(&s);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_queue_clear_upcoming(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            if let Some(cur) = s.queue_index {
+                s.queue.truncate(cur + 1);
+                u.set_queue_tracks(build_track_model_indexed(&s, &s.queue, s.queue_index));
+                save_playback_session(&s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_save_queue_playlist(move |name| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                u.set_status_text("Nama playlist wajib diisi.".into());
+                return;
+            }
+            let (cli, rt, tracks) = {
+                let s = st.borrow();
+                let Some(cli) = s.client.clone() else { return };
+                (cli, s.rt.clone(), s.queue.clone())
+            };
+            if tracks.is_empty() {
+                u.set_status_text("Antrean kosong.".into());
+                return;
+            }
+            rt.spawn(async move {
+                let res = async {
+                    let pl = cli.create_playlist(&name, "Disimpan dari antrean desktop").await?;
+                    for t in tracks {
+                        let _ = cli.add_track_to_playlist(&pl.id, &t.id).await;
+                    }
+                    Ok::<_, anyhow::Error>(pl)
+                }
+                .await
+                .map_err(|e| e.to_string());
+                post_ui(UiMsg::PlaylistCreated(res));
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_lyric_offset_step(move |delta| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let next = (s.lyric_offset_ms + delta as i64 * 100).clamp(-10_000, 10_000);
+            s.lyric_offset_ms = next;
+            if let Some(tid) = s.current_track().map(|t| t.id.clone()) {
+                let _ = s.store.set_lyric_offset_ms(&tid, next);
+            }
+            u.set_lyric_offset_ms(next as i32);
+            u.set_status_text(format!("Offset lirik: {} ms", next).into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_sleep_timer_start(move |minutes| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            if minutes <= 0 {
+                s.sleep_deadline = None;
+                s.sleep_end_of_track = false;
+                s.sleep_label.clear();
+                u.set_sleep_timer_label("".into());
+                u.set_status_text("Sleep timer dibatalkan.".into());
+            } else {
+                s.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes as u64 * 60));
+                s.sleep_end_of_track = false;
+                s.sleep_label = format!("{minutes} menit");
+                u.set_sleep_timer_label(s.sleep_label.clone().into());
+                u.set_status_text(format!("Sleep timer aktif: {minutes} menit.").into());
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_sleep_timer_end_of_track(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.sleep_deadline = None;
+            s.sleep_end_of_track = true;
+            s.sleep_label = "akhir lagu".into();
+            u.set_sleep_timer_label(s.sleep_label.clone().into());
+            u.set_status_text("Sleep timer: berhenti di akhir lagu.".into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_open_web_player(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let s = st.borrow();
+            let Some(track) = s.current_track() else {
+                u.set_status_text("Tidak ada lagu aktif untuk dibagikan.".into());
+                return;
+            };
+            let Some(acct) = s.store.active_account().ok().flatten() else { return };
+            let base = acct
+                .server_url
+                .replace("api.", "")
+                .trim_end_matches('/')
+                .to_string();
+            let url = format!("{base}/player?track={}", track.id);
+            let mut cmd = if cfg!(target_os = "windows") {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", "start", "", &url]);
+                c
+            } else if cfg!(target_os = "macos") {
+                let mut c = std::process::Command::new("open");
+                c.arg(&url);
+                c
+            } else {
+                let mut c = std::process::Command::new("xdg-open");
+                c.arg(&url);
+                c
+            };
+            let _ = cmd.spawn();
+            u.set_status_text(format!("Membuka web player: {url}").into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
         ui.on_eq_toggled(move |enabled| {
             let Some(u) = ui_w.upgrade() else { return };
             let mut s = st.borrow_mut();
@@ -2698,6 +2905,8 @@ fn start_queue_at_internal(
         s.last_active_lyric_idx = -1;
         let next_gen = s.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
         s.last_ended_gen = None;
+        s.lyric_offset_ms = s.store.get_lyric_offset_ms(&track.id).unwrap_or(0);
+        ui.set_lyric_offset_ms(s.lyric_offset_ms as i32);
         // Tandai audio Loading secara sinkron agar 60ms tick timer tidak salah baca status Ended lama
         s.audio.mark_loading();
         (
@@ -2970,6 +3179,10 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         s.last_media_track_id.clear();
         s.media_pos_ticks = 0;
         s.account_id.clear();
+        s.lyric_offset_ms = 0;
+        s.sleep_deadline = None;
+        s.sleep_end_of_track = false;
+        s.sleep_label.clear();
         s.profile = None;
         s.avatar = None;
 
@@ -3221,7 +3434,7 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             sync_os_media_playback(&mut st.borrow_mut(), snap.status, snap.position_ms);
         }
 
-        let s = st.borrow();
+        let mut s = st.borrow_mut();
         let dur_ms = snap.duration_ms.max(
             s.current_track()
                 .map(|t| t.duration_ms.max(0) as u64)
@@ -3238,9 +3451,10 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         });
         u.set_disc_angle_deg(s.disc_angle);
         let lyric_update = if !s.lyrics.is_empty() {
-            let active_idx = find_active_lyric_index(&s.lyrics, snap.position_ms as i64);
+            let lyric_pos = (snap.position_ms as i64 + s.lyric_offset_ms).max(0);
+            let active_idx = find_active_lyric_index(&s.lyrics, lyric_pos);
             if active_idx != s.last_active_lyric_idx {
-                Some(build_lyric_model_with_active(&s.lyrics, snap.position_ms as i64))
+                Some(build_lyric_model_with_active(&s.lyrics, lyric_pos))
             } else {
                 None
             }
@@ -3249,6 +3463,20 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         };
         if let Some(err) = snap.last_error {
             u.set_status_text(err.into());
+        }
+        let sleep_expired = s
+            .sleep_deadline
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false);
+        let sleep_end_now = s.sleep_end_of_track && snap.status == PlaybackStatus::Ended;
+        if sleep_expired || sleep_end_now {
+            s.audio.pause();
+            s.sleep_deadline = None;
+            s.sleep_end_of_track = false;
+            s.sleep_label.clear();
+            u.set_playing(false);
+            u.set_sleep_timer_label("".into());
+            u.set_status_text("Sleep timer selesai — pemutaran dijeda.".into());
         }
         let should_save = snap.status == PlaybackStatus::Playing && s.media_pos_ticks % 80 == 0;
         drop(s);
@@ -3263,8 +3491,19 @@ fn start_ui_tick_timer(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         }
 
         if should_advance {
+            let stop_for_sleep = st.borrow().sleep_end_of_track;
             save_playback_session(&st.borrow());
-            advance_queue(&u, &st, 1);
+            if stop_for_sleep {
+                let mut s = st.borrow_mut();
+                s.audio.pause();
+                s.sleep_end_of_track = false;
+                s.sleep_label.clear();
+                u.set_playing(false);
+                u.set_sleep_timer_label("".into());
+                u.set_status_text("Sleep timer selesai di akhir lagu.".into());
+            } else {
+                advance_queue(&u, &st, 1);
+            }
         }
     });
     std::mem::forget(timer);
@@ -3343,6 +3582,8 @@ fn sync_settings_to_ui(ui: &MainWindow, state: &AppState) {
         state.settings.eq_preset.to_uppercase().replace('_', " ").into(),
     );
     ui.set_peq_profile_name(state.settings.peq_profile_name.clone().into());
+    ui.set_lyric_offset_ms(state.lyric_offset_ms as i32);
+    ui.set_sleep_timer_label(state.sleep_label.clone().into());
     ui.set_crossfeed_enabled(state.settings.crossfeed_enabled);
     ui.set_balance_lr_db(state.settings.balance_lr_db);
     ui.set_spin_disc(state.settings.spin_disc);
