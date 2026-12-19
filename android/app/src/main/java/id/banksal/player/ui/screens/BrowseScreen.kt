@@ -52,6 +52,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -1092,6 +1095,31 @@ private fun DetailTrackListCard(
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val context = LocalContext.current
+                val detailStrings = BanksalTheme.strings
+                if (detail.tracks.isNotEmpty()) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = detailStrings.shareM3uDesc,
+                        onClick = {
+                            val m3u = buildString {
+                                appendLine("#EXTM3U")
+                                detail.tracks.forEach { t ->
+                                    val durSec = ((if (t.durationMs > 0L) t.durationMs else t.duration) / 1000L).coerceAtLeast(0L)
+                                    appendLine("#EXTINF:$durSec,${t.artist.ifBlank { "Unknown" }} - ${t.title}")
+                                    appendLine(t.title)
+                                }
+                            }
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "audio/x-mpegurl"
+                                putExtra(Intent.EXTRA_SUBJECT, "Playlist ${detail.title}")
+                                putExtra(Intent.EXTRA_TEXT, m3u)
+                            }
+                            context.startActivity(Intent.createChooser(send, detailStrings.shareM3uChooser))
+                        },
+                        size = 34.dp,
                     )
                 }
                 val hasDownloadable = detail.tracks.any { !it.id.startsWith("local::") && !cachedIds.contains(it.id) }

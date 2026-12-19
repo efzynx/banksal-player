@@ -26,8 +26,10 @@ object OfflineMusicStorage {
     }
 
     fun createBatteryOptimizationIntent(context: Context): Intent {
-        return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:${context.packageName}")
+        // Buka daftar optimasi baterai sistem (tanpa izin REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+        // yang dibatasi kebijakan Play Store).
+        return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 

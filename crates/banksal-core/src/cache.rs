@@ -8,8 +8,8 @@ use directories::{ProjectDirs, UserDirs};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::models::{
-    AppSettings, CachedTrackEntry, LyricLine, OutputDeviceProfile, PlayerTrack, SavedAccount,
-    TrackMetaOverride,
+    AppSettings, CachedTrackEntry, LyricLine, OutputDeviceProfile, PlaybackSessionSnapshot,
+    PlayerTrack, SavedAccount, TrackMetaOverride, TrackProgress,
 };
 
 /// Penyimpanan lokal SQLite + folder cache audio/cover offline (`banksal-core`).
@@ -99,6 +99,23 @@ impl LocalStore {
                  album TEXT NOT NULL,
                  track_no INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS playback_session (
+                 account_id TEXT PRIMARY KEY,
+                 queue_json TEXT NOT NULL,
+                 current_index INTEGER NOT NULL DEFAULT 0,
+                 position_ms INTEGER NOT NULL DEFAULT 0,
+                 shuffle_on INTEGER NOT NULL DEFAULT 0,
+                 repeat_on INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS track_progress (
+                 account_id TEXT NOT NULL,
+                 track_key TEXT NOT NULL,
+                 position_ms INTEGER NOT NULL DEFAULT 0,
+                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, track_key)
              );",
         )?;
 
@@ -421,6 +438,175 @@ impl LocalStore {
         Ok((cnt.max(0) as usize, sum))
     }
 
+    // ── Persistensi sesi pemutaran & resume posisi (Fase 13) ─────────────────
+
+    /// Menyimpan snapshot antrean/posisi terkini untuk akun aktif (satu baris per akun).
+    pub fn save_playback_session(&self, account_id: &str, session: &PlaybackSessionSnapshot) -> Result<()> {
+        let now = now_epoch();
+        let queue_json = serde_json::to_string(&session.queue)?;
+        let idx = if session.queue.is_empty() {
+            0
+        } else {
+            session.current_index.min(session.queue.len() - 1)
+        };
+        let conn = self.conn.lock().expect("lock store");
+        if session.queue.is_empty() {
+            conn.execute("DELETE FROM playback_session WHERE account_id = ?1", params![account_id])?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO playback_session(account_id, queue_json, current_index, position_ms, shuffle_on, repeat_on, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(account_id) DO UPDATE SET
+               queue_json = excluded.queue_json,
+               current_index = excluded.current_index,
+               position_ms = excluded.position_ms,
+               shuffle_on = excluded.shuffle_on,
+               repeat_on = excluded.repeat_on,
+               updated_at = excluded.updated_at",
+            params![
+                account_id,
+                queue_json,
+                idx as i64,
+                session.position_ms.min(i64::MAX as u64) as i64,
+                if session.shuffle_on { 1 } else { 0 },
+                if session.repeat_on { 1 } else { 0 },
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Memuat snapshot sesi pemutaran milik akun (None bila belum ada / kosong).
+    pub fn load_playback_session(&self, account_id: &str) -> Result<Option<PlaybackSessionSnapshot>> {
+        let conn = self.conn.lock().expect("lock store");
+        let row: Option<(String, i64, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT queue_json, current_index, position_ms, shuffle_on, repeat_on, updated_at
+                 FROM playback_session WHERE account_id = ?1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        let Some((queue_json, idx, pos, shuffle, repeat, updated_at)) = row else {
+            return Ok(None);
+        };
+        let queue: Vec<PlayerTrack> = serde_json::from_str(&queue_json).unwrap_or_default();
+        if queue.is_empty() {
+            return Ok(None);
+        }
+        let current_index = (idx.max(0) as usize).min(queue.len() - 1);
+        Ok(Some(PlaybackSessionSnapshot {
+            queue,
+            current_index,
+            position_ms: pos.max(0) as u64,
+            shuffle_on: shuffle != 0,
+            repeat_on: repeat != 0,
+            updated_at,
+        }))
+    }
+
+    /// Menghapus sesi pemutaran tersimpan untuk satu akun.
+    pub fn clear_playback_session(&self, account_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM playback_session WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        Ok(())
+    }
+
+    /// Menghapus seluruh state pemutaran (sesi + progres track) milik satu akun.
+    pub fn clear_all_playback_state(&self, account_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM playback_session WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        conn.execute(
+            "DELETE FROM track_progress WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        Ok(())
+    }
+
+    /// Menyimpan posisi terakhir sebuah track untuk resume per lagu.
+    pub fn set_track_progress(
+        &self,
+        account_id: &str,
+        track_key: &str,
+        position_ms: u64,
+        duration_ms: i64,
+    ) -> Result<()> {
+        if track_key.trim().is_empty() {
+            return Ok(());
+        }
+        let now = now_epoch();
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO track_progress(account_id, track_key, position_ms, duration_ms, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, track_key) DO UPDATE SET
+               position_ms = excluded.position_ms,
+               duration_ms = excluded.duration_ms,
+               updated_at = excluded.updated_at",
+            params![
+                account_id,
+                track_key,
+                position_ms.min(i64::MAX as u64) as i64,
+                duration_ms.max(0),
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Mengambil posisi terakhir sebuah track milik akun (None bila tidak ada).
+    pub fn get_track_progress(&self, account_id: &str, track_key: &str) -> Result<Option<TrackProgress>> {
+        let conn = self.conn.lock().expect("lock store");
+        let row: Option<(i64, i64, i64)> = conn
+            .query_row(
+                "SELECT position_ms, duration_ms, updated_at FROM track_progress
+                 WHERE account_id = ?1 AND track_key = ?2",
+                params![account_id, track_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(pos, dur, updated_at)| TrackProgress {
+            track_key: track_key.to_string(),
+            position_ms: pos.max(0) as u64,
+            duration_ms: dur.max(0),
+            updated_at,
+        }))
+    }
+
+    /// Menghapus progres satu track (mis. setelah lagu selesai diputar).
+    pub fn clear_track_progress(&self, account_id: &str, track_key: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM track_progress WHERE account_id = ?1 AND track_key = ?2",
+            params![account_id, track_key],
+        )?;
+        Ok(())
+    }
+
+    /// Membatasi jumlah baris progres per akun (menyisakan `max_rows` terbaru).
+    pub fn prune_track_progress(&self, account_id: &str, max_rows: usize) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM track_progress
+             WHERE account_id = ?1
+               AND track_key NOT IN (
+                 SELECT track_key FROM track_progress
+                 WHERE account_id = ?1
+                 ORDER BY updated_at DESC, track_key ASC
+                 LIMIT ?2
+               )",
+            params![account_id, max_rows.max(1) as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn read_or_write_cover(&self, cover_hash: &str, bytes: Option<&[u8]>) -> Result<Option<PathBuf>> {
         let safe_hash: String = cover_hash
             .chars()
@@ -704,6 +890,94 @@ mod tests {
 
         store.clear_audio_cache().unwrap();
         assert_eq!(store.cache_total_bytes().unwrap(), (0, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playback_session_and_track_progress_roundtrip_and_account_isolation() {
+        let dir = temp_dir();
+        let store = LocalStore::open_in(&dir).unwrap();
+
+        let mk = |id: &str| PlayerTrack {
+            id: id.into(),
+            title: format!("Track {id}"),
+            artist: "Artis".into(),
+            album: "Album".into(),
+            codec: "flac".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        };
+
+        // Belum ada sesi
+        assert!(store.load_playback_session("akun-a").unwrap().is_none());
+
+        let session = PlaybackSessionSnapshot {
+            queue: vec![mk("t1"), mk("t2"), mk("t3")],
+            current_index: 1,
+            position_ms: 42_500,
+            shuffle_on: true,
+            repeat_on: false,
+            updated_at: 0,
+        };
+        store.save_playback_session("akun-a", &session).unwrap();
+        let loaded = store.load_playback_session("akun-a").unwrap().unwrap();
+        assert_eq!(loaded.queue.len(), 3);
+        assert_eq!(loaded.queue[1].id, "t2");
+        assert_eq!(loaded.current_index, 1);
+        assert_eq!(loaded.position_ms, 42_500);
+        assert!(loaded.shuffle_on);
+        assert!(!loaded.repeat_on);
+        assert!(loaded.updated_at > 0);
+
+        // Index di luar batas dijepit saat simpan
+        let mut overflow = session.clone();
+        overflow.current_index = 99;
+        store.save_playback_session("akun-a", &overflow).unwrap();
+        let loaded = store.load_playback_session("akun-a").unwrap().unwrap();
+        assert_eq!(loaded.current_index, 2);
+
+        // Antrean kosong menghapus sesi
+        let empty = PlaybackSessionSnapshot::default();
+        store.save_playback_session("akun-a", &empty).unwrap();
+        assert!(store.load_playback_session("akun-a").unwrap().is_none());
+
+        // Isolasi akun
+        store.save_playback_session("akun-a", &session).unwrap();
+        store.save_playback_session("akun-b", &session).unwrap();
+        store.clear_playback_session("akun-b").unwrap();
+        assert!(store.load_playback_session("akun-a").unwrap().is_some());
+        assert!(store.load_playback_session("akun-b").unwrap().is_none());
+
+        // Progres per track
+        assert!(store.get_track_progress("akun-a", "t1").unwrap().is_none());
+        store.set_track_progress("akun-a", "t1", 63_000, 180_000).unwrap();
+        let prog = store.get_track_progress("akun-a", "t1").unwrap().unwrap();
+        assert_eq!(prog.position_ms, 63_000);
+        assert_eq!(prog.duration_ms, 180_000);
+        assert!(store.get_track_progress("akun-b", "t1").unwrap().is_none());
+        store.clear_track_progress("akun-a", "t1").unwrap();
+        assert!(store.get_track_progress("akun-a", "t1").unwrap().is_none());
+
+        // Pruning membatasi jumlah baris per akun
+        for i in 0..6 {
+            store.set_track_progress("akun-a", &format!("k{i}"), (i + 1) * 1000, 60_000).unwrap();
+        }
+        store.prune_track_progress("akun-a", 3).unwrap();
+        let remaining = 6 - (0..6)
+            .filter(|i| store.get_track_progress("akun-a", &format!("k{i}")).unwrap().is_none())
+            .count();
+        assert_eq!(remaining, 3);
+
+        // clear_all menghapus sesi + progres akun tersebut saja
+        store.save_playback_session("akun-a", &session).unwrap();
+        store.save_playback_session("akun-b", &session).unwrap();
+        store.set_track_progress("akun-b", "t1", 10_000, 180_000).unwrap();
+        store.clear_all_playback_state("akun-a").unwrap();
+        assert!(store.load_playback_session("akun-a").unwrap().is_none());
+        assert!(store.get_track_progress("akun-a", "k5").unwrap().is_none());
+        assert!(store.load_playback_session("akun-b").unwrap().is_some());
+        assert!(store.get_track_progress("akun-b", "t1").unwrap().is_some());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

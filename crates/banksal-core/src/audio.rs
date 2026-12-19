@@ -109,6 +109,9 @@ pub struct AudioSnapshot {
     pub output_device: String,
     pub replay_gain_status: String,
     pub dsp_fx_status: String,
+    pub stream_buffered_ahead_ms: u64,
+    pub stream_from_cache: bool,
+    pub stream_range_supported: bool,
     pub last_error: Option<String>,
 }
 
@@ -178,7 +181,12 @@ impl AudioSnapshot {
 #[derive(Debug, Clone)]
 pub enum AudioInput {
     LocalFile { path: PathBuf, codec_hint: String },
-    HttpUrl { url: String, codec_hint: String },
+    HttpUrl {
+        url: String,
+        codec_hint: String,
+        /// Estimasi byte/detik track untuk menghitung jendela prefetch (default ~150 KB/s).
+        expected_bytes_per_sec: Option<u64>,
+    },
 }
 
 enum EngineCmd {
@@ -249,6 +257,11 @@ pub(crate) struct SharedState {
     preloaded_next: Mutex<Option<PreloadedDecoder>>,
     gapless_transitions: AtomicU64,
     temp_dir: Mutex<PathBuf>,
+    stream_cache_prefetch_secs: AtomicU32,
+    stream_cache_max_mb: AtomicU32,
+    stream_cache_enabled: AtomicBool,
+    stream_cache_account: Mutex<String>,
+    pub(crate) stream_status: Arc<crate::stream_cache::StreamCacheStatus>,
 }
 
 struct PreloadedDecoder {
@@ -318,6 +331,11 @@ impl SharedState {
             preloaded_next: Mutex::new(None),
             gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
+            stream_cache_prefetch_secs: AtomicU32::new(6),
+            stream_cache_max_mb: AtomicU32::new(512),
+            stream_cache_enabled: AtomicBool::new(true),
+            stream_cache_account: Mutex::new("local".to_string()),
+            stream_status: Arc::new(crate::stream_cache::StreamCacheStatus::default()),
         }
     }
 
@@ -694,6 +712,66 @@ impl AudioEngine {
         }
     }
 
+    pub fn set_stream_cache_prefetch_secs(&self, secs: u32) {
+        self.shared
+            .stream_cache_prefetch_secs
+            .store(secs.clamp(2, 30), Ordering::Relaxed);
+    }
+
+    pub fn set_stream_cache_max_mb(&self, mb: u32) {
+        self.shared
+            .stream_cache_max_mb
+            .store(mb.clamp(32, 4096), Ordering::Relaxed);
+    }
+
+    pub fn set_stream_cache_enabled(&self, enabled: bool) {
+        self.shared
+            .stream_cache_enabled
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_stream_cache_account(&self, account: &str) {
+        if let Ok(mut guard) = self.shared.stream_cache_account.lock() {
+            *guard = account.trim().to_string();
+        }
+    }
+
+    fn stream_cache_base_dir(&self) -> PathBuf {
+        self.shared
+            .temp_dir
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| std::env::temp_dir())
+    }
+
+    pub fn stream_cache_stats(&self) -> crate::stream_cache::StreamCacheStats {
+        let base = self.stream_cache_base_dir();
+        let account = self
+            .shared
+            .stream_cache_account
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "local".to_string());
+        let max_mb = self.shared.stream_cache_max_mb.load(Ordering::Relaxed);
+        crate::stream_cache::cache_stats(&base, &account, max_mb)
+    }
+
+    pub fn clear_stream_cache(&self) -> anyhow::Result<()> {
+        let base = self.stream_cache_base_dir();
+        let account = self
+            .shared
+            .stream_cache_account
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "local".to_string());
+        crate::stream_cache::clear_cache(&base, Some(&account))
+    }
+
+    pub fn clear_stream_cache_for_account(&self, account: &str) -> anyhow::Result<()> {
+        let base = self.stream_cache_base_dir();
+        crate::stream_cache::clear_cache(&base, Some(account))
+    }
+
     pub fn set_eq_config(&self, cfg: EqConfig) {
         if let Ok(mut guard) = self.shared.eq_config.lock() {
             *guard = cfg;
@@ -917,6 +995,17 @@ impl AudioEngine {
                 .unwrap_or_default(),
             replay_gain_status,
             dsp_fx_status,
+            stream_buffered_ahead_ms: self
+                .shared
+                .stream_status
+                .buffered_ahead_ms
+                .load(Ordering::Relaxed),
+            stream_from_cache: self.shared.stream_status.from_cache.load(Ordering::Relaxed),
+            stream_range_supported: self
+                .shared
+                .stream_status
+                .range_supported
+                .load(Ordering::Relaxed),
             last_error: self.shared.last_error.lock().ok().and_then(|g| g.clone()),
         }
     }
@@ -1432,14 +1521,44 @@ fn open_preloaded_decoder(
             };
             (Box::new(file), chosen)
         }
-        AudioInput::HttpUrl { url, codec_hint } => {
+        AudioInput::HttpUrl {
+            url,
+            codec_hint,
+            expected_bytes_per_sec,
+        } => {
             let tmp_dir = shared
                 .temp_dir
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| std::env::temp_dir());
-            let src = ProgressiveHttpSource::open(url, tmp_dir)?;
-            (Box::new(src), codec_hint)
+            let enabled = shared.stream_cache_enabled.load(Ordering::Relaxed);
+            let src: Box<dyn MediaSource> = if enabled {
+                let config = crate::stream_cache::StreamCacheConfig {
+                    base_dir: tmp_dir.clone(),
+                    prefetch_secs: shared.stream_cache_prefetch_secs.load(Ordering::Relaxed),
+                    max_cache_mb: shared.stream_cache_max_mb.load(Ordering::Relaxed),
+                    account: shared
+                        .stream_cache_account
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "local".to_string()),
+                };
+                match crate::stream_cache::open_cached_source(
+                    &url,
+                    &config,
+                    expected_bytes_per_sec,
+                    shared.stream_status.clone(),
+                ) {
+                    Ok(cached) => cached,
+                    Err(err) => {
+                        tracing::warn!("gagal membuka cache stream, fallback progresif: {err}");
+                        Box::new(ProgressiveHttpSource::open(url, tmp_dir)?)
+                    }
+                }
+            } else {
+                Box::new(ProgressiveHttpSource::open(url, tmp_dir)?)
+            };
+            (src, codec_hint)
         }
     };
 
@@ -1556,6 +1675,7 @@ fn start_playback(
     if let Ok(mut guard) = shared.preloaded_next.lock() {
         *guard = None;
     }
+    shared.stream_status.reset();
     let pre = open_preloaded_decoder(input, shared)?;
     start_playback_from_preloaded(
         pre,
