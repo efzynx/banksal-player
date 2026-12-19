@@ -2,6 +2,7 @@ package id.banksal.player.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +29,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -172,11 +170,18 @@ fun LoginScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
-                            IconButton(onClick = { showSecret = !showSecret }) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showSecret = !showSecret },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                     contentDescription = null,
                                     tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         },
@@ -207,11 +212,18 @@ fun LoginScreen(
                         label = str.loginTokenLabel,
                         visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
-                            IconButton(onClick = { showSecret = !showSecret }) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showSecret = !showSecret },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                     contentDescription = null,
                                     tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         },
@@ -246,7 +258,7 @@ fun LoginScreen(
                 if (!statusMessage.isNullOrBlank()) {
                     Text(
                         text = statusMessage,
-                        color = c.error,
+                        color = c.soft,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )
@@ -302,10 +314,11 @@ private fun LoginField(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.lowest)
                         .border(1.5.dp, if (focused) c.accent else c.borderSolid, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(modifier = Modifier.weight(1f)) {

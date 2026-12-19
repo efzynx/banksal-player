@@ -466,6 +466,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     avatarBusy = false,
                     passwordBusy = false,
                     vaultBulkBusy = false,
+                    statusMessage = null,
                 )
             }
         }
