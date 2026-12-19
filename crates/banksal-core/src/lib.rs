@@ -11,9 +11,11 @@ pub(crate) mod linux_alsa;
 pub mod local_music;
 pub mod lyrics;
 pub mod models;
+pub mod stream_cache;
 pub(crate) mod uac_descriptors;
 
 pub use audio::{AudioEngine, AudioInput, AudioSnapshot, ChannelMode, PlaybackStatus};
 pub use cache::LocalStore;
 pub use client::{ApiError, BanksalClient};
+pub use stream_cache::{StreamCacheStats, StreamCacheStatus};
 pub use models::*;

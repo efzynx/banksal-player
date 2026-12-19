@@ -6,14 +6,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use banksal_core::{
     AlbumSummary, AppSettings, ArtistSummary, AudioEngine, AudioInput, AudioSnapshot,
     BanksalClient, CachedTrackEntry, DacDeviceInfo, LocalStore, LyricLine, OutputDeviceProfile,
-    PlaybackStatus, PlayerTrack, PlaylistDetailResponse, PlaylistSummary, SavedAccount,
-    TrackMetaOverride, VaultQuota,
+    PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistDetailResponse, PlaylistSummary,
+    SavedAccount, TrackMetaOverride, VaultQuota,
 };
 use serde::Serialize;
 
@@ -94,9 +94,14 @@ struct PlaybackState {
     preloaded_for_gen: Option<u64>,
     preloaded_next_idx: Option<usize>,
     last_gapless_count: u64,
+    /// Posisi yang dipulihkan dari sesi tersimpan (ditampilkan saat player belum aktif).
+    restored_position_ms: Option<u64>,
+    /// Posisi hasil resume per-lagu yang diterapkan saat track dimulai (untuk indikator UI).
+    resume_applied_ms: Option<u64>,
 }
 
 static CORE: OnceLock<Arc<MobileCore>> = OnceLock::new();
+static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
 
 #[derive(Serialize)]
 struct ApiEnvelope<T: Serialize> {
@@ -176,11 +181,41 @@ struct PlayerStatePayload {
     quality_label: String,
     is_hires: bool,
     spec_detail: String,
+    resume_applied_ms: Option<u64>,
+}
+
+#[derive(Serialize, Default)]
+struct TrackProgressPayload {
+    position_ms: u64,
+    duration_ms: i64,
+    updated_at: i64,
 }
 
 // ── Logika Core (Platform-Independent, dapat diuji via `cargo test`) ────────
 
 pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
+    let _ = PANIC_HOOK_INSTALLED.get_or_init(|| {
+        let crash_dir = data_dir.join("crash");
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let payload = info.payload();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(|v| v.as_str()))
+                .unwrap_or("panic");
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_default();
+            let _ = std::fs::create_dir_all(&crash_dir);
+            let _ = std::fs::write(
+                crash_dir.join("rust_panic.txt"),
+                format!("Rust panic: {msg}\nLokasi: {loc}\n"),
+            );
+            prev(info);
+        }));
+    });
     let tmp_dir = data_dir.join("tmp");
     let _ = std::fs::create_dir_all(&tmp_dir);
     unsafe {
@@ -231,6 +266,17 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
         }
     }
 
+    {
+        let acct_tag = core
+            .account
+            .lock()
+            .ok()
+            .and_then(|a| a.as_ref().map(|x| x.id.clone()))
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| "local".to_string());
+        core.audio.set_stream_cache_account(&acct_tag);
+    }
+
     Ok(ok_json(InitPayload {
         version: env!("CARGO_PKG_VERSION").to_string(),
         settings,
@@ -251,6 +297,9 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
     audio.set_replay_gain_mode(&s.replay_gain_mode);
     audio.set_replay_gain_bypass_bit_perfect(s.replay_gain_bypass_bit_perfect);
     audio.set_crossfade_secs(s.crossfade_secs);
+    audio.set_stream_cache_prefetch_secs(s.stream_prefetch_secs);
+    audio.set_stream_cache_max_mb(s.stream_cache_max_mb);
+    audio.set_stream_cache_enabled(s.stream_cache_enabled);
     audio.set_eq_config(banksal_core::eq::EqConfig {
         enabled: s.eq_enabled,
         mode: s.eq_mode.clone(),
@@ -265,6 +314,22 @@ fn apply_audio_settings(audio: &AudioEngine, s: &AppSettings) {
 }
 
 fn reset_playback_for_account_change(core: &Arc<MobileCore>) {
+    // Isolasi akun: hapus state pemutaran tersimpan milik akun lama (sesi + progres track).
+    let mut stale_ids: Vec<String> = Vec::new();
+    if let Some(acct) = core.account.lock().unwrap().as_ref() {
+        if !acct.id.trim().is_empty() {
+            stale_ids.push(acct.id.clone());
+        }
+    }
+    if let Ok(Some(acct)) = core.store.active_account() {
+        if !acct.id.trim().is_empty() && !stale_ids.contains(&acct.id) {
+            stale_ids.push(acct.id);
+        }
+    }
+    for id in stale_ids {
+        let _ = core.store.clear_all_playback_state(&id);
+        let _ = core.audio.clear_stream_cache_for_account(&id);
+    }
     core.audio.clear_next();
     core.audio.stop_and_release_sync();
     let mut pb = core.playback.lock().unwrap();
@@ -276,7 +341,173 @@ fn reset_playback_for_account_change(core: &Arc<MobileCore>) {
     pb.released_resume_pos_ms = None;
     pb.preloaded_for_gen = None;
     pb.preloaded_next_idx = None;
+    pb.restored_position_ms = None;
+    pb.resume_applied_ms = None;
     pb.last_gapless_count = core.audio.gapless_transitions();
+}
+
+/// ID akun aktif untuk meng-key sesi pemutaran & progres track.
+fn current_account_id(core: &MobileCore) -> String {
+    core.account
+        .lock()
+        .ok()
+        .and_then(|a| a.as_ref().map(|x| x.id.clone()))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "local".to_string())
+}
+
+/// Codec yang diklasifikasikan lossless oleh API tetapi belum dapat didecode build ini.
+fn unsupported_codec_reason(track: &PlayerTrack) -> Option<&'static str> {
+    let codec = track.codec.trim().to_ascii_lowercase();
+    if matches!(codec.as_str(), "dsd" | "dsf" | "dff") {
+        return Some("Format DSD/DSF belum didukung pemutar ini");
+    }
+    if codec == "opus" {
+        return Some("Codec Opus belum didukung build ini");
+    }
+    None
+}
+
+/// Estimasi byte/detik track untuk jendela prefetch cache streaming.
+fn estimate_track_bytes_per_sec(track: &PlayerTrack) -> Option<u64> {
+    if track.size_bytes > 0 && track.duration_ms > 0 {
+        return Some(((track.size_bytes as u64) * 1000 / (track.duration_ms as u64)).max(1));
+    }
+    let codec = track.codec.trim().to_ascii_lowercase();
+    let lossless = codec.is_empty()
+        || matches!(
+            codec.as_str(),
+            "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+        );
+    if !lossless {
+        return Some(32_000);
+    }
+    let rate = track.sample_rate.max(44_100) as u64;
+    let bits = track.bit_depth.max(16) as u64;
+    let ch = track.channels.max(1) as u64;
+    let uncompressed = rate.saturating_mul(bits).saturating_mul(ch) / 8;
+    Some((uncompressed * 60 / 100).max(1))
+}
+
+/// Key stabil untuk progres per track (id track, atau judul|artis untuk track tanpa id).
+fn track_progress_key(track: &PlayerTrack) -> String {
+    if !track.id.trim().is_empty() {
+        track.id.clone()
+    } else {
+        format!("{}|{}", track.title.trim(), track.artist.trim())
+    }
+}
+
+fn effective_position_ms(core: &MobileCore) -> u64 {
+    let snap = core.audio.snapshot();
+    if snap.status == PlaybackStatus::Stopped {
+        if let Ok(pb) = core.playback.lock() {
+            if let Some(pos) = pb.restored_position_ms {
+                return pos;
+            }
+        }
+    }
+    snap.position_ms
+}
+
+/// Menyimpan snapshot antrean, indeks, posisi, dan mode ke SQLite (di-key akun aktif).
+fn save_session_now(core: &MobileCore, position_ms: Option<u64>) {
+    let (queue, index, shuffle_on, repeat_on) = {
+        let pb = core.playback.lock().unwrap();
+        (
+            pb.queue.clone(),
+            pb.queue_index,
+            pb.shuffle_on,
+            pb.repeat_on,
+        )
+    };
+    let Some(idx) = index else {
+        return;
+    };
+    if queue.is_empty() {
+        return;
+    }
+    let pos = position_ms.unwrap_or_else(|| effective_position_ms(core));
+    let account_id = current_account_id(core);
+    let snapshot = PlaybackSessionSnapshot {
+        queue,
+        current_index: idx,
+        position_ms: pos,
+        shuffle_on,
+        repeat_on,
+        updated_at: 0,
+    };
+    let _ = core.store.save_playback_session(&account_id, &snapshot);
+}
+
+fn save_track_progress_now(core: &MobileCore, track: &PlayerTrack, pos_ms: u64, ended: bool) {
+    let key = track_progress_key(track);
+    if key.trim().is_empty() {
+        return;
+    }
+    let account_id = current_account_id(core);
+    let dur_ms = track.duration_ms.max(0);
+    let finished = ended || (dur_ms > 0 && pos_ms.saturating_add(3_000) >= dur_ms as u64);
+    if finished {
+        let _ = core.store.clear_track_progress(&account_id, &key);
+        return;
+    }
+    if pos_ms < 1_000 {
+        return;
+    }
+    let _ = core.store.set_track_progress(&account_id, &key, pos_ms, dur_ms);
+    let _ = core.store.prune_track_progress(&account_id, 500);
+}
+
+fn save_current_track_progress(core: &MobileCore, pos_override: Option<u64>, ended: bool) {
+    let track = {
+        let pb = core.playback.lock().unwrap();
+        pb.queue_index.and_then(|i| pb.queue.get(i).cloned())
+    };
+    let Some(track) = track else {
+        return;
+    };
+    let snap = core.audio.snapshot();
+    let pos = pos_override.unwrap_or(snap.position_ms);
+    let is_ended = ended || snap.status == PlaybackStatus::Ended;
+    save_track_progress_now(core, &track, pos, is_ended);
+}
+
+/// Syarat resume per-lagu: posisi > 5 detik dan tidak berada di 10 detik terakhir.
+fn auto_resume_eligible(pos_ms: u64, dur_ms: u64) -> bool {
+    if pos_ms <= 5_000 {
+        return false;
+    }
+    if dur_ms > 0 && pos_ms >= dur_ms.saturating_sub(10_000) {
+        return false;
+    }
+    true
+}
+
+/// Mengembalikan posisi resume per-track bila memenuhi syarat (5..durasi-10 detik).
+fn maybe_resume_pos(core: &MobileCore, track: &PlayerTrack) -> Option<u64> {
+    let remember = core
+        .settings
+        .lock()
+        .ok()
+        .map(|s| s.remember_track_position)
+        .unwrap_or(true);
+    if !remember {
+        return None;
+    }
+    let account_id = current_account_id(core);
+    let key = track_progress_key(track);
+    let prog = core.store.get_track_progress(&account_id, &key).ok().flatten()?;
+    let pos = prog.position_ms;
+    let dur = if track.duration_ms > 0 {
+        track.duration_ms as u64
+    } else {
+        prog.duration_ms.max(0) as u64
+    };
+    if !auto_resume_eligible(pos, dur) {
+        return None;
+    }
+    Some(pos)
 }
 
 fn build_shuffle_order(len: usize, anchor_idx: usize, seed: u64) -> Vec<usize> {
@@ -351,22 +582,27 @@ fn resolve_next_queue_index(
 fn spawn_background_supervisor(core: Arc<MobileCore>) {
     let _ = std::thread::Builder::new()
         .name("banksal-mobile-supervisor".into())
-        .spawn(move || loop {
+        .spawn(move || {
+            let mut last_session_save = Instant::now();
+            loop {
             std::thread::sleep(Duration::from_millis(350));
 
             // 1. Deteksi apakah True Gapless 0 ms baru saja memindahkan dekoder ke track berikutnya
             let gapless_now = core.audio.gapless_transitions();
-            let gapless_switched_track: Option<PlayerTrack> = {
+            let gapless_switch: Option<(Option<PlayerTrack>, PlayerTrack)> = {
                 let mut pb = core.playback.lock().unwrap();
                 if gapless_now > pb.last_gapless_count {
                     pb.last_gapless_count = gapless_now;
                     if let Some(nxt) = pb.preloaded_next_idx.take() {
                         if nxt < pb.queue.len() {
+                            let prev = pb.queue_index.and_then(|i| pb.queue.get(i).cloned());
                             pb.queue_index = Some(nxt);
                             pb.generation = pb.generation.wrapping_add(1);
                             pb.last_ended_gen = None;
                             pb.preloaded_for_gen = None;
-                            Some(pb.queue[nxt].clone())
+                            pb.restored_position_ms = None;
+                            pb.resume_applied_ms = None;
+                            Some((prev, pb.queue[nxt].clone()))
                         } else {
                             None
                         }
@@ -377,7 +613,11 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                     None
                 }
             };
-            if let Some(trk) = gapless_switched_track {
+            if let Some((prev_track, trk)) = gapless_switch {
+                if let Some(prev) = prev_track {
+                    save_track_progress_now(&core, &prev, 0, true);
+                }
+                save_session_now(&core, Some(0));
                 if !trk.id.starts_with("local::") {
                     if let Some(cli) = core.client.lock().unwrap().clone() {
                         let tid = trk.id.clone();
@@ -387,6 +627,7 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                         });
                     }
                 }
+                last_session_save = Instant::now();
                 continue;
             }
 
@@ -430,6 +671,19 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                 preload_track_for_gapless(&core, &next_track, expected_gen);
             }
 
+            // 4. Simpan sesi pemutaran & progres lagu secara periodik (setiap 5 detik saat aktif)
+            if last_session_save.elapsed() >= Duration::from_secs(5) {
+                last_session_save = Instant::now();
+                let snap = core.audio.snapshot();
+                if matches!(
+                    snap.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+                ) {
+                    save_current_track_progress(&core, Some(snap.position_ms), false);
+                    save_session_now(&core, Some(snap.position_ms));
+                }
+            }
+
             // 3. Auto-advance standar bila lagu berakhir (mis. sample rate berubah atau gapless nonaktif)
             let should_advance = {
                 let mut pb = core.playback.lock().unwrap();
@@ -448,10 +702,14 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
             if should_advance {
                 let _ = advance_queue(&core, 1, 0);
             }
+            }
         });
 }
 
 fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expected_gen: u64) {
+    if unsupported_codec_reason(track).is_some() {
+        return;
+    }
     if let Some(raw_path) = track.id.strip_prefix("local::") {
         let path = PathBuf::from(raw_path);
         if path.is_file() {
@@ -474,6 +732,7 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
     };
     let tid = track.id.clone();
     let codec = track.codec.clone();
+    let expected_bps = estimate_track_bytes_per_sec(track);
     let core_c = core.clone();
     core.rt.spawn(async move {
         if let Ok(stream) = cli.track_stream(&tid).await {
@@ -482,6 +741,7 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
                 core_c.audio.preload_next(AudioInput::HttpUrl {
                     url,
                     codec_hint: codec,
+                    expected_bytes_per_sec: expected_bps,
                 });
             }
         }
@@ -510,6 +770,9 @@ fn start_track_on_engine(
     start_pos_ms: u64,
     gen: u64,
 ) -> anyhow::Result<()> {
+    if let Some(reason) = unsupported_codec_reason(track) {
+        return Err(anyhow!(reason));
+    }
     let exclusive = core.settings.lock().unwrap().exclusive_bit_perfect;
 
     // Transisikan status mesin audio ke `Loading` secara SINKRON sebelum request HTTP dimulai,
@@ -559,6 +822,7 @@ fn start_track_on_engine(
     let tid = track.id.clone();
     let codec = track.codec.clone();
     let dur = track.duration_ms;
+    let expected_bps = estimate_track_bytes_per_sec(track);
     let core_clone = core.clone();
 
     let cli_stream = cli.clone();
@@ -575,6 +839,7 @@ fn start_track_on_engine(
                     AudioInput::HttpUrl {
                         url,
                         codec_hint: codec,
+                        expected_bytes_per_sec: expected_bps,
                     },
                     None,
                     exclusive,
@@ -596,6 +861,8 @@ fn start_track_on_engine(
 }
 
 fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> anyhow::Result<Option<PlayerTrack>> {
+    // Simpan progres lagu yang sedang berjalan sebelum berpindah track.
+    save_current_track_progress(core, if delta == 0 { Some(start_pos_ms) } else { None }, false);
     let (target_track, gen) = {
         let mut pb = core.playback.lock().unwrap();
         let len = pb.queue.len();
@@ -625,20 +892,35 @@ fn advance_queue(core: &Arc<MobileCore>, delta: isize, start_pos_ms: u64) -> any
         pb.generation = pb.generation.wrapping_add(1);
         pb.last_ended_gen = None;
         pb.released_resume_pos_ms = None;
+        pb.restored_position_ms = None;
+        pb.resume_applied_ms = None;
         pb.preloaded_for_gen = None;
         pb.preloaded_next_idx = None;
         (pb.queue[idx].clone(), pb.generation)
     };
 
     start_track_on_engine(core, &target_track, start_pos_ms, gen)?;
+    save_session_now(core, Some(start_pos_ms));
     Ok(Some(target_track))
 }
 
 fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
-    let snap = core.audio.snapshot();
+    let mut snap = core.audio.snapshot();
     let settings = core.settings.lock().unwrap().clone();
     let pb = core.playback.lock().unwrap();
     let cur = pb.queue_index.and_then(|i| pb.queue.get(i).cloned());
+    if snap.status == PlaybackStatus::Stopped {
+        if let Some(pos) = pb.restored_position_ms {
+            if cur.is_some() {
+                snap.position_ms = pos;
+                if snap.duration_ms <= 0 {
+                    if let Some(ref t) = cur {
+                        snap.duration_ms = t.duration_ms.max(0) as u64;
+                    }
+                }
+            }
+        }
+    }
     let current_cached = cur
         .as_ref()
         .map(|t| {
@@ -685,6 +967,7 @@ fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
         quality_label,
         is_hires,
         spec_detail,
+        resume_applied_ms: pb.resume_applied_ms,
     }
 }
 
@@ -722,6 +1005,7 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
             let _ = core.store.upsert_account(acct.clone(), true);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(acct.clone());
+            core.audio.set_stream_cache_account(&acct.id);
             ok_json(acct)
         }
         Err(e) => err_json(e.to_string()),
@@ -761,6 +1045,7 @@ pub fn op_login_token(server: &str, token: &str) -> String {
             let _ = core.store.upsert_account(acct.clone(), true);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(acct.clone());
+            core.audio.set_stream_cache_account(&acct.id);
             ok_json(acct)
         }
         Err(e) => err_json(e.to_string()),
@@ -774,8 +1059,11 @@ pub fn op_logout() -> String {
     };
     core.audio.stop_and_release_sync();
     if let Some(acct) = core.account.lock().unwrap().take() {
+        let _ = core.store.clear_all_playback_state(&acct.id);
+        let _ = core.audio.clear_stream_cache_for_account(&acct.id);
         let _ = core.store.remove_account(&acct.id);
     }
+    core.audio.set_stream_cache_account("local");
     *core.client.lock().unwrap() = None;
     let mut pb = core.playback.lock().unwrap();
     pb.queue.clear();
@@ -784,6 +1072,8 @@ pub fn op_logout() -> String {
     pb.generation = pb.generation.wrapping_add(1);
     pb.last_ended_gen = None;
     pb.released_resume_pos_ms = None;
+    pb.restored_position_ms = None;
+    pb.resume_applied_ms = None;
     ok_json(true)
 }
 
@@ -1085,6 +1375,14 @@ pub fn op_play_queue(tracks_json: &str, index: i32, start_pos_ms: u64) -> String
     let idx = (index.max(0) as usize).min(tracks.len() - 1);
     let (tracks, idx) = dedup_queue(tracks, idx);
     let track = tracks[idx].clone();
+    // Simpan progres lagu sebelumnya sebelum antrean diganti.
+    save_current_track_progress(&core, None, false);
+    let resumed = if start_pos_ms == 0 {
+        maybe_resume_pos(&core, &track)
+    } else {
+        None
+    };
+    let effective_start = resumed.unwrap_or(start_pos_ms);
     let gen = {
         let mut pb = core.playback.lock().unwrap();
         let len = tracks.len();
@@ -1100,11 +1398,14 @@ pub fn op_play_queue(tracks_json: &str, index: i32, start_pos_ms: u64) -> String
         pb.released_resume_pos_ms = None;
         pb.preloaded_for_gen = None;
         pb.preloaded_next_idx = None;
+        pb.restored_position_ms = None;
+        pb.resume_applied_ms = resumed;
         pb.generation
     };
-    if let Err(e) = start_track_on_engine(&core, &track, start_pos_ms, gen) {
+    if let Err(e) = start_track_on_engine(&core, &track, effective_start, gen) {
         return err_json(e.to_string());
     }
+    save_session_now(&core, Some(effective_start));
     ok_json(build_player_state(&core))
 }
 
@@ -1113,12 +1414,20 @@ pub fn op_play_queue_index(index: i32) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let (track, gen) = {
+    save_current_track_progress(&core, None, false);
+    let (track, gen, resumed) = {
         let mut pb = core.playback.lock().unwrap();
         let idx = index.max(0) as usize;
         if idx >= pb.queue.len() {
             return err_json("Indeks antrean di luar batas");
         }
+        let track = pb.queue[idx].clone();
+        let resumed = {
+            drop(pb);
+            let r = maybe_resume_pos(&core, &track);
+            pb = core.playback.lock().unwrap();
+            r
+        };
         pb.queue_index = Some(idx);
         if pb.shuffle_on {
             pb.shuffle_order = build_shuffle_order(pb.queue.len(), idx, current_seed());
@@ -1128,11 +1437,15 @@ pub fn op_play_queue_index(index: i32) -> String {
         pb.released_resume_pos_ms = None;
         pb.preloaded_for_gen = None;
         pb.preloaded_next_idx = None;
-        (pb.queue[idx].clone(), pb.generation)
+        pb.restored_position_ms = None;
+        pb.resume_applied_ms = resumed;
+        (track, pb.generation, resumed)
     };
-    if let Err(e) = start_track_on_engine(&core, &track, 0, gen) {
+    let effective_start = resumed.unwrap_or(0);
+    if let Err(e) = start_track_on_engine(&core, &track, effective_start, gen) {
         return err_json(e.to_string());
     }
+    save_session_now(&core, Some(effective_start));
     ok_json(build_player_state(&core))
 }
 
@@ -1158,8 +1471,17 @@ pub fn op_toggle_play() -> String {
         return ok_json(build_player_state(&core));
     }
     match snap.status {
-        PlaybackStatus::Playing => core.audio.pause(),
-        PlaybackStatus::Paused | PlaybackStatus::Loading => core.audio.resume(),
+        PlaybackStatus::Playing => {
+            let pos = snap.position_ms;
+            core.audio.pause();
+            save_current_track_progress(&core, Some(pos), false);
+            save_session_now(&core, Some(pos));
+        }
+        PlaybackStatus::Paused | PlaybackStatus::Loading => {
+            core.playback.lock().unwrap().restored_position_ms = None;
+            core.audio.resume();
+            save_session_now(&core, None);
+        }
         _ => {
             let _ = advance_queue(&core, 0, 0);
         }
@@ -1172,7 +1494,10 @@ pub fn op_pause() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let pos = core.audio.snapshot().position_ms;
     core.audio.pause();
+    save_current_track_progress(&core, Some(pos), false);
+    save_session_now(&core, Some(pos));
     ok_json(build_player_state(&core))
 }
 
@@ -1197,6 +1522,7 @@ pub fn op_resume() -> String {
         let _ = advance_queue(&core, 0, pos);
         return ok_json(build_player_state(&core));
     }
+    core.playback.lock().unwrap().restored_position_ms = None;
     match snap.status {
         PlaybackStatus::Paused | PlaybackStatus::Loading => core.audio.resume(),
         PlaybackStatus::Playing => {}
@@ -1204,6 +1530,7 @@ pub fn op_resume() -> String {
             let _ = advance_queue(&core, 0, 0);
         }
     }
+    save_session_now(&core, None);
     ok_json(build_player_state(&core))
 }
 
@@ -1212,10 +1539,18 @@ pub fn op_stop_and_release() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let pos = core.audio.snapshot().position_ms;
+    let has_queue = core.playback.lock().unwrap().queue_index.is_some();
+    if has_queue {
+        save_current_track_progress(&core, Some(pos), false);
+        save_session_now(&core, Some(pos));
+    }
     {
         let mut pb = core.playback.lock().unwrap();
         pb.generation = pb.generation.wrapping_add(1);
         pb.released_resume_pos_ms = None;
+        pb.restored_position_ms = None;
+        pb.resume_applied_ms = None;
     }
     core.audio.stop_and_release_sync();
     ok_json(build_player_state(&core))
@@ -1227,10 +1562,14 @@ pub fn op_focus_loss_release() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let pos = core.audio.snapshot().position_ms;
+    save_current_track_progress(&core, Some(pos), false);
+    save_session_now(&core, Some(pos));
     {
         let mut pb = core.playback.lock().unwrap();
         pb.generation = pb.generation.wrapping_add(1);
         pb.released_resume_pos_ms = Some(pos);
+        pb.restored_position_ms = Some(pos);
+        pb.resume_applied_ms = None;
     }
     core.audio.stop_and_release_sync();
     ok_json(build_player_state(&core))
@@ -1264,6 +1603,9 @@ pub fn op_seek_ms(ms: u64) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     core.audio.seek_ms(ms);
+    core.playback.lock().unwrap().resume_applied_ms = None;
+    save_current_track_progress(&core, Some(ms), false);
+    save_session_now(&core, Some(ms));
     ok_json(build_player_state(&core))
 }
 
@@ -1338,6 +1680,7 @@ pub fn op_set_shuffle(on: bool) -> String {
         pb.preloaded_next_idx = None;
     }
     core.audio.clear_next();
+    save_session_now(&core, None);
     ok_json(on)
 }
 
@@ -1353,6 +1696,7 @@ pub fn op_set_repeat(on: bool) -> String {
         pb.preloaded_next_idx = None;
     }
     core.audio.clear_next();
+    save_session_now(&core, None);
     ok_json(on)
 }
 
@@ -1857,6 +2201,7 @@ pub fn op_switch_account(account_id: &str) -> String {
             if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
                 *core.client.lock().unwrap() = Some(cli);
                 *core.account.lock().unwrap() = Some(acct.clone());
+                core.audio.set_stream_cache_account(&acct.id);
                 ok_json(acct)
             } else {
                 err_json("URL server pada akun tersimpan tidak valid")
@@ -1884,6 +2229,8 @@ pub fn op_remove_account(account_id: &str) -> String {
         *core.client.lock().unwrap() = None;
         *core.account.lock().unwrap() = None;
     }
+    let _ = core.store.clear_all_playback_state(account_id);
+    let _ = core.audio.clear_stream_cache_for_account(account_id);
     if let Err(e) = core.store.remove_account(account_id) {
         return err_json(e.to_string());
     }
@@ -2126,11 +2473,13 @@ pub fn op_enqueue_next(track_json: &str) -> String {
     if should_start.is_none() {
         core.audio.clear_next();
     }
+    let started = should_start.is_some();
     if let Some((trk, gen)) = should_start {
         if let Err(e) = start_track_on_engine(&core, &trk, 0, gen) {
             return err_json(e.to_string());
         }
     }
+    save_session_now(&core, if started { Some(0) } else { None });
     ok_json(build_player_state(&core))
 }
 
@@ -2157,6 +2506,7 @@ pub fn op_remove_queue_index(index: i32) -> String {
     };
     if changed {
         core.audio.clear_next();
+        save_session_now(&core, None);
     }
     ok_json(build_player_state(&core))
 }
@@ -2185,6 +2535,7 @@ pub fn op_move_queue_item(from: i32, to: i32) -> String {
     };
     if changed {
         core.audio.clear_next();
+        save_session_now(&core, None);
     }
     ok_json(build_player_state(&core))
 }
@@ -2207,6 +2558,7 @@ pub fn op_clear_upcoming_queue() -> String {
     };
     if changed {
         core.audio.clear_next();
+        save_session_now(&core, None);
     }
     ok_json(build_player_state(&core))
 }
@@ -3071,6 +3423,96 @@ mod android_jni {
         let al = jstr(&mut env, album);
         ret_str(&env, op_update_vault_track_metadata(&tid, &ti, &ar, &al, track_no))
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRestorePlaybackSession(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_restore_playback_session())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSavePlaybackSession(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_save_playback_session())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeClearPlaybackSession(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_clear_playback_session())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSaveTrackProgress(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_key: JString<'_>,
+        position_ms: jlong,
+        duration_ms: jlong,
+    ) -> jstring {
+        let key = jstr(&mut env, track_key);
+        ret_str(&env, op_save_track_progress(&key, position_ms.max(0) as u64, duration_ms))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetTrackProgress(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_key: JString<'_>,
+    ) -> jstring {
+        let key = jstr(&mut env, track_key);
+        ret_str(&env, op_get_track_progress(&key))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeClearTrackProgress(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        track_key: JString<'_>,
+    ) -> jstring {
+        let key = jstr(&mut env, track_key);
+        ret_str(&env, op_clear_track_progress(&key))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetStreamCacheSettings(
+        _env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        prefetch_secs: jint,
+        max_mb: jint,
+        enabled: jboolean,
+    ) -> jstring {
+        ret_str(
+            &_env,
+            op_set_stream_cache_settings(
+                prefetch_secs.max(0) as u32,
+                max_mb.max(0) as u32,
+                enabled != 0,
+            ),
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeStreamCacheStats(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_stream_cache_stats())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeClearStreamCache(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_clear_stream_cache())
+    }
 }
 
 #[derive(Serialize)]
@@ -3161,6 +3603,8 @@ pub fn op_eject_usb_dac() -> String {
     };
     core.audio.clear_next();
     let pos = core.audio.snapshot().position_ms;
+    save_current_track_progress(&core, Some(pos), false);
+    save_session_now(&core, Some(pos));
     {
         let mut pb = core.playback.lock().unwrap();
         pb.generation = pb.generation.wrapping_add(1);
@@ -3168,6 +3612,7 @@ pub fn op_eject_usb_dac() -> String {
         pb.preloaded_for_gen = None;
         if pb.queue_index.is_some() {
             pb.released_resume_pos_ms = Some(pos);
+            pb.restored_position_ms = Some(pos);
         }
     }
     core.audio.stop_and_release_sync();
@@ -3180,6 +3625,174 @@ pub fn op_parse_autoeq(raw_text: &str, profile_name: &str) -> String {
         return err_json("Tidak ada baris Filter Parametric EQ valid yang ditemukan pada teks AutoEQ");
     }
     ok_json(res)
+}
+
+
+// ── Persistensi sesi & resume posisi (Fase 13) ──────────────────────────────
+
+/// Memuat sesi pemutaran tersimpan milik akun aktif ke state pemutar (tanpa autoplay).
+pub fn op_restore_playback_session() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    if core.audio.is_stream_active() {
+        return ok_json(build_player_state(&core));
+    }
+    let account_id = current_account_id(&core);
+    match core.store.load_playback_session(&account_id) {
+        Ok(Some(session)) => {
+            if session.queue.is_empty() {
+                return ok_json(build_player_state(&core));
+            }
+            let len = session.queue.len();
+            let idx = session.current_index.min(len - 1);
+            let pos = session.position_ms;
+            let shuffle = session.shuffle_on;
+            let repeat = session.repeat_on;
+            {
+                let mut pb = core.playback.lock().unwrap();
+                pb.queue = session.queue;
+                pb.queue_index = Some(idx);
+                pb.shuffle_on = shuffle;
+                pb.repeat_on = repeat;
+                pb.shuffle_order = if shuffle {
+                    build_shuffle_order(len, idx, current_seed())
+                } else {
+                    Vec::new()
+                };
+                pb.generation = pb.generation.wrapping_add(1);
+                pb.last_ended_gen = None;
+                pb.preloaded_for_gen = None;
+                pb.preloaded_next_idx = None;
+                pb.resume_applied_ms = None;
+                pb.restored_position_ms = Some(pos);
+                pb.released_resume_pos_ms = Some(pos);
+            }
+            ok_json(build_player_state(&core))
+        }
+        Ok(None) => ok_json(build_player_state(&core)),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+/// Menyimpan snapshot sesi pemutaran saat ini secara eksplisit.
+pub fn op_save_playback_session() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let snap = core.audio.snapshot();
+    if snap.status != PlaybackStatus::Stopped {
+        save_current_track_progress(&core, None, false);
+    }
+    save_session_now(&core, None);
+    ok_json(true)
+}
+
+/// Menghapus sesi pemutaran tersimpan milik akun aktif dan mereset state restore.
+pub fn op_clear_playback_session() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let account_id = current_account_id(&core);
+    let _ = core.store.clear_all_playback_state(&account_id);
+    {
+        let mut pb = core.playback.lock().unwrap();
+        pb.restored_position_ms = None;
+        pb.released_resume_pos_ms = None;
+        pb.resume_applied_ms = None;
+    }
+    ok_json(true)
+}
+
+/// Menyimpan progres posisi sebuah track secara manual (di-key akun aktif).
+pub fn op_save_track_progress(track_key: &str, position_ms: u64, duration_ms: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let account_id = current_account_id(&core);
+    match core
+        .store
+        .set_track_progress(&account_id, track_key, position_ms, duration_ms)
+    {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+/// Mengambil progres posisi tersimpan sebuah track (default 0 bila tidak ada).
+pub fn op_get_track_progress(track_key: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let account_id = current_account_id(&core);
+    match core.store.get_track_progress(&account_id, track_key) {
+        Ok(Some(prog)) => ok_json(TrackProgressPayload {
+            position_ms: prog.position_ms,
+            duration_ms: prog.duration_ms,
+            updated_at: prog.updated_at,
+        }),
+        Ok(None) => ok_json(TrackProgressPayload::default()),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+/// Menghapus progres posisi sebuah track.
+pub fn op_clear_track_progress(track_key: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let account_id = current_account_id(&core);
+    match core.store.clear_track_progress(&account_id, track_key) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+
+// ── Kontrol buffer & cache streaming (Fase 15) ──────────────────────────────
+
+pub fn op_set_stream_cache_settings(prefetch_secs: u32, max_mb: u32, enabled: bool) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let saved = {
+        let mut s = core.settings.lock().unwrap();
+        s.stream_prefetch_secs = prefetch_secs.clamp(2, 30);
+        s.stream_cache_max_mb = max_mb.clamp(32, 4096);
+        s.stream_cache_enabled = enabled;
+        let _ = core.store.save_settings(&s);
+        core.audio.set_stream_cache_prefetch_secs(s.stream_prefetch_secs);
+        core.audio.set_stream_cache_max_mb(s.stream_cache_max_mb);
+        core.audio.set_stream_cache_enabled(s.stream_cache_enabled);
+        s.clone()
+    };
+    ok_json(saved)
+}
+
+pub fn op_stream_cache_stats() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    ok_json(core.audio.stream_cache_stats())
+}
+
+pub fn op_clear_stream_cache() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    if let Err(e) = core.audio.clear_stream_cache() {
+        return err_json(e.to_string());
+    }
+    ok_json(core.audio.stream_cache_stats())
 }
 
 #[cfg(test)]
@@ -3263,5 +3876,45 @@ mod tests {
         assert!(clear_upcoming_queue_in_place(&mut q, &mut cur));
         assert_eq!(q, vec!["b"]);
         assert_eq!(cur, Some(0));
+    }
+
+    #[test]
+    fn auto_resume_eligibility_respects_thresholds() {
+        assert!(!auto_resume_eligible(0, 180_000));
+        assert!(!auto_resume_eligible(5_000, 180_000));
+        assert!(auto_resume_eligible(5_001, 180_000));
+        assert!(auto_resume_eligible(90_000, 180_000));
+        assert!(!auto_resume_eligible(170_000, 180_000));
+        assert!(!auto_resume_eligible(171_000, 180_000));
+        assert!(auto_resume_eligible(169_000, 180_000));
+        // Durasi tidak diketahui: tetap resume selama > 5 detik
+        assert!(auto_resume_eligible(6_000, 0));
+    }
+
+    #[test]
+    fn unsupported_codec_guard_flags_dsd_and_opus_only() {
+        let mk = |codec: &str| PlayerTrack {
+            codec: codec.into(),
+            ..Default::default()
+        };
+        assert!(unsupported_codec_reason(&mk("flac")).is_none());
+        assert!(unsupported_codec_reason(&mk("alac")).is_none());
+        assert!(unsupported_codec_reason(&mk("mp3")).is_none());
+        assert!(unsupported_codec_reason(&mk("dsd")).is_some());
+        assert!(unsupported_codec_reason(&mk("DSF")).is_some());
+        assert!(unsupported_codec_reason(&mk("opus")).is_some());
+    }
+
+    #[test]
+    fn track_progress_key_falls_back_to_title_artist() {
+        let mut t = PlayerTrack {
+            id: String::new(),
+            title: " Teh Hijau ".into(),
+            artist: " Tulus ".into(),
+            ..Default::default()
+        };
+        assert_eq!(track_progress_key(&t), "Teh Hijau|Tulus");
+        t.id = "trk-7".into();
+        assert_eq!(track_progress_key(&t), "trk-7");
     }
 }

@@ -168,6 +168,28 @@ pub struct PlayerTrack {
     pub replay_gain_album_db: Option<f32>,
 }
 
+/// Snapshot sesi pemutaran yang disimpan agar antrean & posisi bertahan lintas restart proses.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct PlaybackSessionSnapshot {
+    pub queue: Vec<PlayerTrack>,
+    pub current_index: usize,
+    pub position_ms: u64,
+    pub shuffle_on: bool,
+    pub repeat_on: bool,
+    pub updated_at: i64,
+}
+
+/// Posisi terakhir yang ditempuh untuk satu track (resume per lagu).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct TrackProgress {
+    pub track_key: String,
+    pub position_ms: u64,
+    pub duration_ms: i64,
+    pub updated_at: i64,
+}
+
 impl PlayerTrack {
     /// Format teknis Hi-Res ringkas (`24/96`, `16/44`, dll.) untuk lencana kartu & status DAC.
     pub fn short_spec(&self) -> String {
@@ -517,6 +539,14 @@ pub struct AppSettings {
     pub balance_lr_db: f32,
     pub crossfeed_enabled: bool,
     pub crossfeed_level: f32,
+    /// Ingat posisi terakhir tiap lagu dan lanjutkan dari titik tersebut saat diputar ulang.
+    pub remember_track_position: bool,
+    /// Target prefetch streaming ke depan (detik, default 6).
+    pub stream_prefetch_secs: u32,
+    /// Batas ukuran cache streaming sementara (MB, default 512).
+    pub stream_cache_max_mb: u32,
+    /// Aktifkan cache streaming sementara berbasis chunk.
+    pub stream_cache_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -570,6 +600,10 @@ impl Default for AppSettings {
             balance_lr_db: 0.0,
             crossfeed_enabled: false,
             crossfeed_level: 0.35,
+            remember_track_position: true,
+            stream_prefetch_secs: 6,
+            stream_cache_max_mb: 512,
+            stream_cache_enabled: true,
         }
     }
 }

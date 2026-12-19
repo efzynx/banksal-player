@@ -1966,6 +1966,7 @@ fn start_queue_at_internal(
                         AudioInput::HttpUrl {
                             url: full_url,
                             codec_hint,
+                            expected_bytes_per_sec: None,
                         },
                         pref_dev,
                         exclusive,
