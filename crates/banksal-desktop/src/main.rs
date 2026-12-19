@@ -4546,4 +4546,77 @@ mod tests {
         assert!(resolve_is_english("en"));
         assert!(!resolve_is_english("id"));
     }
+
+    #[test]
+    fn download_gate_respects_permission_and_visibility() {
+        let local = PlayerTrack {
+            id: "local::/tmp/a.flac".into(),
+            scope: "local".into(),
+            download_allowed: false,
+            ..Default::default()
+        };
+        assert!(download_permitted(&local, false));
+
+        let global = PlayerTrack {
+            id: "g1".into(),
+            scope: "global".into(),
+            download_allowed: true,
+            ..Default::default()
+        };
+        assert!(download_permitted(&global, true));
+        assert!(!download_permitted(&global, false));
+
+        let stream_only = PlayerTrack {
+            id: "v1".into(),
+            scope: "personal".into(),
+            visibility: "public_stream".into(),
+            download_allowed: true,
+            ..Default::default()
+        };
+        assert!(!download_permitted(&stream_only, true));
+
+        let blocked = PlayerTrack {
+            id: "v2".into(),
+            scope: "personal".into(),
+            visibility: "public_download".into(),
+            download_allowed: false,
+            ..Default::default()
+        };
+        assert!(!download_permitted(&blocked, true));
+    }
+
+    #[test]
+    fn public_vault_credit_is_only_exposed_for_published_vault_tracks() {
+        let public = PlayerTrack {
+            id: "v1".into(),
+            scope: "personal".into(),
+            visibility: "public_stream".into(),
+            owner_username: "alice".into(),
+            owner_display: "Alice".into(),
+            ..Default::default()
+        };
+        assert_eq!(public_vault_credit(&public, false), "Vault publik · @alice");
+        assert_eq!(public_vault_credit(&public, true), "Public Vault · @alice");
+
+        let private = PlayerTrack {
+            scope: "personal".into(),
+            visibility: "private".into(),
+            owner_username: "alice".into(),
+            ..Default::default()
+        };
+        assert!(public_vault_credit(&private, true).is_empty());
+
+        let global = PlayerTrack {
+            scope: "global".into(),
+            owner_username: "alice".into(),
+            ..Default::default()
+        };
+        assert!(public_vault_credit(&global, true).is_empty());
+    }
+
+    #[test]
+    fn language_resolution_handles_explicit_codes_legacy() {
+        assert!(resolve_is_english("en"));
+        assert!(!resolve_is_english("id"));
+    }
 }
