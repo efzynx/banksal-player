@@ -139,4 +139,38 @@ class ModelsTest {
         assertEquals("free", normalizeTier("member"))
         assertEquals("free", normalizeTier(""))
     }
+
+    @Test
+    fun publicVaultCreditOnlyExposedForPublishedVaultTracks() {
+        val publicStream = PlayerTrack(
+            id = "v1",
+            scope = "personal",
+            visibility = "public_stream",
+            ownerUsername = "alice",
+            ownerDisplay = "Alice",
+        )
+        assertTrue(publicStream.isPublicVaultTrack)
+        assertEquals("@alice", publicStream.publicVaultCredit)
+
+        val sameName = PlayerTrack(
+            id = "v2",
+            scope = "personal",
+            visibility = "public_download",
+            ownerUsername = "bob",
+            ownerDisplay = "bob",
+        )
+        assertEquals("@bob", sameName.publicVaultCredit)
+
+        val privateVault = PlayerTrack(
+            id = "v3",
+            scope = "personal",
+            visibility = "private",
+            ownerUsername = "alice",
+            ownerDisplay = "Alice",
+        )
+        assertEquals("", privateVault.publicVaultCredit)
+
+        val global = PlayerTrack(id = "g1", scope = "global", ownerUsername = "alice")
+        assertEquals("", global.publicVaultCredit)
+    }
 }

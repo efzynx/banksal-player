@@ -820,6 +820,17 @@ private fun TrackRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val credit = track.publicVaultCredit
+                if (credit.isNotBlank()) {
+                    Text(
+                        text = str.publicVaultCreditLabel(credit),
+                        color = c.vault,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (isActive) {
                 AnimatedEqualizerBars(
@@ -1239,6 +1250,17 @@ private fun DetailTrackListCard(
                                         color = c.soft,
                                         fontSize = 10.5.sp,
                                     )
+                                    val credit = track.publicVaultCredit
+                                    if (credit.isNotBlank()) {
+                                        Text(
+                                            text = str.publicVaultCreditLabel(credit),
+                                            color = c.vault,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 if (!isLocal) {
                                     RoundIconButton(

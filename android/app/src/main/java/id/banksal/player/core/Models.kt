@@ -181,6 +181,8 @@ data class PlayerTrack(
     val scope: String = "global",
     val visibility: String = "",
     @SerialName("download_allowed") val downloadAllowed: Boolean = true,
+    @SerialName("owner_username") val ownerUsername: String = "",
+    @SerialName("owner_display") val ownerDisplay: String = "",
     @SerialName("storage_id") val storageId: String? = null,
     @SerialName("has_lyrics") val hasLyrics: Boolean = false,
     @SerialName("lyrics_synced") val lyricsSynced: Boolean = false,
@@ -210,6 +212,24 @@ data class PlayerTrack(
 
     val isStreamOnly: Boolean
         get() = isPersonalVaultTrack && visibility == "public_stream"
+
+    val isPublicVaultTrack: Boolean
+        get() = isPersonalVaultTrack && (visibility == "public_stream" || visibility == "public_download")
+
+    /** Kredit pemilik untuk track Vault yang dibagikan ke katalog publik. */
+    val publicVaultCredit: String
+        get() {
+            if (!isPublicVaultTrack) return ""
+            val display = ownerDisplay.trim()
+            val username = ownerUsername.trim()
+            return when {
+                display.isNotEmpty() && username.isNotEmpty() && !display.equals(username, ignoreCase = true) ->
+                    "$display (@$username)"
+                username.isNotEmpty() -> "@$username"
+                display.isNotEmpty() -> display
+                else -> ""
+            }
+        }
 
     /** Gate unduhan: track lokal selalu boleh; track server butuh izin tier + kebijakan visibilitas. */
     fun isDownloadPermitted(userCanDownload: Boolean): Boolean {

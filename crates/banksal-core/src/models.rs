@@ -196,6 +196,10 @@ pub struct PlayerTrack {
     #[serde(default = "default_true")]
     pub download_allowed: bool,
     #[serde(default)]
+    pub owner_username: String,
+    #[serde(default)]
+    pub owner_display: String,
+    #[serde(default)]
     pub storage_id: Option<String>,
     #[serde(default)]
     pub has_lyrics: bool,

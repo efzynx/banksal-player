@@ -48,6 +48,7 @@ interface BanksalStrings {
     val scopeLocalFull: String
     val scopeGlobalFull: String
     val scopeVaultFull: String
+    val publicVaultCreditLabel: (String) -> String
     val emptyLocalBrowse: String
     val emptyVaultBrowse: String
     val emptyTracksBrowse: String
@@ -390,6 +391,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val scopeLocalFull: String = "Musik Lokal"
     override val scopeGlobalFull: String = "Katalog Global"
     override val scopeVaultFull: String = "Vault Pribadi"
+    override val publicVaultCreditLabel: (String) -> String = { credit -> "Vault publik · $credit" }
     override val emptyLocalBrowse: String = "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memilih folder & memindai."
     override val emptyVaultBrowse: String = "Belum ada lagu di Vault Pribadi. Unggah dari Profil → Penyimpanan Vault."
     override val emptyTracksBrowse: String = "Belum ada lagu pada filter ini."
@@ -721,6 +723,7 @@ val EnglishStrings = object : BanksalStrings {
     override val scopeLocalFull: String = "Local Music"
     override val scopeGlobalFull: String = "Global Catalog"
     override val scopeVaultFull: String = "Personal Vault"
+    override val publicVaultCreditLabel: (String) -> String = { credit -> "Public Vault · $credit" }
     override val emptyLocalBrowse: String = "No local music detected yet. Open Settings → Local Music to pick a folder & scan."
     override val emptyVaultBrowse: String = "No tracks in Personal Vault yet. Upload from Profile → Vault Storage."
     override val emptyTracksBrowse: String = "No tracks match this filter."
