@@ -1139,6 +1139,9 @@ private fun FloatingMiniPlayer(
     val player = state.player
     val track = player.currentTrack ?: return
     val snap = player.snapshot
+    val str = BanksalTheme.strings
+    val buffering = snap.isLoading ||
+        (snap.isPlaying && snap.streamRangeSupported && snap.streamBufferedAheadMs in 0..500L)
     val dur = snap.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     val ratio = (snap.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
     val coverPath = state.coverPaths[track.coverHash] ?: player.currentCoverPath
@@ -1186,16 +1189,27 @@ private fun FloatingMiniPlayer(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (buffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = c.accent,
+                    )
+                }
                 RoundIconButton(
                     icon = if (snap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (snap.isPlaying) "Jeda" else "Putar",
+                    contentDescription = if (snap.isPlaying) {
+                        if (str.isIndonesian) "Jeda" else "Pause"
+                    } else {
+                        if (str.isIndonesian) "Putar" else "Play"
+                    },
                     onClick = onTogglePlay,
                     size = 38.dp,
                     primary = true,
                 )
                 RoundIconButton(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Berikutnya",
+                    contentDescription = if (str.isIndonesian) "Berikutnya" else "Next",
                     onClick = onNext,
                     size = 34.dp,
                 )

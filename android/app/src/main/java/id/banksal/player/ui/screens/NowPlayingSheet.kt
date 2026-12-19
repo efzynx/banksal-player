@@ -235,6 +235,8 @@ fun NowPlayingSheet(
     val coverPath = track?.let {
         state.coverPaths[it.coverHash] ?: player.currentCoverPath
     } ?: player.currentCoverPath
+    val isBuffering = snap.isLoading ||
+        (snap.isPlaying && snap.streamRangeSupported && snap.streamBufferedAheadMs in 0..500L)
 
     val pillBg = when {
         snap.bitPerfectActive && player.isHires -> c.hiResBitPerfectBg
@@ -570,6 +572,7 @@ fun NowPlayingSheet(
                             onToggleFavorite = onToggleFavorite,
                             onNext = onNext,
                             onPrev = onPrev,
+                            buffering = isBuffering,
                             onSheetVerticalDrag = handleSheetDragDelta,
                             onSheetVerticalEnd = handleSheetDragEnd,
                         )
@@ -775,6 +778,7 @@ fun NowPlayingSheet(
                                 onToggleFavorite = onToggleFavorite,
                                 onNext = onNext,
                                 onPrev = onPrev,
+                                buffering = isBuffering,
                                 onSheetVerticalDrag = handleSheetDragDelta,
                                 onSheetVerticalEnd = handleSheetDragEnd,
                             )
@@ -998,10 +1002,12 @@ private fun InteractiveCoverArtCard(
     onToggleFavorite: (PlayerTrack) -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
+    buffering: Boolean = false,
     onSheetVerticalDrag: (Float) -> Unit,
     onSheetVerticalEnd: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val swipeSkipThresholdPx = with(density) { 68.dp.toPx() }
@@ -1151,6 +1157,32 @@ private fun InteractiveCoverArtCard(
                             )
                         }
                     }
+                }
+            }
+        }
+        if (buffering) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = c.floatingGlass.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, c.borderSolid),
+                shadowElevation = 6.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = c.accent,
+                    )
+                    Text(
+                        text = str.bufferingLabel,
+                        color = c.ink,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
