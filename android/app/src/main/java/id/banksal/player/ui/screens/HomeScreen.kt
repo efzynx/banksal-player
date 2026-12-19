@@ -96,8 +96,8 @@ fun HomeScreen(
             .distinctBy { it.id }
             .take(8)
     }
-    val vaultCount = remember(state.serverTracks) {
-        state.serverTracks.count { it.scope == "personal" }
+    val vaultCount = remember(state.vaultTracks) {
+        state.vaultTracks.size
     }
 
     LazyColumn(

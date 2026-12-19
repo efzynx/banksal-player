@@ -152,7 +152,7 @@ fun BrowseScreen(
     var searchFocused by remember { mutableStateOf(false) }
 
     val hasActiveFilter = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
-    val scopeAccent = if (state.scope == "local") c.vault else c.accent
+    val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
 
     Column(
         modifier = Modifier
@@ -441,7 +441,11 @@ fun BrowseScreen(
             BrowseTab.TRACKS -> {
                 if (state.visibleTracks.isEmpty()) {
                     EmptyBrowseMessage(
-                        if (state.scope == "local") str.emptyLocalBrowse else str.emptyTracksBrowse
+                        when (state.scope) {
+                            "local" -> str.emptyLocalBrowse
+                            "personal" -> str.emptyVaultBrowse
+                            else -> str.emptyTracksBrowse
+                        }
                     )
                 } else {
                     LazyColumn(
@@ -628,6 +632,7 @@ private fun BrowseFilterPopupDialog(
                         "all" to str.scopeAllShort,
                         "local" to str.scopeLocalShort,
                         "global" to str.scopeGlobalShort,
+                        "personal" to str.scopeVaultShort,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -635,7 +640,7 @@ private fun BrowseFilterPopupDialog(
                     ) {
                         scopeOptions.forEach { (key, label) ->
                             val active = state.scope == key
-                            val tint = if (key == "local") c.vault else c.accent
+                            val tint = if (key == "local" || key == "personal") c.vault else c.accent
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -832,8 +837,12 @@ private fun TrackRowItem(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = if (track.scope == "local") "${str.scopeLocalShort} · ${track.shortSpec}" else track.shortSpec,
-                    color = if (track.scope == "local") c.vault else c.placeholder,
+                    text = when (track.scope) {
+                        "local" -> "${str.scopeLocalShort} · ${track.shortSpec}"
+                        "personal" -> "${str.scopeVaultShort} · ${track.shortSpec}"
+                        else -> track.shortSpec
+                    },
+                    color = if (track.scope == "local" || track.scope == "personal") c.vault else c.placeholder,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -1005,17 +1014,17 @@ private fun AlbumGridCard(
                 }
 
                 val str = BanksalTheme.strings
-                val badge = if (album.scope == "local") {
-                    str.scopeLocalShort
-                } else {
-                    str.songsCount(album.trackCount.toInt())
+                val badge = when (album.scope) {
+                    "personal" -> str.scopeVaultShort
+                    "local" -> str.scopeLocalShort
+                    else -> str.songsCount(album.trackCount.toInt())
                 }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (album.scope == "local") c.vault else c.accent)
+                        .background(if (album.scope == "personal" || album.scope == "local") c.vault else c.accent)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(badge, color = c.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)

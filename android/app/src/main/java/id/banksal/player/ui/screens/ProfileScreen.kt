@@ -43,8 +43,6 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -146,9 +144,9 @@ private fun visibilityLabel(visibility: String, str: BanksalStrings): String = w
 }
 
 private fun visibilityShortLabel(visibility: String, str: BanksalStrings): String = when (visibility) {
-    "public_stream" -> str.vaultVisibilityPublicStream
-    "public_download" -> str.vaultVisibilityPublicDownload
-    else -> str.vaultVisibilityPrivate
+    "public_stream" -> str.vaultVisibilityPublicStreamShort
+    "public_download" -> str.vaultVisibilityPublicDownloadShort
+    else -> str.vaultVisibilityPrivateShort
 }
 
 /**
@@ -723,7 +721,6 @@ fun ProfileScreen(
                         onPickVaultFiles = onPickVaultFiles,
                         onDismissUpload = onDismissUpload,
                         onRetryUpload = onRetryUpload,
-                        onPlayTracks = onPlayTracks,
                         onDeleteVaultTracks = onDeleteVaultTracks,
                         onUpdateVaultVisibility = onUpdateVaultVisibility,
                         onEditVaultMetadata = onEditVaultMetadata,
@@ -1175,7 +1172,6 @@ private fun VaultManagerContent(
     onPickVaultFiles: () -> Unit,
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
-    onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
     onDeleteVaultTracks: (List<PlayerTrack>) -> Unit,
     onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit,
     onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit,
@@ -1207,16 +1203,16 @@ private fun VaultManagerContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "vault_quota_card") {
             BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     BanksalMeterBar(
                         label = if (isEn) "Personal Vault Storage" else "Penyimpanan Vault Pribadi",
@@ -1239,7 +1235,7 @@ private fun VaultManagerContent(
                         enabled = !state.vaultBulkBusy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(40.dp),
                         shape = RoundedCornerShape(13.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = c.primary,
@@ -1293,12 +1289,12 @@ private fun VaultManagerContent(
         }
 
         item(key = "vault_manager_header") {
-            BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+            BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1328,19 +1324,17 @@ private fun VaultManagerContent(
                                 .clickable(enabled = !state.vaultBulkBusy) {
                                     selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Checkbox(
+                            VaultSelectionBox(
                                 checked = allSelected,
-                                onCheckedChange = null,
                                 enabled = !state.vaultBulkBusy,
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = c.accent,
-                                    checkmarkColor = c.onPrimary,
-                                    uncheckedColor = c.soft,
-                                ),
+                                tint = c.accent,
+                                onToggle = {
+                                    selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
+                                },
                             )
                             Text(
                                 text = str.vaultSelectAll,
@@ -1507,155 +1501,91 @@ private fun VaultManagerContent(
                 val artistExpanded = artistGroup.artist !in collapsedArtists
                 val artistIds = artistGroup.tracks.map { it.id }
                 val artistAllSelected = artistIds.isNotEmpty() && artistIds.all { it in selectedIds }
-                item(key = "vault_artist_${artistGroup.artist}") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.base)
-                            .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Checkbox(
-                            checked = artistAllSelected,
-                            onCheckedChange = {
-                                selectedIds = if (artistAllSelected) {
-                                    selectedIds - artistIds.toSet()
-                                } else {
-                                    selectedIds + artistIds
-                                }
-                            },
-                            enabled = !state.vaultBulkBusy,
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = c.accent,
-                                checkmarkColor = c.onPrimary,
-                                uncheckedColor = c.soft,
-                            ),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    collapsedArtists = if (artistExpanded) collapsedArtists + artistGroup.artist else collapsedArtists - artistGroup.artist
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (artistExpanded) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = c.accent,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .rotate(if (artistExpanded) 90f else 0f),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = artistGroup.artist,
-                                    color = c.ink,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = str.vaultFolderSummary(artistGroup.albums.size, artistGroup.tracks.size),
-                                    color = c.soft,
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                val singleAlbum = artistGroup.albums.singleOrNull()
+                val artistSummary = if (singleAlbum != null) {
+                    val albumPrefix = singleAlbum.album.takeIf {
+                        !it.equals(artistGroup.artist, ignoreCase = true)
                     }
+                    if (albumPrefix != null) {
+                        "$albumPrefix · ${str.vaultTrackCount(artistGroup.tracks.size)}"
+                    } else {
+                        str.vaultTrackCount(artistGroup.tracks.size)
+                    }
+                } else {
+                    str.vaultFolderSummary(artistGroup.albums.size, artistGroup.tracks.size)
+                }
+                item(key = "vault_artist_${artistGroup.artist}") {
+                    VaultGroupHeaderRow(
+                        label = artistGroup.artist,
+                        summary = artistSummary,
+                        expanded = artistExpanded,
+                        checked = artistAllSelected,
+                        enabled = !state.vaultBulkBusy,
+                        indent = 0.dp,
+                        primary = true,
+                        tint = c.accent,
+                        onToggleCheck = {
+                            selectedIds = if (artistAllSelected) {
+                                selectedIds - artistIds.toSet()
+                            } else {
+                                selectedIds + artistIds
+                            }
+                        },
+                        onToggleExpand = {
+                            collapsedArtists = if (artistExpanded) {
+                                collapsedArtists + artistGroup.artist
+                            } else {
+                                collapsedArtists - artistGroup.artist
+                            }
+                        },
+                    )
                 }
                 if (artistExpanded) {
+                    val showAlbumHeaders = artistGroup.albums.size > 1
                     artistGroup.albums.forEach { albumGroup ->
                         val albumKey = "${artistGroup.artist}\u0000${albumGroup.album}"
-                        val albumExpanded = albumKey !in collapsedAlbums
+                        val albumExpanded = !showAlbumHeaders || albumKey !in collapsedAlbums
                         val albumIds = albumGroup.tracks.map { it.id }
                         val albumAllSelected = albumIds.isNotEmpty() && albumIds.all { it in selectedIds }
-                        item(key = "vault_album_$albumKey") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(c.surface)
-                                    .border(1.dp, c.border, RoundedCornerShape(11.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Checkbox(
+                        if (showAlbumHeaders) {
+                            item(key = "vault_album_$albumKey") {
+                                VaultGroupHeaderRow(
+                                    label = albumGroup.album,
+                                    summary = str.vaultTrackCount(albumGroup.tracks.size),
+                                    expanded = albumExpanded,
                                     checked = albumAllSelected,
-                                    onCheckedChange = {
+                                    enabled = !state.vaultBulkBusy,
+                                    indent = 14.dp,
+                                    primary = false,
+                                    tint = c.vault,
+                                    onToggleCheck = {
                                         selectedIds = if (albumAllSelected) {
                                             selectedIds - albumIds.toSet()
                                         } else {
                                             selectedIds + albumIds
                                         }
                                     },
-                                    enabled = !state.vaultBulkBusy,
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = c.vault,
-                                        checkmarkColor = c.onPrimary,
-                                        uncheckedColor = c.soft,
-                                    ),
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable {
-                                            collapsedAlbums = if (albumExpanded) collapsedAlbums + albumKey else collapsedAlbums - albumKey
+                                    onToggleExpand = {
+                                        collapsedAlbums = if (albumExpanded) {
+                                            collapsedAlbums + albumKey
+                                        } else {
+                                            collapsedAlbums - albumKey
                                         }
-                                        .padding(vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = c.vault,
-                                        modifier = Modifier
-                                            .size(17.dp)
-                                            .rotate(if (albumExpanded) 90f else 0f),
-                                    )
-                                    Text(
-                                        text = albumGroup.album,
-                                        color = c.ink,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = str.vaultTrackCount(albumGroup.tracks.size),
-                                        color = c.soft,
-                                        fontSize = 10.5.sp,
-                                    )
-                                }
+                                    },
+                                )
                             }
                         }
                         if (albumExpanded) {
+                            val trackIndent = if (showAlbumHeaders) 26.dp else 10.dp
                             items(albumGroup.tracks, key = { "vault_track_${it.id}" }) { track ->
                                 val checked = track.id in selectedIds
                                 VaultTrackManagerRow(
                                     track = track,
                                     checked = checked,
-                                    isEn = isEn,
                                     str = str,
+                                    indent = trackIndent,
                                     onToggle = {
                                         selectedIds = if (checked) selectedIds - track.id else selectedIds + track.id
-                                    },
-                                    onPlay = {
-                                        val idx = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                                        onPlayTracks(tracks, idx)
                                     },
                                     onEdit = { editTrack = track },
                                 )
@@ -1721,13 +1651,136 @@ private fun VaultManagerContent(
 }
 
 @Composable
+private fun VaultSelectionBox(
+    checked: Boolean,
+    enabled: Boolean,
+    tint: Color,
+    onToggle: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(17.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(if (checked) tint else Color.Transparent)
+                .border(1.5.dp, if (checked) tint else c.soft, RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = c.onPrimary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultGroupHeaderRow(
+    label: String,
+    summary: String,
+    expanded: Boolean,
+    checked: Boolean,
+    enabled: Boolean,
+    indent: Dp,
+    primary: Boolean,
+    tint: Color,
+    onToggleCheck: () -> Unit,
+    onToggleExpand: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (primary) c.base else Color.Transparent)
+            .padding(horizontal = if (primary) 2.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        VaultSelectionBox(
+            checked = checked,
+            enabled = enabled,
+            tint = tint,
+            onToggle = onToggleCheck,
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled, onClick = onToggleExpand),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(if (primary) 16.dp else 15.dp)
+                    .rotate(if (expanded) 90f else 0f),
+            )
+            if (primary) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 2.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = c.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = summary,
+                        color = c.soft,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text(
+                    text = label,
+                    color = c.ink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = summary,
+                    color = c.soft,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun VaultTrackManagerRow(
     track: PlayerTrack,
     checked: Boolean,
-    isEn: Boolean,
     str: BanksalStrings,
+    indent: Dp,
     onToggle: () -> Unit,
-    onPlay: () -> Unit,
     onEdit: () -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -1735,34 +1788,29 @@ private fun VaultTrackManagerRow(
     val (badgeBg, badgeFg) = when (track.visibility) {
         "public_stream" -> c.accentSoft to c.accent
         "public_download" -> c.vaultSoft to c.vault
-        else -> c.base to c.soft
+        else -> c.lowest to c.soft
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 32.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(c.base)
-            .border(1.dp, c.border, RoundedCornerShape(11.dp))
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(start = indent)
+            .clip(RoundedCornerShape(8.dp))
+            .padding(horizontal = 2.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Checkbox(
+        VaultSelectionBox(
             checked = checked,
-            onCheckedChange = { onToggle() },
-            colors = CheckboxDefaults.colors(
-                checkedColor = c.accent,
-                checkmarkColor = c.onPrimary,
-                uncheckedColor = c.soft,
-            ),
+            enabled = true,
+            tint = c.accent,
+            onToggle = onToggle,
         )
         Column(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggle)
-                .padding(vertical = 4.dp),
+                .padding(vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
@@ -1773,55 +1821,41 @@ private fun VaultTrackManagerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "${track.artist.ifBlank { "—" }} · ${if (track.sizeBytes > 0L) formatBytes(track.sizeBytes) else track.shortSpec}",
-                color = c.soft,
-                fontSize = 10.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                Text(
+                    text = "${track.artist.ifBlank { "—" }} · ${if (track.sizeBytes > 0L) formatBytes(track.sizeBytes) else track.shortSpec}",
+                    color = c.soft,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(5.dp))
                         .background(badgeBg)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = vis,
                         color = badgeFg,
-                        fontSize = 9.5.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
                 }
-                if (track.isStreamOnly) {
-                    Text(
-                        text = str.castOrDownloadNotAllowedLabel,
-                        color = c.soft,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
         }
-        IconButton(onClick = onPlay, modifier = Modifier.size(32.dp)) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = str.playTrackDesc,
-                tint = c.accent,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+        IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
                 contentDescription = str.editMetadataBtn,
                 tint = c.soft,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
         }
     }

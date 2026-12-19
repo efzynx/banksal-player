@@ -49,6 +49,7 @@ interface BanksalStrings {
     val scopeGlobalFull: String
     val scopeVaultFull: String
     val emptyLocalBrowse: String
+    val emptyVaultBrowse: String
     val emptyTracksBrowse: String
     val emptyArtistsBrowse: String
     val emptyAlbumsBrowse: String
@@ -316,6 +317,9 @@ interface BanksalStrings {
     val vaultVisibilityPrivate: String
     val vaultVisibilityPublicStream: String
     val vaultVisibilityPublicDownload: String
+    val vaultVisibilityPrivateShort: String
+    val vaultVisibilityPublicStreamShort: String
+    val vaultVisibilityPublicDownloadShort: String
     val vaultApplyBtn: String
     val vaultClearSelection: String
     val vaultDeleteSelectedBtn: String
@@ -387,6 +391,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val scopeGlobalFull: String = "Katalog Global"
     override val scopeVaultFull: String = "Vault Pribadi"
     override val emptyLocalBrowse: String = "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memilih folder & memindai."
+    override val emptyVaultBrowse: String = "Belum ada lagu di Vault Pribadi. Unggah dari Profil → Penyimpanan Vault."
     override val emptyTracksBrowse: String = "Belum ada lagu pada filter ini."
     override val emptyArtistsBrowse: String = "Belum ada artis pada filter ini."
     override val emptyAlbumsBrowse: String = "Belum ada album pada filter ini."
@@ -643,6 +648,9 @@ val IndonesianStrings = object : BanksalStrings {
     override val vaultVisibilityPrivate: String = "Privat (sembunyikan)"
     override val vaultVisibilityPublicStream: String = "Publik — stream-only"
     override val vaultVisibilityPublicDownload: String = "Publik — boleh diunduh"
+    override val vaultVisibilityPrivateShort: String = "Privat"
+    override val vaultVisibilityPublicStreamShort: String = "Stream"
+    override val vaultVisibilityPublicDownloadShort: String = "Publik"
     override val vaultApplyBtn: String = "Terapkan"
     override val vaultClearSelection: String = "Batal"
     override val vaultDeleteSelectedBtn: String = "Hapus terpilih"
@@ -714,6 +722,7 @@ val EnglishStrings = object : BanksalStrings {
     override val scopeGlobalFull: String = "Global Catalog"
     override val scopeVaultFull: String = "Personal Vault"
     override val emptyLocalBrowse: String = "No local music detected yet. Open Settings → Local Music to pick a folder & scan."
+    override val emptyVaultBrowse: String = "No tracks in Personal Vault yet. Upload from Profile → Vault Storage."
     override val emptyTracksBrowse: String = "No tracks match this filter."
     override val emptyArtistsBrowse: String = "No artists match this filter."
     override val emptyAlbumsBrowse: String = "No albums match this filter."
@@ -970,6 +979,9 @@ val EnglishStrings = object : BanksalStrings {
     override val vaultVisibilityPrivate: String = "Private (hidden)"
     override val vaultVisibilityPublicStream: String = "Public — stream-only"
     override val vaultVisibilityPublicDownload: String = "Public — downloadable"
+    override val vaultVisibilityPrivateShort: String = "Private"
+    override val vaultVisibilityPublicStreamShort: String = "Stream"
+    override val vaultVisibilityPublicDownloadShort: String = "Public"
     override val vaultApplyBtn: String = "Apply"
     override val vaultClearSelection: String = "Cancel selection"
     override val vaultDeleteSelectedBtn: String = "Delete selected"

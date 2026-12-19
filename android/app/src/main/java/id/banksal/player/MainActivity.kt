@@ -836,7 +836,7 @@ private fun BanksalRootApp(
                             )
                         },
                         onOpenOffline = { vm.setDockTab(DockTab.OFFLINE) },
-                        onOpenVault = { vm.openVaultManager() },
+                        onOpenVault = { vm.openBrowseShortcut(scope = "personal", tab = BrowseTab.TRACKS) },
                         onOpenLocal = { vm.openBrowseShortcut(scope = "local", tab = BrowseTab.TRACKS) },
                         onOpenPipelineSettings = {
                             vm.setDockTab(DockTab.SETTINGS)
