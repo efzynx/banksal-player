@@ -58,6 +58,7 @@ jobs:
 
   android-apk:
     name: Android ARM64 APK Build (Kotlin Compose + Rust Core)
+    # APK-only: do not add bundleRelease/AAB artifacts to CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

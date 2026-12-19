@@ -64,9 +64,10 @@ All planned phases **0 through 12** in `ROADMAP.md` are implemented. Preserve th
 2. Create a focused branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`).
 3. Keep `ROADMAP.md` and `docs/phases/` accurate when completing new phases.
 4. Keep `.github/workflows/ci.yml` triggered for both `main` and `beta` pull requests and pushes.
-5. Keep `.github/workflows/beta-preview.yml` OS/artifact selection explicit and do not re-enable macOS build targets unless requested.
-6. Open focused pull requests against `beta` after passing verification. Do **not** target `main` for routine work.
-7. Treat `main` as the stable release branch. Promote `beta` to `main` only after the user explicitly confirms that `beta` is safe and ready for a stable release.
+5. Keep Android CI and beta preview artifacts APK-only; do not add `bundleRelease`/AAB to workflows.
+6. Keep `.github/workflows/beta-preview.yml` OS/artifact selection explicit and do not re-enable macOS build targets unless requested.
+7. Open focused pull requests against `beta` after passing verification. Do **not** target `main` for routine work.
+8. Treat `main` as the stable release branch. Promote `beta` to `main` only after the user explicitly confirms that `beta` is safe and ready for a stable release.
 
 ## Verification Commands
 
