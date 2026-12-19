@@ -136,6 +136,7 @@ import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
 import java.io.File
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -301,6 +302,20 @@ private fun BanksalRootApp(
     var batteryOptIgnored by remember { mutableStateOf(OfflineMusicStorage.isIgnoringBatteryOptimizations(ctx)) }
     var profileMenuOpen by remember { mutableStateOf(false) }
     var colorSchemeMenuOpen by remember { mutableStateOf(false) }
+    var overlayStatus by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage
+        if (msg.isNullOrBlank()) {
+            overlayStatus = null
+        } else {
+            overlayStatus = msg
+            delay(5000)
+            if (overlayStatus == msg) {
+                overlayStatus = null
+                if (state.player.snapshot.lastError != msg) vm.clearStatus()
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -870,44 +885,6 @@ private fun BanksalRootApp(
                 }
             }
 
-            // ── Status Message Toast Banner ─────────────────────────────────
-            AnimatedVisibility(visible = !state.statusMessage.isNullOrBlank()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    color = c.base,
-                    border = BorderStroke(1.dp, c.accentBorder),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = state.statusMessage.orEmpty(),
-                            color = c.ink,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Tutup pesan",
-                            tint = c.soft,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable { vm.clearStatus() },
-                        )
-                    }
-                }
-            }
-
             // ── Active Tab Content dengan Gestur Tarik-untuk-Muat-Ulang ─────
             PullToRefreshBox(
                 isRefreshing = state.isPullRefreshing,
@@ -1171,6 +1148,55 @@ private fun BanksalRootApp(
                 onSelectPlaylist = { pid -> vm.addTrackToPlaylist(pid, playlistTarget) },
                 onCreatePlaylist = vm::createPlaylist,
             )
+        }
+
+        // ── Top Status Overlay (auto-dismiss in 5 seconds) ────────────────
+        AnimatedVisibility(
+            visible = !overlayStatus.isNullOrBlank(),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = c.glassStrong,
+                border = BorderStroke(1.dp, c.accentBorder),
+                shadowElevation = 12.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = overlayStatus.orEmpty(),
+                        color = c.ink,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Tutup pesan",
+                        tint = c.soft,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable {
+                                val persistentError = state.player.snapshot.lastError == overlayStatus
+                                overlayStatus = null
+                                if (!persistentError) vm.clearStatus()
+                            },
+                    )
+                }
+            }
         }
 
         // ── Floating USB DAC Volume HUD (saat menekan tombol fisik volume HP) ─

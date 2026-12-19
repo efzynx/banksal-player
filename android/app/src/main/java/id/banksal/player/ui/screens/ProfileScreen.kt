@@ -259,23 +259,6 @@ fun ProfileScreen(
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                 )
-                val statusMsg = state.statusMessage
-                if (!statusMsg.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = c.accentSoft,
-                        border = BorderStroke(1.dp, c.accentBorder),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = statusMsg,
-                            color = c.ink,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
             }
 
             when (subpage) {
