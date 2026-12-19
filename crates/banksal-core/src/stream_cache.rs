@@ -11,6 +11,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+
+static PERSIST_COUNTER: AtomicU64 = AtomicU64::new(0);
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -205,14 +207,39 @@ struct Shared {
 
 impl Shared {
     fn persist_meta(&self) {
-        let meta = match self.meta.lock() {
+        let mut meta = match self.meta.lock() {
             Ok(g) => g.clone(),
             Err(_) => return,
         };
+        // Gabungkan dengan meta di disk agar penulis lama (worker yang baru berhenti)
+        // tidak menghapus progres chunk yang lebih baru dan tidak merusak file.
+        if let Ok(raw) = fs::read_to_string(&self.meta_path) {
+            if let Ok(disk) = serde_json::from_str::<CacheMeta>(&raw) {
+                if disk.url_key == meta.url_key {
+                    meta.chunks.extend(disk.chunks);
+                    meta.completed |= disk.completed;
+                    if meta.total_bytes == 0 {
+                        meta.total_bytes = disk.total_bytes;
+                    }
+                    if meta.supports_range.is_none() {
+                        meta.supports_range = disk.supports_range;
+                    }
+                    meta.last_access = meta.last_access.max(disk.last_access);
+                    meta.bytes_per_sec = meta.bytes_per_sec.max(disk.bytes_per_sec);
+                }
+            }
+        }
         if let Ok(json) = serde_json::to_vec(&meta) {
-            let tmp = self.entry_dir.join("meta.json.tmp");
+            // Nama file temp unik per penulis agar dua thread/worker tidak saling
+            // menimpa saat rename atomik (mencegah meta.json terpotong/rusak).
+            let unique = PERSIST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp = self
+                .entry_dir
+                .join(format!("meta.{}.{}.json.tmp", std::process::id(), unique));
             if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &self.meta_path);
+                if fs::rename(&tmp, &self.meta_path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
             }
         }
     }
@@ -1025,7 +1052,7 @@ fn evict_lru(account_root: &Path, max_bytes: u64, protect: Option<&Path>) {
         let is_protected = protect.map(|p| p == path.as_path()).unwrap_or(false)
             || active.contains(&path);
         if !is_protected && now.saturating_sub(meta.last_access) > MAX_CACHE_AGE_SECS {
-            let _ = fs::remove_dir_all(&path);
+            let _ = remove_entry_path(&path);
             continue;
         }
         let bytes = dir_chunks_bytes(&meta);
@@ -1045,7 +1072,7 @@ fn evict_lru(account_root: &Path, max_bytes: u64, protect: Option<&Path>) {
         if is_protected {
             continue;
         }
-        if fs::remove_dir_all(&path).is_ok() {
+        if remove_entry_path(&path) {
             total = total.saturating_sub(bytes);
         }
     }
@@ -1077,6 +1104,28 @@ pub fn cache_stats(base_dir: &Path, account: &str, max_mb: u32) -> StreamCacheSt
     }
 }
 
+/// Menghapus direktori entri cache dengan retry singkat; worker latar yang baru
+/// berhenti bisa sempat menulis meta.json di sela penghapusan.
+fn remove_entry_path(path: &Path) -> bool {
+    for attempt in 0..5 {
+        if !path.exists() {
+            return true;
+        }
+        let res = if path.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        if res.is_ok() && !path.exists() {
+            return true;
+        }
+        if attempt < 4 {
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    !path.exists()
+}
+
 fn clear_entries_in(account_root: &Path, active: &HashSet<PathBuf>) {
     if let Ok(rd) = fs::read_dir(account_root) {
         for ent in rd.flatten() {
@@ -1084,11 +1133,7 @@ fn clear_entries_in(account_root: &Path, active: &HashSet<PathBuf>) {
             if active.contains(&path) {
                 continue;
             }
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
+            let _ = remove_entry_path(&path);
         }
     }
 }
@@ -1302,13 +1347,27 @@ mod tests {
             assert!(saw_target, "seek maju harus meminta range dekat target: {later:?}");
         }
 
-        // Seek mundur ke area yang sudah ter-cache: tidak ada request baru.
-        let before_reqs = server.requests.load(Ordering::SeqCst);
+        // Seek mundur ke area yang sudah ter-cache: tidak ada request baru untuk chunk 0.
+        // (Prefetch latar untuk area lain boleh saja masih berjalan, jadi yang dihitung
+        // adalah request yang menyentuh awal file / chunk cached.)
+        let count_chunk0_reqs = || -> usize {
+            server
+                .ranges
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("bytes=0-"))
+                .count()
+        };
+        let before_zero_reqs = count_chunk0_reqs();
         src.seek(SeekFrom::Start(0)).unwrap();
         let again = read_n(&mut src, 1024);
         assert_eq!(&again[..], &payload[..1024]);
-        let after_reqs = server.requests.load(Ordering::SeqCst);
-        assert_eq!(before_reqs, after_reqs, "seek mundur ke chunk cached memicu request baru");
+        let after_zero_reqs = count_chunk0_reqs();
+        assert_eq!(
+            before_zero_reqs, after_zero_reqs,
+            "seek mundur ke chunk cached memicu request baru"
+        );
 
         // Jeda agar worker sempat menyelesaikan chunk lain lalu drop.
         drop(src);
