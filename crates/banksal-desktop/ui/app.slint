@@ -128,6 +128,18 @@ export component MainWindow inherits Window {
     // Profile state
     in-out property <string> profile-username: "owner";
     in-out property <string> profile-subtitle: "";
+    in-out property <string> profile-display-name: "";
+    in-out property <string> profile-bio: "";
+    in-out property <string> profile-email: "";
+    in-out property <string> profile-tier-label: "FREE";
+    in-out property <string> profile-tier-style: "free";
+    in-out property <bool> profile-is-owner: false;
+    in-out property <bool> has-profile-avatar: false;
+    in-out property <image> profile-avatar;
+    in-out property <string> profile-avatar-path: "";
+    in-out property <string> profile-password-current: "";
+    in-out property <string> profile-password-new: "";
+    in-out property <string> profile-status: "";
     in-out property <string> vault-quota-text: "0 / 1 GB · 0%";
     in-out property <string> vault-quota-pct: "0%";
     in-out property <float> vault-quota-ratio: 0.0;
@@ -221,6 +233,10 @@ export component MainWindow inherits Window {
     callback refresh-stats();
     callback play-top-song-index(int);
     callback play-all-top-songs();
+    callback save-profile(string, string, string);
+    callback change-password(string, string);
+    callback upload-avatar(string);
+    callback delete-avatar();
 
     if !logged-in || show-add-account : LoginView {
         width: parent.width;
@@ -362,6 +378,18 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 username: root.profile-username;
                 account-subtitle: root.profile-subtitle;
+                display-name <=> root.profile-display-name;
+                bio <=> root.profile-bio;
+                email <=> root.profile-email;
+                tier-label: root.profile-tier-label;
+                tier-style: root.profile-tier-style;
+                is-owner: root.profile-is-owner;
+                has-avatar: root.has-profile-avatar;
+                avatar: root.profile-avatar;
+                avatar-path <=> root.profile-avatar-path;
+                password-current <=> root.profile-password-current;
+                password-new <=> root.profile-password-new;
+                profile-status: root.profile-status;
                 vault-quota-text: root.vault-quota-text;
                 vault-quota-ratio: root.vault-quota-ratio;
                 accounts: root.saved-accounts;
@@ -382,6 +410,10 @@ export component MainWindow inherits Window {
                 refresh-stats => { root.refresh-stats(); }
                 play-top-song-index(i) => { root.play-top-song-index(i); }
                 play-all-top-songs => { root.play-all-top-songs(); }
+                save-profile(dn, b, em) => { root.save-profile(dn, b, em); }
+                change-password(cur, nw) => { root.change-password(cur, nw); }
+                upload-avatar(p) => { root.upload-avatar(p); }
+                delete-avatar => { root.delete-avatar(); }
             }
         }
 

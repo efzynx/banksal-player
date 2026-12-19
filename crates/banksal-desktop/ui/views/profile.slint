@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
 import { AccountRowData, TopArtistRowData, TopSongRowData } from "../types.slint";
-import { SurfaceCard, SecondaryButton, TactileRound, MeterBar } from "../components.slint";
+import { SurfaceCard, SecondaryButton, PrimaryButton, TactileRound, MeterBar } from "../components.slint";
 
 component KpiTile inherits SurfaceCard {
     in property <string> label;
@@ -27,9 +27,48 @@ component KpiTile inherits SurfaceCard {
     }
 }
 
+component LabeledInput inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> password: false;
+    spacing: 4px;
+    Text { text: label; color: Theme.soft; font-size: 11.5px; font-weight: 600; }
+    Rectangle {
+        height: 36px;
+        border-radius: 11px;
+        background: Theme.lowest;
+        border-width: 1px;
+        border-color: Theme.border-solid;
+        HorizontalLayout {
+            padding-left: 10px; padding-right: 10px;
+            TextInput {
+                horizontal-stretch: 1;
+                text <=> root.text;
+                color: Theme.ink;
+                font-size: 12.5px;
+                vertical-alignment: center;
+                single-line: true;
+                input-type: root.password ? InputType.password : InputType.text;
+            }
+        }
+    }
+}
+
 export component ProfileView inherits Rectangle {
     in property <string> username: "owner";
     in property <string> account-subtitle: "";
+    in-out property <string> display-name: "";
+    in-out property <string> bio: "";
+    in-out property <string> email: "";
+    in property <string> tier-label: "FREE";
+    in property <string> tier-style: "free";
+    in property <bool> is-owner: false;
+    in property <bool> has-avatar: false;
+    in property <image> avatar;
+    in-out property <string> avatar-path: "";
+    in-out property <string> password-current: "";
+    in-out property <string> password-new: "";
+    in property <string> profile-status: "";
     in property <string> vault-quota-text: "0 / 1 GB · 0%";
     in property <float> vault-quota-ratio: 0.0;
     in property <[AccountRowData]> accounts;
@@ -53,6 +92,10 @@ export component ProfileView inherits Rectangle {
     callback play-top-song-index(int);
     callback play-all-top-songs();
     callback refresh-stats();
+    callback save-profile(string, string, string);
+    callback change-password(string, string);
+    callback upload-avatar(string);
+    callback delete-avatar();
 
     background: Theme.canvas;
 
@@ -94,23 +137,63 @@ export component ProfileView inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 12px;
                                 Rectangle {
-                                    width: 44px; height: 44px;
-                                    border-radius: 14px;
+                                    width: 54px; height: 54px;
+                                    border-radius: 27px;
+                                    clip: true;
                                     background: Theme.accent-soft;
-                                    border-width: 1px;
+                                    border-width: 2px;
                                     border-color: Theme.accent-border;
-                                    Icon {
+                                    if has-avatar : Image {
+                                        x: 0; y: 0;
+                                        width: parent.width; height: parent.height;
+                                        source: avatar;
+                                        image-fit: ImageFit.cover;
+                                    }
+                                    if !has-avatar : Icon {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         name: "person";
-                                        size: 20px;
+                                        size: 22px;
                                         color: Theme.accent;
                                     }
                                 }
                                 VerticalLayout {
-                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
-                                    Text { text: username; color: Theme.ink; font-size: 17px; font-weight: 700; }
+                                    horizontal-stretch: 1; alignment: center; spacing: 3px;
+                                    Text { text: username; color: Theme.ink; font-size: 17px; font-weight: 700; overflow: elide; }
                                     Text { text: account-subtitle; color: Theme.vault; font-size: 11.5px; overflow: elide; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Rectangle {
+                                            height: 20px;
+                                            width: tier-txt.preferred-width + 16px;
+                                            border-radius: 10px;
+                                            background: tier-style == "premium" || tier-style == "owner" ? Theme.accent-soft : Theme.vault-soft;
+                                            border-width: 1px;
+                                            border-color: tier-style == "premium" || tier-style == "owner" ? Theme.accent-border : Theme.vault-border;
+                                            tier-txt := Text {
+                                                x: 8px; y: (parent.height - self.height) / 2;
+                                                text: tier-label;
+                                                color: tier-style == "premium" || tier-style == "owner" ? Theme.accent : Theme.vault;
+                                                font-size: 9.5px;
+                                                font-weight: 800;
+                                            }
+                                        }
+                                        if is-owner : Rectangle {
+                                            height: 20px;
+                                            width: owner-txt.preferred-width + 16px;
+                                            border-radius: 10px;
+                                            background: Theme.vault-soft;
+                                            border-width: 1px;
+                                            border-color: Theme.vault-border;
+                                            owner-txt := Text {
+                                                x: 8px; y: (parent.height - self.height) / 2;
+                                                text: "OWNER";
+                                                color: Theme.vault;
+                                                font-size: 9.5px;
+                                                font-weight: 800;
+                                            }
+                                        }
+                                    }
                                 }
                                 SecondaryButton {
                                     icon: "logout";
@@ -126,6 +209,40 @@ export component ProfileView inherits Rectangle {
                                 ratio: vault-quota-ratio;
                                 fill-color: Theme.vault;
                             }
+                            if profile-status != "" : Text {
+                                text: profile-status;
+                                color: Theme.soft;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    SurfaceCard {
+                        height: edit-col.preferred-height + 16px;
+                        edit-col := VerticalLayout {
+                            x: 0; y: 0; width: parent.width;
+                            padding: 20px; spacing: 10px;
+                            Text { text: Theme.is-english ? "Edit profile" : "Edit profil"; color: Theme.ink; font-size: 16px; font-weight: 700; }
+                            LabeledInput { label: Theme.is-english ? "Display name" : "Nama tampilan"; text <=> root.display-name; }
+                            LabeledInput { label: Theme.is-english ? "Bio" : "Bio"; text <=> root.bio; }
+                            LabeledInput { label: "Email"; text <=> root.email; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PrimaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Save profile" : "Simpan profil"; clicked => { root.save-profile(display-name, bio, email); } }
+                            }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            LabeledInput { label: Theme.is-english ? "Avatar path (JPEG/PNG/WebP)" : "Path avatar (JPEG/PNG/WebP)"; text <=> root.avatar-path; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton { horizontal-stretch: 1; icon: "cloud"; label: Theme.is-english ? "Upload avatar" : "Unggah avatar"; clicked => { root.upload-avatar(avatar-path); } }
+                                if has-avatar || avatar-path != "" : SecondaryButton { horizontal-stretch: 1; icon: "delete"; destructive: true; label: Theme.is-english ? "Remove" : "Hapus"; clicked => { root.delete-avatar(); } }
+                            }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            Text { text: Theme.is-english ? "Change password" : "Ganti kata sandi"; color: Theme.ink; font-size: 14px; font-weight: 700; }
+                            LabeledInput { label: Theme.is-english ? "Current password" : "Kata sandi saat ini"; password: true; text <=> root.password-current; }
+                            LabeledInput { label: Theme.is-english ? "New password (min. 8)" : "Kata sandi baru (min. 8)"; password: true; text <=> root.password-new; }
+                            SecondaryButton { icon: "tune"; label: Theme.is-english ? "Change password" : "Ganti kata sandi"; clicked => { root.change-password(password-current, password-new); } }
                         }
                     }
 

@@ -11,8 +11,8 @@ use banksal_core::{
         clean_lyric_lines, clean_plain_lyrics, fetch_lyrics_from_provider, fetch_online_lyrics,
     },
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot, BanksalClient, HistoryItem,
-    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount, ThemeMode,
-    VaultQuota,
+    LocalStore, LyricLine, PlaybackStatus, PlayerTrack, PlaylistSummary, SavedAccount,
+    ThemeMode, UserInfo, VaultQuota, normalize_tier,
 };
 mod media;
 mod tray;
@@ -35,6 +35,12 @@ enum UiMsg {
         history: Option<Vec<HistoryItem>>,
         quota: Option<VaultQuota>,
     },
+    ProfileLoaded {
+        profile: Result<UserInfo, String>,
+        avatar: Option<SharedPixelBuffer<Rgba8Pixel>>,
+        message: Option<String>,
+    },
+    ProfileMessage(String),
     AlbumsLoaded(Result<Vec<AlbumSummary>, String>),
     AlbumDetailLoaded(Result<Vec<PlayerTrack>, String>),
     PlaylistTracksLoaded {
@@ -104,6 +110,8 @@ struct AppState {
     audio: Arc<AudioEngine>,
     client: Option<BanksalClient>,
     settings: AppSettings,
+    profile: Option<UserInfo>,
+    avatar: Option<Image>,
 
     albums: Vec<AlbumSummary>,
     detail_tracks: Vec<PlayerTrack>,
@@ -179,6 +187,8 @@ impl AppState {
             audio,
             client: None,
             settings,
+            profile: None,
+            avatar: None,
             albums: Vec::new(),
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
@@ -297,6 +307,54 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 }
                 Err(err) => ui.set_login_error(err.into()),
             }
+        }
+        UiMsg::ProfileLoaded {
+            profile,
+            avatar,
+            message,
+        } => {
+            match profile {
+                Ok(user) => {
+                    let tier = normalize_tier(&user.tier);
+                    let display = if user.display.trim().is_empty() {
+                        user.username.clone()
+                    } else {
+                        user.display.clone()
+                    };
+                    state.borrow_mut().profile = Some(user.clone());
+                    ui.set_profile_display_name(display.clone().into());
+                    ui.set_profile_bio(user.bio.clone().into());
+                    ui.set_profile_email(user.email.clone().into());
+                    ui.set_profile_username(display.clone().into());
+                    ui.set_profile_subtitle(
+                        format!("@{} · {}", user.username, tier.to_uppercase()).into(),
+                    );
+                    ui.set_profile_tier_label(tier.to_uppercase().into());
+                    ui.set_profile_tier_style(tier.clone().into());
+                    ui.set_profile_is_owner(user.role.eq_ignore_ascii_case("owner"));
+                    if let Some(buf) = avatar {
+                        let img = Image::from_rgba8(buf);
+                        state.borrow_mut().avatar = Some(img.clone());
+                        ui.set_profile_avatar(img);
+                        ui.set_has_profile_avatar(true);
+                    } else if !user.avatar_url.trim().is_empty() {
+                        // Avatar URL exists but bytes failed to load; keep initials fallback.
+                    } else {
+                        state.borrow_mut().avatar = None;
+                        ui.set_has_profile_avatar(false);
+                    }
+                }
+                Err(err) => {
+                    ui.set_profile_status(format!("Gagal memuat profil: {err}").into());
+                }
+            }
+            if let Some(msg) = message {
+                ui.set_profile_status(msg.into());
+            }
+        }
+        UiMsg::ProfileMessage(msg) => {
+            ui.set_profile_status(msg.into());
+            ui.set_status_text(ui.get_profile_status());
         }
         UiMsg::ProfileDataLoaded {
             favorites,
@@ -1608,6 +1666,136 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             }
         });
     }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_save_profile(move |display, bio, email| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let display = display.trim().to_string();
+            let bio = bio.trim().to_string();
+            let email = email.trim().to_string();
+            if display.is_empty() {
+                u.set_profile_status(if u.get_language_mode() == "en" {
+                    "Display name is required.".into()
+                } else {
+                    "Nama tampilan wajib diisi.".into()
+                });
+                return;
+            }
+            let cli = st.borrow().client.clone();
+            let Some(cli) = cli else { return };
+            let rt = st.borrow().rt.clone();
+            u.set_profile_status("Menyimpan profil...".into());
+            rt.spawn(async move {
+                let res = cli
+                    .update_me_profile(Some(&display), Some(&bio), Some(&email))
+                    .await
+                    .map_err(|e| e.to_string());
+                match res {
+                    Ok(user) => post_ui(UiMsg::ProfileLoaded {
+                        profile: Ok(user),
+                        avatar: None,
+                        message: Some("Profil berhasil disimpan.".into()),
+                    }),
+                    Err(err) => post_ui(UiMsg::ProfileMessage(format!("Gagal simpan profil: {err}"))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_change_password(move |current, new_password| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let current = current.to_string();
+            let new_password = new_password.to_string();
+            if current.is_empty() || new_password.len() < 8 {
+                u.set_profile_status(
+                    "Kata sandi saat ini wajib diisi dan kata sandi baru minimal 8 karakter.".into(),
+                );
+                return;
+            }
+            let cli = st.borrow().client.clone();
+            let Some(cli) = cli else { return };
+            let rt = st.borrow().rt.clone();
+            u.set_profile_status("Mengganti kata sandi...".into());
+            rt.spawn(async move {
+                match cli.change_password(&current, &new_password).await {
+                    Ok(()) => post_ui(UiMsg::ProfileMessage(
+                        "Kata sandi berhasil diganti.".into(),
+                    )),
+                    Err(err) => post_ui(UiMsg::ProfileMessage(format!(
+                        "Gagal mengganti kata sandi: {err}"
+                    ))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_upload_avatar(move |path| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let path = path.trim().to_string();
+            if path.is_empty() {
+                u.set_profile_status("Pilih berkas avatar terlebih dahulu.".into());
+                return;
+            }
+            let cli = st.borrow().client.clone();
+            let Some(cli) = cli else { return };
+            let rt = st.borrow().rt.clone();
+            u.set_profile_status("Mengunggah avatar...".into());
+            rt.spawn(async move {
+                let bytes = match std::fs::read(&path) {
+                    Ok(b) if !b.is_empty() && b.len() <= 1024 * 1024 => b,
+                    Ok(_) => {
+                        post_ui(UiMsg::ProfileMessage(
+                            "Ukuran avatar harus 1 KB–1 MB.".into(),
+                        ));
+                        return;
+                    }
+                    Err(err) => {
+                        post_ui(UiMsg::ProfileMessage(format!("Gagal membaca avatar: {err}")));
+                        return;
+                    }
+                };
+                let avatar = decode_pixel_buffer(&bytes);
+                match cli.upload_avatar_bytes(&bytes).await {
+                    Ok(user) => post_ui(UiMsg::ProfileLoaded {
+                        profile: Ok(user),
+                        avatar,
+                        message: Some("Avatar berhasil diperbarui.".into()),
+                    }),
+                    Err(err) => post_ui(UiMsg::ProfileMessage(format!("Gagal unggah avatar: {err}"))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_delete_avatar(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let cli = st.borrow().client.clone();
+            let Some(cli) = cli else { return };
+            let rt = st.borrow().rt.clone();
+            u.set_profile_status("Menghapus avatar...".into());
+            rt.spawn(async move {
+                match cli.delete_avatar().await {
+                    Ok(user) => post_ui(UiMsg::ProfileLoaded {
+                        profile: Ok(user),
+                        avatar: None,
+                        message: Some("Avatar dihapus.".into()),
+                    }),
+                    Err(err) => post_ui(UiMsg::ProfileMessage(format!("Gagal hapus avatar: {err}"))),
+                }
+            });
+        });
+    }
 }
 
 fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: SavedAccount) {
@@ -1625,10 +1813,15 @@ fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: Sa
         state.borrow_mut().client = Some(cli);
         ui.set_logged_in(true);
         ui.set_show_add_account(false);
-        ui.set_profile_username(acct.username.into());
-        ui.set_profile_subtitle(
-            format!("{} · {}", acct.server_url, acct.tier.to_uppercase()).into(),
-        );
+    ui.set_profile_username(acct.username.clone().into());
+    ui.set_profile_subtitle(
+        format!(
+            "{} · {}",
+            acct.server_url,
+            normalize_tier(&acct.tier).to_uppercase()
+        )
+        .into(),
+    );
         refresh_accounts_and_cache_ui(ui, &state.borrow());
         load_library_and_profile(ui, state);
     }
@@ -1642,6 +1835,42 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let Some(c) = s.client.clone() else { return };
         (c, s.rt.clone())
     };
+
+    {
+        let cli_profile = cli.clone();
+        rt.spawn(async move {
+            let res = async {
+                let user = cli_profile
+                    .get_me_profile()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let version = avatar_version_from_url(&user.avatar_url);
+                let avatar = if user.id > 0 && !version.is_empty() {
+                    cli_profile
+                        .fetch_user_avatar_bytes(user.id, &version)
+                        .await
+                        .ok()
+                        .and_then(|bytes| decode_pixel_buffer(&bytes))
+                } else {
+                    None
+                };
+                Ok::<_, String>((user, avatar))
+            }
+            .await;
+            match res {
+                Ok((user, avatar)) => post_ui(UiMsg::ProfileLoaded {
+                    profile: Ok(user),
+                    avatar,
+                    message: None,
+                }),
+                Err(err) => post_ui(UiMsg::ProfileLoaded {
+                    profile: Err(err),
+                    avatar: None,
+                    message: None,
+                }),
+            }
+        });
+    }
 
     rt.spawn(async move {
         let (fav_res, pl_res, hist_res, quota_res) = tokio::join!(
@@ -1657,6 +1886,14 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             quota: quota_res.ok(),
         });
     });
+}
+
+fn avatar_version_from_url(url: &str) -> String {
+    let query = url.split('?').nth(1).unwrap_or("");
+    query
+        .split('&')
+        .find_map(|p| p.strip_prefix("v=").map(|v| v.to_string()))
+        .unwrap_or_default()
 }
 
 fn load_albums(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
@@ -2162,9 +2399,21 @@ fn reset_playback_state(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         s.last_media_status = PlaybackStatus::Stopped;
         s.last_media_track_id.clear();
         s.media_pos_ticks = 0;
+        s.profile = None;
+        s.avatar = None;
 
         ui.set_now_open(false);
         ui.set_album_open(false);
+        ui.set_has_profile_avatar(false);
+        ui.set_profile_status("".into());
+        ui.set_profile_display_name("".into());
+        ui.set_profile_bio("".into());
+        ui.set_profile_email("".into());
+        ui.set_profile_tier_label("FREE".into());
+        ui.set_profile_tier_style("free".into());
+        ui.set_profile_is_owner(false);
+        ui.set_profile_password_current("".into());
+        ui.set_profile_password_new("".into());
         ui.set_playing(false);
         ui.set_has_cover(false);
         ui.set_cur_title("".into());
