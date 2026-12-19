@@ -343,6 +343,12 @@ private fun BanksalRootApp(
         if (uris.isNotEmpty()) vm.uploadVaultUris(uris)
     }
 
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.uploadAvatarUri(uri)
+    }
+
     val autoeqFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -830,7 +836,7 @@ private fun BanksalRootApp(
                             )
                         },
                         onOpenOffline = { vm.setDockTab(DockTab.OFFLINE) },
-                        onOpenVault = { vm.openBrowseShortcut(scope = "personal", tab = BrowseTab.TRACKS) },
+                        onOpenVault = { vm.openVaultManager() },
                         onOpenLocal = { vm.openBrowseShortcut(scope = "local", tab = BrowseTab.TRACKS) },
                         onOpenPipelineSettings = {
                             vm.setDockTab(DockTab.SETTINGS)
@@ -1026,6 +1032,12 @@ private fun BanksalRootApp(
                 },
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
+                onSaveProfile = vm::saveProfile,
+                onChangePassword = vm::changePassword,
+                onPickAvatar = { avatarPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
+                onDeleteAvatar = vm::deleteAvatar,
+                onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },
+                onUpdateVaultVisibility = vm::updateVaultVisibility,
                 onDeleteVaultTrack = { t -> vm.deleteVaultTrack(t, deleteFile = true) },
                 onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },
                 onPlayTracks = { list, idx ->
@@ -1036,6 +1048,7 @@ private fun BanksalRootApp(
                 onSwitchAccount = vm::switchAccount,
                 onRemoveAccount = vm::removeSavedAccount,
                 onLogout = vm::logout,
+                onStartVaultConsumed = vm::consumeProfileStartVault,
             )
         }
 
@@ -1047,6 +1060,7 @@ private fun BanksalRootApp(
                 coverPath = state.coverPaths[inspected.coverHash],
                 localFilePath = state.inspectedLocalPath,
                 isCached = state.cachedTrackIds.contains(inspected.id),
+                canDownload = state.userCanDownload,
                 onDismiss = vm::dismissInspectTrack,
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },

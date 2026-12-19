@@ -29,6 +29,7 @@ import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.PlaylistSummary
 import id.banksal.player.core.ProfileStatsPayload
 import id.banksal.player.core.SavedAccount
+import id.banksal.player.core.UserProfile
 import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.core.VaultQuota
@@ -114,15 +115,22 @@ data class MainUiState(
     val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
     val nowPlayingOpen: Boolean = false,
     val profileOpen: Boolean = false,
+    val profileStartVault: Boolean = false,
     val addAccountOpen: Boolean = false,
     val detailSheet: DetailSheetState? = null,
 
     // Profil & Upload Vault (Fase 6 & 12)
     val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
     val profileStatsLoading: Boolean = false,
+    val profileUser: UserProfile? = null,
+    val profileAvatarPath: String? = null,
+    val profileBusy: Boolean = false,
+    val avatarBusy: Boolean = false,
+    val passwordBusy: Boolean = false,
     val vaultUploads: List<VaultUploadTask> = emptyList(),
     val vaultTracks: List<PlayerTrack> = emptyList(),
     val vaultTracksLoading: Boolean = false,
+    val vaultBulkBusy: Boolean = false,
 
     // Sleep Timer & DAC Volume HUD (Fase 7)
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
@@ -180,4 +188,6 @@ data class MainUiState(
 ) {
     val loggedIn: Boolean get() = account != null
     val cachedTrackIds: Set<String> get() = offlineEntries.mapTo(HashSet()) { it.track.id }
+    val userCanDownload: Boolean get() = profileUser?.canDownload ?: true
+    val userTier: String get() = profileUser?.tier?.ifBlank { null } ?: account?.tier ?: "free"
 }

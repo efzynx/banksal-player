@@ -74,7 +74,13 @@ fun OfflineScreen(
     var confirmClear by remember { mutableStateOf(false) }
 
     val curTrack = state.player.currentTrack
-    val canCacheCurrent = curTrack != null && !curTrack.id.startsWith("local::")
+    val curCached = state.player.currentCached
+    val curCanDownload = curTrack?.let { t ->
+        !t.id.startsWith("local::") &&
+            (curCached || t.isDownloadPermitted(state.userCanDownload))
+    } == true
+    val canCacheCurrent = curTrack != null && !curTrack.id.startsWith("local::") && curCanDownload
+    val isIndonesian = str.isIndonesian
     val softCapBytes = 2L * 1024L * 1024L * 1024L
     val ratio = (state.offlineTotalBytes.toFloat() / softCapBytes.toFloat()).coerceIn(0f, 1f)
     val offlineTracks = remember(state.offlineEntries) { state.offlineEntries.map { it.track } }
@@ -120,12 +126,12 @@ fun OfflineScreen(
                                 .height(40.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.player.currentCached) c.base else c.primary,
-                                contentColor = if (state.player.currentCached) c.ink else c.onPrimary,
+                                containerColor = if (curCached) c.base else c.primary,
+                                contentColor = if (curCached) c.ink else c.onPrimary,
                             ),
                         ) {
                             Text(
-                                text = if (state.player.currentCached) str.removeThisTrack else str.saveThisTrack,
+                                text = if (curCached) str.removeThisTrack else str.saveThisTrack,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -196,7 +202,7 @@ fun OfflineScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = if (str.cancelBtn == "Cancel") {
+                                text = if (!isIndonesian) {
                                     if (activeCount > 0) "SAVING OFFLINE ($activeCount)" else "DOWNLOAD STATUS"
                                 } else {
                                     if (activeCount > 0) "SEDANG MENYIMPAN ($activeCount)" else "STATUS UNDUHAN"
@@ -207,7 +213,7 @@ fun OfflineScreen(
                             )
                             if (queuedCount > 0) {
                                 Text(
-                                    text = if (str.cancelBtn == "Cancel") "Cancel queue" else "Batalkan antrean",
+                                    text = if (!isIndonesian) "Cancel queue" else "Batalkan antrean",
                                     color = c.error,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -220,7 +226,7 @@ fun OfflineScreen(
                         OfflineDownloadProgressCard(
                             task = task,
                             coverPath = state.coverPaths[task.track.coverHash],
-                            isEnglish = str.cancelBtn == "Cancel",
+                            isEnglish = !isIndonesian,
                             onRetry = { onToggleCacheCurrent(task.track) },
                             onDismiss = { onDismissDownload(task.track.id) },
                         )
@@ -292,7 +298,7 @@ fun OfflineScreen(
                                 }
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Hapus cache",
+                                    contentDescription = if (isIndonesian) "Hapus cache" else "Remove cache",
                                     tint = c.soft,
                                     modifier = Modifier
                                         .size(22.dp)

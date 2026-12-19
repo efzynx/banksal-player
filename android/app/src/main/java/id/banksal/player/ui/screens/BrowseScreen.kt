@@ -152,7 +152,7 @@ fun BrowseScreen(
     var searchFocused by remember { mutableStateOf(false) }
 
     val hasActiveFilter = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
-    val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
+    val scopeAccent = if (state.scope == "local") c.vault else c.accent
 
     Column(
         modifier = Modifier
@@ -325,6 +325,7 @@ fun BrowseScreen(
                 curTrackId = curTrack?.id,
                 isActivelyPlaying = isActivelyPlaying,
                 cachedIds = state.cachedTrackIds,
+                userCanDownload = state.userCanDownload,
                 bottomPadding = bottomPadding,
                 onBack = onCloseDetail,
                 onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
@@ -342,7 +343,7 @@ fun BrowseScreen(
         }
 
         // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album · Koleksi] + Dropdown Filter Cakupan
-        val isEn = str.cancelBtn == "Cancel"
+        val isEn = !str.isIndonesian
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -452,10 +453,12 @@ fun BrowseScreen(
                             val isActive = curTrack?.id == track.id
                             val isLocal = track.scope == "local" || track.id.startsWith("local::")
                             val isCached = state.cachedTrackIds.contains(track.id)
+                            val canDownload = track.isDownloadPermitted(state.userCanDownload)
                             SwipeableTrackContainer(
                                 isLocal = isLocal,
                                 isFavorite = track.favorite,
                                 isCached = isCached,
+                                canDownload = canDownload,
                                 onInspect = { onInspectTrack(track) },
                                 onEnqueueNext = { onEnqueueNext(track) },
                                 onToggleFavorite = { onToggleFavorite(track) },
@@ -625,7 +628,6 @@ private fun BrowseFilterPopupDialog(
                         "all" to str.scopeAllShort,
                         "local" to str.scopeLocalShort,
                         "global" to str.scopeGlobalShort,
-                        "personal" to str.scopeVaultShort,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -633,7 +635,7 @@ private fun BrowseFilterPopupDialog(
                     ) {
                         scopeOptions.forEach { (key, label) ->
                             val active = state.scope == key
-                            val tint = if (key == "local" || key == "personal") c.vault else c.accent
+                            val tint = if (key == "local") c.vault else c.accent
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -767,6 +769,7 @@ private fun TrackRowItem(
     onClick: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     BanksalCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -829,7 +832,7 @@ private fun TrackRowItem(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = if (track.scope == "local") "Lokal · ${track.shortSpec}" else track.shortSpec,
+                    text = if (track.scope == "local") "${str.scopeLocalShort} · ${track.shortSpec}" else track.shortSpec,
                     color = if (track.scope == "local") c.vault else c.placeholder,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1002,17 +1005,17 @@ private fun AlbumGridCard(
                 }
 
                 val str = BanksalTheme.strings
-                val badge = when (album.scope) {
-                    "personal" -> str.scopeVaultShort
-                    "local" -> str.scopeLocalShort
-                    else -> str.songsCount(album.trackCount.toInt())
+                val badge = if (album.scope == "local") {
+                    str.scopeLocalShort
+                } else {
+                    str.songsCount(album.trackCount.toInt())
                 }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (album.scope == "personal" || album.scope == "local") c.vault else c.accent)
+                        .background(if (album.scope == "local") c.vault else c.accent)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(badge, color = c.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -1044,6 +1047,7 @@ private fun DetailTrackListCard(
     curTrackId: String?,
     isActivelyPlaying: Boolean,
     cachedIds: Set<String>,
+    userCanDownload: Boolean,
     bottomPadding: Dp,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
@@ -1056,6 +1060,7 @@ private fun DetailTrackListCard(
     onRemoveFromPlaylist: (Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     BanksalCard(
         modifier = Modifier
             .fillMaxSize()
@@ -1075,7 +1080,7 @@ private fun DetailTrackListCard(
             ) {
                 RoundIconButton(
                     icon = Icons.Rounded.ChevronLeft,
-                    contentDescription = "Kembali",
+                    contentDescription = str.backDesc,
                     onClick = onBack,
                     size = 34.dp,
                 )
@@ -1122,11 +1127,14 @@ private fun DetailTrackListCard(
                         size = 34.dp,
                     )
                 }
-                val hasDownloadable = detail.tracks.any { !it.id.startsWith("local::") && !cachedIds.contains(it.id) }
+                val hasDownloadable = detail.tracks.any {
+                    !it.id.startsWith("local::") && !cachedIds.contains(it.id) &&
+                        it.isDownloadPermitted(userCanDownload)
+                }
                 if (hasDownloadable) {
                     RoundIconButton(
                         icon = Icons.Rounded.Download,
-                        contentDescription = "Simpan semua offline",
+                        contentDescription = str.saveAllOfflineDesc,
                         onClick = onBatchDownloadOffline,
                         size = 34.dp,
                     )
@@ -1134,7 +1142,7 @@ private fun DetailTrackListCard(
                 if (detail.tracks.isNotEmpty()) {
                     RoundIconButton(
                         icon = Icons.Rounded.PlayArrow,
-                        contentDescription = "Putar semua",
+                        contentDescription = str.playAllDesc,
                         onClick = { onPlay(0) },
                         size = 36.dp,
                         primary = true,
@@ -1156,10 +1164,12 @@ private fun DetailTrackListCard(
                         val isActive = curTrackId == track.id
                         val isLocal = track.scope == "local" || track.id.startsWith("local::")
                         val isCached = cachedIds.contains(track.id)
+                        val canDownload = track.isDownloadPermitted(userCanDownload)
                         SwipeableTrackContainer(
                             isLocal = isLocal,
                             isFavorite = track.favorite,
                             isCached = isCached,
+                            canDownload = canDownload,
                             onInspect = { onInspectTrack(track) },
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },
@@ -1201,7 +1211,7 @@ private fun DetailTrackListCard(
                                 } else {
                                     RoundIconButton(
                                         icon = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Putar",
+                                        contentDescription = str.playTrackDesc,
                                         onClick = { onPlay(idx) },
                                         size = 30.dp,
                                     )
@@ -1216,7 +1226,7 @@ private fun DetailTrackListCard(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · Lokal" else ""}",
+                                        text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
                                         color = c.soft,
                                         fontSize = 10.5.sp,
                                     )
@@ -1224,14 +1234,18 @@ private fun DetailTrackListCard(
                                 if (!isLocal) {
                                     RoundIconButton(
                                         icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = "Favorit",
+                                        contentDescription = str.favoriteDesc,
                                         onClick = { onToggleFavorite(track) },
                                         size = 30.dp,
                                         active = track.favorite,
                                     )
                                     RoundIconButton(
                                         icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                                        contentDescription = "Simpan offline",
+                                        contentDescription = when {
+                                            isCached -> str.removeThisTrack
+                                            canDownload -> str.saveOfflineDesc
+                                            else -> str.saveOfflineDisabledDesc
+                                        },
                                         onClick = { onToggleCache(track) },
                                         size = 30.dp,
                                         active = isCached,
@@ -1240,7 +1254,7 @@ private fun DetailTrackListCard(
                                 if (detail.playlistId != null) {
                                     RoundIconButton(
                                         icon = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Hapus dari playlist",
+                                        contentDescription = str.removeFromPlaylistDesc,
                                         onClick = { onRemoveFromPlaylist(idx) },
                                         size = 30.dp,
                                     )
