@@ -101,25 +101,52 @@ export component ProfileView inherits Rectangle {
             }
         }
 
-        // Tab bar
         HorizontalLayout {
-            spacing: 8px;
-            SecondaryButton { label: Theme.is-english ? "Overview" : "Ringkasan"; active: active-tab == "overview"; clicked => { root.active-tab = "overview"; } }
-            SecondaryButton { label: Theme.is-english ? "Edit profile" : "Edit profil"; active: active-tab == "edit"; clicked => { root.active-tab = "edit"; } }
-            SecondaryButton { label: Theme.is-english ? "Accounts" : "Akun"; active: active-tab == "accounts"; clicked => { root.active-tab = "accounts"; } }
-        }
-
-        Flickable {
             vertical-stretch: 1;
-            width: parent.width;
-            content-height: page-col.preferred-height + 140px;
+            spacing: 18px;
 
-            page-col := VerticalLayout {
-                x: (parent.width - self.width) / 2;
-                y: 0;
-                width: min(1160px, parent.width);
-                height: self.preferred-height;
-                spacing: 16px;
+            // Secondary navigation sidepanel
+            SurfaceCard {
+                width: 240px;
+                horizontal-stretch: 0;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    x: 0; y: 0;
+                    width: parent.width;
+                    padding: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: Theme.is-english ? "PROFILE" : "PROFIL"; color: Theme.placeholder; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Overview" : "Ringkasan"; active: active-tab == "overview"; clicked => { root.active-tab = "overview"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Edit profile" : "Edit profil"; active: active-tab == "edit"; clicked => { root.active-tab = "edit"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Accounts" : "Akun"; active: active-tab == "accounts"; clicked => { root.active-tab = "accounts"; } }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    MeterBar {
+                        label: Theme.is-english ? "Vault quota" : "Kuota Vault";
+                        value-text: vault-quota-text;
+                        ratio: vault-quota-ratio;
+                        fill-color: Theme.vault;
+                    }
+                    Text {
+                        text: Theme.is-english ? "Vault management is available in the Vault menu." : "Kelola Vault tersedia di menu Vault.";
+                        color: Theme.soft;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Flickable {
+                width: parent.width - 258px;
+                vertical-stretch: 1;
+                content-height: page-col.preferred-height + 140px;
+
+                page-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 16px;
 
                 // ── Overview tab ────────────────────────────────────────────
                 if active-tab == "overview" : VerticalLayout {
@@ -430,6 +457,7 @@ export component ProfileView inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }

@@ -127,28 +127,42 @@ export component SettingsView inherits Rectangle {
             }
         }
 
-        // Category tabs
         HorizontalLayout {
-            spacing: 8px;
-            SecondaryButton { label: "Audio & DAC"; active: active-tab == "audio"; clicked => { root.active-tab = "audio"; } }
-            SecondaryButton { label: Theme.is-english ? "Appearance" : "Tampilan"; active: active-tab == "appearance"; clicked => { root.active-tab = "appearance"; } }
-            SecondaryButton { label: Theme.is-english ? "Playback" : "Pemutaran"; active: active-tab == "playback"; clicked => { root.active-tab = "playback"; } }
-            SecondaryButton { label: "DSP"; active: active-tab == "dsp"; clicked => { root.active-tab = "dsp"; } }
-            SecondaryButton { label: Theme.is-english ? "Storage" : "Penyimpanan"; active: active-tab == "storage"; clicked => { root.active-tab = "storage"; } }
-        }
-
-        Flickable {
             vertical-stretch: 1;
-            width: parent.width;
-            content-height: page-col.preferred-height + 140px;
+            spacing: 18px;
 
-            page-col := VerticalLayout {
-                x: (parent.width - self.width) / 2;
-                y: 0;
-                width: min(920px, parent.width);
-                height: self.preferred-height;
-                padding-bottom: 140px;
-                spacing: 16px;
+            // Secondary navigation sidepanel
+            SurfaceCard {
+                width: 230px;
+                horizontal-stretch: 0;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    x: 0; y: 0;
+                    width: parent.width;
+                    padding: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: Theme.is-english ? "SETTINGS" : "SETELAN"; color: Theme.placeholder; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Audio & DAC" : "Audio & DAC"; active: active-tab == "audio"; clicked => { root.active-tab = "audio"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Appearance" : "Tampilan"; active: active-tab == "appearance"; clicked => { root.active-tab = "appearance"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Playback" : "Pemutaran"; active: active-tab == "playback"; clicked => { root.active-tab = "playback"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: "DSP"; active: active-tab == "dsp"; clicked => { root.active-tab = "dsp"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: Theme.is-english ? "Storage & account" : "Penyimpanan & akun"; active: active-tab == "storage"; clicked => { root.active-tab = "storage"; } }
+                }
+            }
+
+            Flickable {
+                width: parent.width - 248px;
+                vertical-stretch: 1;
+                content-height: page-col.preferred-height + 140px;
+
+                page-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    padding-bottom: 140px;
+                    spacing: 16px;
 
                 // ── AUDIO & DAC ─────────────────────────────────────────────
                 if active-tab == "audio" : VerticalLayout {
@@ -572,6 +586,7 @@ export component SettingsView inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }
