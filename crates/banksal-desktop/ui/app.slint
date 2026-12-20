@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
-import { AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
+import { Icon } from "icons.slint";
+import { AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
 import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard } from "components.slint";
 import { LoginView } from "views/login.slint";
 import { BrowseView } from "views/browse.slint";
@@ -7,7 +8,7 @@ import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 
-export { Theme, AlbumCardData, TrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
+export { Theme, AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
@@ -42,6 +43,10 @@ export component MainWindow inherits Window {
     in-out property <bool> selected-album-has-cover: false;
     in-out property <image> selected-album-cover;
     in-out property <[TrackRowData]> detail-tracks: [];
+    in-out property <[TrackRowData]> library-tracks: [];
+    in-out property <string> library-tab: "tracks";
+    in-out property <string> sort-mode: "default";
+    in-out property <bool> hi-res-only: false;
     in-out property <[TrackRowData]> queue-tracks: [];
     in-out property <[TrackRowData]> collection-tracks: [];
     in-out property <[PlaylistRowData]> playlists: [];
@@ -97,6 +102,21 @@ export component MainWindow inherits Window {
     in-out property <string> replay-gain-mode: "album";
     in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
+    in-out property <bool> stream-cache-enabled: true;
+    in-out property <int> stream-prefetch-secs: 6;
+    in-out property <int> stream-cache-max-mb: 512;
+    in-out property <string> stream-cache-usage: "0 MB";
+    in-out property <bool> remember-track-position: true;
+    in-out property <bool> eq-enabled: false;
+    in-out property <string> eq-mode: "geq";
+    in-out property <string> eq-preset-label: "FLAT";
+    in-out property <string> peq-profile-name: "";
+    in-out property <bool> crossfeed-enabled: false;
+    in-out property <float> balance-lr-db: 0.0;
+    in-out property <string> autoeq-path: "";
+    in-out property <int> lyric-offset-ms: 0;
+    in-out property <string> sleep-timer-label: "";
+    in-out property <string> queue-playlist-name: "";
     in-out property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in-out property <string> bp-reason-text: "Nonaktif — menggunakan mixer audio OS";
     in-out property <string> pipe-src-rate: "—";
@@ -128,6 +148,25 @@ export component MainWindow inherits Window {
     // Profile state
     in-out property <string> profile-username: "owner";
     in-out property <string> profile-subtitle: "";
+    in-out property <string> profile-display-name: "";
+    in-out property <string> profile-bio: "";
+    in-out property <string> profile-email: "";
+    in-out property <string> profile-tier-label: "FREE";
+    in-out property <string> profile-tier-style: "free";
+    in-out property <bool> profile-is-owner: false;
+    in-out property <bool> has-profile-avatar: false;
+    in-out property <image> profile-avatar;
+    in-out property <string> profile-avatar-path: "";
+    in-out property <string> profile-password-current: "";
+    in-out property <string> profile-password-new: "";
+    in-out property <string> profile-status: "";
+    in-out property <[VaultTrackRowData]> vault-tracks: [];
+    in-out property <int> vault-selected-count: 0;
+    in-out property <string> vault-upload-path: "";
+    in-out property <string> vault-meta-title: "";
+    in-out property <string> vault-meta-artist: "";
+    in-out property <string> vault-meta-album: "";
+    in-out property <string> vault-meta-track-no: "";
     in-out property <string> vault-quota-text: "0 / 1 GB · 0%";
     in-out property <string> vault-quota-pct: "0%";
     in-out property <float> vault-quota-ratio: 0.0;
@@ -181,6 +220,10 @@ export component MainWindow inherits Window {
     callback play-track-in-list(string, int);
     callback play-queue-index(int);
     callback select-playlist(string);
+    callback library-tab-changed(string);
+    callback cycle-sort-mode();
+    callback toggle-hi-res-only();
+    callback scan-local-music(string);
     callback create-playlist(string);
     callback delete-playlist(string);
     callback toggle-favorite(string);
@@ -205,6 +248,25 @@ export component MainWindow inherits Window {
     callback replay-gain-changed(string);
     callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
+    callback stream-cache-changed(bool, int, int);
+    callback remember-position-changed(bool);
+    callback clear-stream-cache();
+    callback eq-toggled(bool);
+    callback eq-preset-cycled();
+    callback crossfeed-toggled(bool);
+    callback balance-step(int);
+    callback import-autoeq(string);
+    callback save-output-profile();
+    callback queue-remove(int);
+    callback queue-move-up(int);
+    callback queue-move-down(int);
+    callback queue-clear-upcoming();
+    callback save-queue-playlist(string);
+    callback lyric-offset-step(int);
+    callback sleep-timer-start(int);
+    callback sleep-timer-end-of-track();
+    callback open-web-player();
+    callback dismiss-status();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
     callback theme-selected(string);
@@ -221,6 +283,17 @@ export component MainWindow inherits Window {
     callback refresh-stats();
     callback play-top-song-index(int);
     callback play-all-top-songs();
+    callback save-profile(string, string, string);
+    callback change-password(string, string);
+    callback upload-avatar(string);
+    callback delete-avatar();
+    callback refresh-vault();
+    callback upload-vault(string);
+    callback toggle-vault-select(string);
+    callback select-all-vault();
+    callback delete-selected-vault();
+    callback set-vault-visibility(string);
+    callback save-vault-metadata(string, string, string, string);
 
     if !logged-in || show-add-account : LoginView {
         width: parent.width;
@@ -272,6 +345,10 @@ export component MainWindow inherits Window {
                 selected-album-has-cover: root.selected-album-has-cover;
                 selected-album-cover: root.selected-album-cover;
                 detail-tracks: root.detail-tracks;
+                library-tracks: root.library-tracks;
+                library-tab <=> root.library-tab;
+                sort-mode: root.sort-mode;
+                hi-res-only: root.hi-res-only;
                 queue-tracks: root.queue-tracks;
                 collection-tracks: root.collection-tracks;
                 playlists: root.playlists;
@@ -279,6 +356,7 @@ export component MainWindow inherits Window {
                 selected-playlist-name: root.selected-playlist-name;
                 collections-tab <=> root.collections-tab;
                 new-playlist-name <=> root.new-playlist-name;
+                queue-playlist-name <=> root.queue-playlist-name;
                 offline-tracks: root.offline-tracks;
                 offline-summary: root.offline-summary;
                 show-inspector: root.show-inspector;
@@ -297,8 +375,17 @@ export component MainWindow inherits Window {
                 inspect-track(id) => { root.inspect-track(id); }
                 clear-offline-cache => { root.clear-offline-cache(); }
                 select-playlist(id) => { root.select-playlist(id); }
+                library-tab-changed(t) => { root.library-tab-changed(t); }
+                cycle-sort-mode => { root.cycle-sort-mode(); }
+                toggle-hi-res-only => { root.toggle-hi-res-only(); }
+                scan-local-music(p) => { root.scan-local-music(p); }
                 create-playlist(name) => { root.create-playlist(name); }
                 delete-playlist(id) => { root.delete-playlist(id); }
+                queue-remove(i) => { root.queue-remove(i); }
+                queue-move-up(i) => { root.queue-move-up(i); }
+                queue-move-down(i) => { root.queue-move-down(i); }
+                queue-clear-upcoming => { root.queue-clear-upcoming(); }
+                save-queue-playlist(n) => { root.save-queue-playlist(n); }
             }
 
             if active-route == "settings" : SettingsView {
@@ -314,6 +401,19 @@ export component MainWindow inherits Window {
                 replay-gain-mode <=> root.replay-gain-mode;
                 channel-mode <=> root.channel-mode;
                 buffer-ms <=> root.buffer-ms;
+                stream-cache-enabled <=> root.stream-cache-enabled;
+                stream-prefetch-secs <=> root.stream-prefetch-secs;
+                stream-cache-max-mb <=> root.stream-cache-max-mb;
+                stream-cache-usage: root.stream-cache-usage;
+                remember-track-position <=> root.remember-track-position;
+                eq-enabled <=> root.eq-enabled;
+                eq-mode: root.eq-mode;
+                eq-preset-label: root.eq-preset-label;
+                peq-profile-name: root.peq-profile-name;
+                crossfeed-enabled <=> root.crossfeed-enabled;
+                balance-lr-db: root.balance-lr-db;
+                autoeq-path <=> root.autoeq-path;
+                sleep-timer-label: root.sleep-timer-label;
                 audio-pipeline-text: root.audio-pipeline-text;
                 pipe-api: root.pipe-api;
                 pipe-out-rate: root.pipe-out-rate;
@@ -343,6 +443,17 @@ export component MainWindow inherits Window {
                 replay-gain-changed(m) => { root.replay-gain-changed(m); }
                 channel-mode-changed(c) => { root.channel-mode-changed(c); }
                 buffer-ms-changed(ms) => { root.buffer-ms-changed(ms); }
+                stream-cache-changed(en, pf, mb) => { root.stream-cache-changed(en, pf, mb); }
+                remember-position-changed(v) => { root.remember-position-changed(v); }
+                clear-stream-cache => { root.clear-stream-cache(); }
+                eq-toggled(v) => { root.eq-toggled(v); }
+                eq-preset-cycled => { root.eq-preset-cycled(); }
+                crossfeed-toggled(v) => { root.crossfeed-toggled(v); }
+                balance-step(d) => { root.balance-step(d); }
+                import-autoeq(p) => { root.import-autoeq(p); }
+                save-output-profile => { root.save-output-profile(); }
+                sleep-timer-start(m) => { root.sleep-timer-start(m); }
+                sleep-timer-end-of-track => { root.sleep-timer-end-of-track(); }
                 open-audio-pipeline => {
                     root.turntable-spec-open = true;
                     root.now-open = true;
@@ -362,6 +473,25 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 username: root.profile-username;
                 account-subtitle: root.profile-subtitle;
+                display-name <=> root.profile-display-name;
+                bio <=> root.profile-bio;
+                email <=> root.profile-email;
+                tier-label: root.profile-tier-label;
+                tier-style: root.profile-tier-style;
+                is-owner: root.profile-is-owner;
+                has-avatar: root.has-profile-avatar;
+                avatar: root.profile-avatar;
+                avatar-path <=> root.profile-avatar-path;
+                password-current <=> root.profile-password-current;
+                password-new <=> root.profile-password-new;
+                profile-status: root.profile-status;
+                vault-tracks: root.vault-tracks;
+                vault-selected-count: root.vault-selected-count;
+                vault-upload-path <=> root.vault-upload-path;
+                vault-meta-title <=> root.vault-meta-title;
+                vault-meta-artist <=> root.vault-meta-artist;
+                vault-meta-album <=> root.vault-meta-album;
+                vault-meta-track-no <=> root.vault-meta-track-no;
                 vault-quota-text: root.vault-quota-text;
                 vault-quota-ratio: root.vault-quota-ratio;
                 accounts: root.saved-accounts;
@@ -382,6 +512,17 @@ export component MainWindow inherits Window {
                 refresh-stats => { root.refresh-stats(); }
                 play-top-song-index(i) => { root.play-top-song-index(i); }
                 play-all-top-songs => { root.play-all-top-songs(); }
+                save-profile(dn, b, em) => { root.save-profile(dn, b, em); }
+                change-password(cur, nw) => { root.change-password(cur, nw); }
+                upload-avatar(p) => { root.upload-avatar(p); }
+                delete-avatar => { root.delete-avatar(); }
+                refresh-vault => { root.refresh-vault(); }
+                upload-vault(p) => { root.upload-vault(p); }
+                toggle-vault-select(id) => { root.toggle-vault-select(id); }
+                select-all-vault => { root.select-all-vault(); }
+                delete-selected-vault => { root.delete-selected-vault(); }
+                set-vault-visibility(v) => { root.set-vault-visibility(v); }
+                save-vault-metadata(id, ti, ar, al) => { root.save-vault-metadata(id, ti, ar, al); }
             }
         }
 
@@ -457,6 +598,8 @@ export component MainWindow inherits Window {
         queue-tracks: root.queue-tracks;
         lyric-lines: root.lyric-lines;
         plain-lyrics: root.plain-lyrics;
+        lyric-offset-ms: root.lyric-offset-ms;
+        sleep-timer-label: root.sleep-timer-label;
         lyrics-source: root.lyrics-source;
         active-lyric-index: root.active-lyric-index;
         close-player => { root.now-open = false; }
@@ -473,6 +616,8 @@ export component MainWindow inherits Window {
         play-queue-index(i) => { root.play-queue-index(i); }
         seek-ms(ms) => { root.seek-ms(ms); }
         switch-lyrics-source(src) => { root.switch-lyrics-source(src); }
+        lyric-offset-step(d) => { root.lyric-offset-step(d); }
+        open-web-player => { root.open-web-player(); }
         inspect-track(id) => { root.inspect-track(id); }
         inspect-current-track => { root.inspect-current-track(); }
     }
@@ -590,6 +735,44 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Non-blocking top status toast overlay
+    Rectangle {
+        visible: root.status-text != "";
+        x: (parent.width - self.width) / 2;
+        y: 74px;
+        width: min(860px, parent.width - 40px);
+        height: toast-txt.preferred-height + 22px;
+        border-radius: 14px;
+        background: Theme.glass-strong;
+        border-width: 1px;
+        border-color: Theme.accent-border;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-card;
+        toast-txt := Text {
+            x: 14px;
+            y: 11px;
+            width: parent.width - 54px;
+            text: root.status-text;
+            color: Theme.ink;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+        TouchArea {
+            x: parent.width - 40px;
+            y: 8px;
+            width: 32px;
+            height: 32px;
+            clicked => { root.dismiss-status(); }
+            Icon {
+                x: 8px; y: 8px;
+                name: "close";
+                size: 16px;
+                color: Theme.soft;
             }
         }
     }

@@ -60,16 +60,16 @@ export component LoginView inherits Rectangle {
 
             if error-msg != "" : Rectangle {
                 border-radius: 12px;
-                background: Theme.error-bg;
+                background: Theme.base;
                 border-width: 1px;
-                border-color: Theme.error;
+                border-color: Theme.accent-border;
                 height: err-txt.preferred-height + 16px;
                 err-txt := Text {
                     x: 12px;
                     y: 8px;
                     width: parent.width - 24px;
                     text: error-msg;
-                    color: Theme.on-error;
+                    color: Theme.soft;
                     font-size: 12.5px;
                     wrap: word-wrap;
                 }

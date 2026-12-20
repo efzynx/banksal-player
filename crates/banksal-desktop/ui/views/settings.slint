@@ -16,6 +16,19 @@ export component SettingsView inherits Rectangle {
     in-out property <string> replay-gain-mode: "album";
     in-out property <string> channel-mode: "auto";
     in-out property <int> buffer-ms: 64;
+    in-out property <bool> stream-cache-enabled: true;
+    in-out property <int> stream-prefetch-secs: 6;
+    in-out property <int> stream-cache-max-mb: 512;
+    in property <string> stream-cache-usage: "0 MB";
+    in-out property <bool> remember-track-position: true;
+    in-out property <bool> eq-enabled: false;
+    in property <string> eq-mode: "geq";
+    in property <string> eq-preset-label: "FLAT";
+    in property <string> peq-profile-name: "";
+    in-out property <bool> crossfeed-enabled: false;
+    in property <float> balance-lr-db: 0.0;
+    in-out property <string> autoeq-path: "";
+    in property <string> sleep-timer-label: "";
     in property <string> audio-pipeline-text: "Siap · Menunggu aliran audio";
     in property <string> pipe-api: "CPAL Shared";
     in property <string> pipe-out-rate: "—";
@@ -46,6 +59,17 @@ export component SettingsView inherits Rectangle {
     callback replay-gain-changed(string);
     callback channel-mode-changed(string);
     callback buffer-ms-changed(int);
+    callback stream-cache-changed(bool, int, int);
+    callback remember-position-changed(bool);
+    callback clear-stream-cache();
+    callback eq-toggled(bool);
+    callback eq-preset-cycled();
+    callback crossfeed-toggled(bool);
+    callback balance-step(int);
+    callback import-autoeq(string);
+    callback save-output-profile();
+    callback sleep-timer-start(int);
+    callback sleep-timer-end-of-track();
     callback open-audio-pipeline();
     callback anim-toggles-changed(bool, bool, bool, bool);
     callback background-playback-changed(bool);
@@ -605,6 +629,53 @@ export component SettingsView inherits Rectangle {
                     }
 
                     SurfaceCard {
+                        height: dsp-col.preferred-height + 16px;
+                        dsp-col := VerticalLayout {
+                            x: 0; y: 0; width: parent.width;
+                            padding: 20px; spacing: 12px;
+                            Text { text: Theme.is-english ? "Audiophile DSP" : "DSP Audiophile"; color: Theme.ink; font-size: 18px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Equalizer / PEQ enabled" : "Equalizer / PEQ aktif"; color: Theme.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                SwitchPill { checked <=> eq-enabled; active-color: Theme.accent; toggled(v) => { root.eq-toggled(v); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: eq-mode == "peq" ? (Theme.is-english ? "PEQ: " : "PEQ: ") + peq-profile-name : (Theme.is-english ? "GEQ preset: " : "Preset GEQ: ") + eq-preset-label; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+                                SecondaryButton { icon: "graphic_eq"; label: Theme.is-english ? "Next preset" : "Preset berikutnya"; clicked => { root.eq-preset-cycled(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Headphone crossfeed" : "Crossfeed headphone"; color: Theme.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                SwitchPill { checked <=> crossfeed-enabled; active-color: Theme.vault; toggled(v) => { root.crossfeed-toggled(v); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: (Theme.is-english ? "Balance L/R: " : "Balance L/R: ") + balance-lr-db; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
+                                SecondaryButton { label: "L -0.5"; clicked => { root.balance-step(-1); } }
+                                SecondaryButton { label: "R +0.5"; clicked => { root.balance-step(1); } }
+                            }
+                            Rectangle {
+                                height: 36px; border-radius: 11px; background: Theme.lowest; border-width: 1px; border-color: Theme.border-solid;
+                                TextInput { x: 10px; y: 0; width: parent.width - 20px; height: parent.height; text <=> autoeq-path; color: Theme.ink; font-size: 12px; vertical-alignment: center; single-line: true; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SecondaryButton { icon: "tune"; label: Theme.is-english ? "Import AutoEQ .txt" : "Impor AutoEQ .txt"; clicked => { root.import-autoeq(autoeq-path); } }
+                                SecondaryButton { icon: "offline_pin"; label: Theme.is-english ? "Save output profile" : "Simpan profil output"; clicked => { root.save-output-profile(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { vertical-alignment: center; text: (Theme.is-english ? "Sleep timer" : "Sleep timer") + (sleep-timer-label != "" ? ": " + sleep-timer-label : ""); color: Theme.soft; font-size: 11.5px; }
+                                SecondaryButton { label: "15m"; clicked => { root.sleep-timer-start(15); } }
+                                SecondaryButton { label: "30m"; clicked => { root.sleep-timer-start(30); } }
+                                SecondaryButton { label: Theme.is-english ? "End track" : "Akhir lagu"; clicked => { root.sleep-timer-end-of-track(); } }
+                                SecondaryButton { label: Theme.is-english ? "Off" : "Mati"; clicked => { root.sleep-timer-start(0); } }
+                            }
+                        }
+                    }
+
+                    SurfaceCard {
                         height: cache-col.preferred-height + 16px;
                         cache-col := VerticalLayout {
                             x: 0; y: 0; width: parent.width;
@@ -617,6 +688,42 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout {
                                 Text { text: Theme.is-english ? "Local cache" : "Cache lokal"; color: Theme.soft; font-size: 12px; horizontal-stretch: 1; }
                                 Text { text: cache-usage-text; color: Theme.ink; font-size: 12px; font-weight: 700; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 2px;
+                                    Text { text: Theme.is-english ? "Streaming buffer cache" : "Cache buffer streaming"; color: Theme.ink; font-size: 13px; font-weight: 600; }
+                                    Text { text: Theme.is-english ? "Account-scoped temporary stream cache" : "Cache stream sementara per akun"; color: Theme.soft; font-size: 11px; }
+                                }
+                                SwitchPill { y: 4px; checked <=> stream-cache-enabled; active-color: Theme.vault; toggled(v) => { root.stream-cache-changed(v, stream-prefetch-secs, stream-cache-max-mb); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: Theme.is-english ? "Prefetch (seconds)" : "Prefetch (detik)"; color: Theme.soft; font-size: 11.5px; }
+                                    HorizontalLayout { spacing: 4px;
+                                        SecondaryButton { label: "6"; active: stream-prefetch-secs == 6; clicked => { root.stream-cache-changed(stream-cache-enabled, 6, stream-cache-max-mb); } }
+                                        SecondaryButton { label: "10"; active: stream-prefetch-secs == 10; clicked => { root.stream-cache-changed(stream-cache-enabled, 10, stream-cache-max-mb); } }
+                                        SecondaryButton { label: "15"; active: stream-prefetch-secs == 15; clicked => { root.stream-cache-changed(stream-cache-enabled, 15, stream-cache-max-mb); } }
+                                    }
+                                }
+                                VerticalLayout { horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: Theme.is-english ? "Max cache (MB)" : "Maks cache (MB)"; color: Theme.soft; font-size: 11.5px; }
+                                    HorizontalLayout { spacing: 4px;
+                                        SecondaryButton { label: "256"; active: stream-cache-max-mb == 256; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 256); } }
+                                        SecondaryButton { label: "512"; active: stream-cache-max-mb == 512; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 512); } }
+                                        SecondaryButton { label: "1024"; active: stream-cache-max-mb == 1024; clicked => { root.stream-cache-changed(stream-cache-enabled, stream-prefetch-secs, 1024); } }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Stream cache used: " : "Terpakai cache stream: " + stream-cache-usage; color: Theme.soft; font-size: 11.5px; vertical-alignment: center; }
+                                SecondaryButton { icon: "delete"; label: Theme.is-english ? "Clear stream cache" : "Hapus cache stream"; clicked => { root.clear-stream-cache(); } }
+                            }
+                            HorizontalLayout {
+                                Text { horizontal-stretch: 1; text: Theme.is-english ? "Resume last track position" : "Lanjutkan posisi lagu terakhir"; color: Theme.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                SwitchPill { checked <=> remember-track-position; active-color: Theme.accent; toggled(v) => { root.remember-position-changed(v); } }
                             }
                             Rectangle {
                                 height: 6px; border-radius: 3px; background: Theme.base;

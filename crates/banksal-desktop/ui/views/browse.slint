@@ -87,6 +87,10 @@ export component BrowseView inherits HorizontalLayout {
     in property <bool> selected-album-has-cover: false;
     in property <image> selected-album-cover;
     in property <[TrackRowData]> detail-tracks;
+    in property <[TrackRowData]> library-tracks;
+    in-out property <string> library-tab: "tracks";
+    in property <string> sort-mode: "default";
+    in property <bool> hi-res-only: false;
     in property <[TrackRowData]> queue-tracks;
     in property <[TrackRowData]> collection-tracks;
     in property <[PlaylistRowData]> playlists;
@@ -94,6 +98,7 @@ export component BrowseView inherits HorizontalLayout {
     in property <string> selected-playlist-name: "";
     in-out property <string> collections-tab: "favorites";
     in-out property <string> new-playlist-name: "";
+    in-out property <string> queue-playlist-name: "";
     in property <[TrackRowData]> offline-tracks;
     in property <string> offline-summary: "0 berkas · 0 MB";
     in property <bool> show-inspector: true;
@@ -114,8 +119,17 @@ export component BrowseView inherits HorizontalLayout {
     callback clear-offline-cache();
     callback refresh-clicked();
     callback select-playlist(string);
+    callback library-tab-changed(string);
+    callback cycle-sort-mode();
+    callback toggle-hi-res-only();
+    callback scan-local-music(string);
     callback create-playlist(string);
     callback delete-playlist(string);
+    callback queue-remove(int);
+    callback queue-move-up(int);
+    callback queue-move-down(int);
+    callback queue-clear-upcoming();
+    callback save-queue-playlist(string);
 
     property <bool> is-library: active-route == "browse" || active-route == "vault";
 
@@ -181,21 +195,17 @@ export component BrowseView inherits HorizontalLayout {
                     if active-route == "browse" : HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 6px;
+                        SecondaryButton { label: Theme.is-english ? "Tracks" : "Lagu"; active: library-tab == "tracks"; clicked => { root.library-tab-changed("tracks"); } }
+                        SecondaryButton { label: Theme.is-english ? "Albums" : "Album"; active: library-tab == "albums"; clicked => { root.library-tab-changed("albums"); } }
+                        SecondaryButton { label: (Theme.is-english ? "Sort: " : "Urut: ") + sort-mode; clicked => { root.cycle-sort-mode(); } }
+                        SecondaryButton { label: "Hi-Res"; active: hi-res-only; clicked => { root.toggle-hi-res-only(); } }
                         SecondaryButton {
                             label: Theme.is-english ? "All" : "Semua";
                             active: scope == "all";
                             clicked => { root.scope-changed("all"); }
                         }
-                        SecondaryButton {
-                            label: "Global";
-                            active: scope == "global";
-                            clicked => { root.scope-changed("global"); }
-                        }
-                        SecondaryButton {
-                            label: "Vault";
-                            active: scope == "personal";
-                            clicked => { root.scope-changed("personal"); }
-                        }
+                        SecondaryButton { label: "Global"; active: scope == "global"; clicked => { root.scope-changed("global"); } }
+                        SecondaryButton { label: "Vault"; active: scope == "personal"; clicked => { root.scope-changed("personal"); } }
                     }
 
                     PrimaryButton {
@@ -243,24 +253,33 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
-            if status-text != "" : Rectangle {
-                height: st-txt.preferred-height + 14px;
-                border-radius: 12px;
-                background: Theme.low;
-                border-width: 1px;
-                border-color: Theme.border;
-                st-txt := Text {
-                    x: 14px; y: 7px;
-                    width: parent.width - 28px;
-                    text: status-text;
-                    color: Theme.soft;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
+            // Status notifications use the top overlay in MainWindow.
+
+            // Route 1A-Tracks: Track list for Browse
+            if is-library && !album-open && library-tab == "tracks" : Flickable {
+                vertical-stretch: 1;
+                content-height: ltrk-col.preferred-height + 112px;
+                ltrk-col := VerticalLayout {
+                    width: parent.width;
+                    padding-bottom: 112px;
+                    spacing: 4px;
+                    if library-tracks.length == 0 : Text {
+                        text: Theme.is-english ? "No tracks found for this filter." : "Belum ada lagu pada filter ini.";
+                        color: Theme.soft;
+                        font-size: 13px;
+                    }
+                    for trk[idx] in library-tracks : TrackRow {
+                        item: trk;
+                        play-clicked => { root.play-track-in-list("library", idx); }
+                        fav-clicked => { root.toggle-favorite(trk.id); }
+                        cache-clicked => { root.toggle-cache(trk.id); }
+                        inspect-clicked => { root.inspect-track(trk.id); }
+                    }
                 }
             }
 
             // Route 1A: Browse Albums Grid (N01)
-            if is-library && !album-open : Flickable {
+            if is-library && !album-open && (library-tab == "albums" || active-route == "vault") : Flickable {
                 vertical-stretch: 1;
                 property <int> cols: max(2, floor((self.width + 18px) / 228px));
                 property <length> cell-w: (self.width - (cols - 1) * 18px) / cols;
@@ -547,6 +566,16 @@ export component BrowseView inherits HorizontalLayout {
                 }
             }
 
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    horizontal-stretch: 1; height: 30px; border-radius: 9px; background: Theme.lowest; border-width: 1px; border-color: Theme.border-solid;
+                    TextInput { x: 8px; y: 0; width: parent.width - 16px; height: parent.height; text <=> queue-playlist-name; color: Theme.ink; font-size: 11px; vertical-alignment: center; single-line: true; }
+                }
+                SecondaryButton { label: Theme.is-english ? "Save" : "Simpan"; clicked => { root.save-queue-playlist(queue-playlist-name); } }
+                SecondaryButton { icon: "delete"; destructive: true; label: ""; clicked => { root.queue-clear-upcoming(); } }
+            }
+
             Rectangle { height: 1px; background: Theme.border; }
 
             Flickable {
@@ -586,6 +615,8 @@ export component BrowseView inherits HorizontalLayout {
                                 Text { text: trk.title; color: trk.active ? Theme.accent : Theme.ink; font-size: 12.5px; font-weight: 600; overflow: elide; }
                                 Text { text: trk.artist; color: Theme.soft; font-size: 11px; overflow: elide; }
                             }
+                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 24px; subtle: true; icon: "chevron_left"; clicked => { root.queue-move-up(idx); } }
+                            TactileRound { y: (parent.height - self.height) / 2; btn-size: 24px; subtle: true; icon: "delete"; clicked => { root.queue-remove(idx); } }
                             Text { text: trk.duration-str; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
                         }
                     }
