@@ -7,6 +7,7 @@ import { BrowseView } from "views/browse.slint";
 import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
+import { VaultView } from "views/vault.slint";
 
 export { Theme, AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
 
@@ -331,7 +332,7 @@ export component MainWindow inherits Window {
                 toggle-theme => { root.toggle-theme(); }
             }
 
-            if active-route == "browse" || active-route == "vault" || active-route == "collections" || active-route == "offline" : BrowseView {
+            if active-route == "browse" || active-route == "collections" || active-route == "offline" : BrowseView {
                 horizontal-stretch: 1;
                 active-route: root.active-route;
                 scope: root.scope;
@@ -386,6 +387,26 @@ export component MainWindow inherits Window {
                 queue-move-down(i) => { root.queue-move-down(i); }
                 queue-clear-upcoming => { root.queue-clear-upcoming(); }
                 save-queue-playlist(n) => { root.save-queue-playlist(n); }
+            }
+
+            if active-route == "vault" : VaultView {
+                horizontal-stretch: 1;
+                vault-tracks: root.vault-tracks;
+                selected-count: root.vault-selected-count;
+                upload-path <=> root.vault-upload-path;
+                meta-title <=> root.vault-meta-title;
+                meta-artist <=> root.vault-meta-artist;
+                meta-album <=> root.vault-meta-album;
+                quota-text: root.vault-quota-text;
+                quota-ratio: root.vault-quota-ratio;
+                status-text: root.profile-status;
+                refresh-vault => { root.refresh-vault(); }
+                upload-vault(p) => { root.upload-vault(p); }
+                toggle-vault-select(id) => { root.toggle-vault-select(id); }
+                select-all-vault => { root.select-all-vault(); }
+                delete-selected-vault => { root.delete-selected-vault(); }
+                set-vault-visibility(v) => { root.set-vault-visibility(v); }
+                save-vault-metadata(id, ti, ar, al) => { root.save-vault-metadata(id, ti, ar, al); }
             }
 
             if active-route == "settings" : SettingsView {
@@ -485,13 +506,6 @@ export component MainWindow inherits Window {
                 password-current <=> root.profile-password-current;
                 password-new <=> root.profile-password-new;
                 profile-status: root.profile-status;
-                vault-tracks: root.vault-tracks;
-                vault-selected-count: root.vault-selected-count;
-                vault-upload-path <=> root.vault-upload-path;
-                vault-meta-title <=> root.vault-meta-title;
-                vault-meta-artist <=> root.vault-meta-artist;
-                vault-meta-album <=> root.vault-meta-album;
-                vault-meta-track-no <=> root.vault-meta-track-no;
                 vault-quota-text: root.vault-quota-text;
                 vault-quota-ratio: root.vault-quota-ratio;
                 accounts: root.saved-accounts;
@@ -516,13 +530,6 @@ export component MainWindow inherits Window {
                 change-password(cur, nw) => { root.change-password(cur, nw); }
                 upload-avatar(p) => { root.upload-avatar(p); }
                 delete-avatar => { root.delete-avatar(); }
-                refresh-vault => { root.refresh-vault(); }
-                upload-vault(p) => { root.upload-vault(p); }
-                toggle-vault-select(id) => { root.toggle-vault-select(id); }
-                select-all-vault => { root.select-all-vault(); }
-                delete-selected-vault => { root.delete-selected-vault(); }
-                set-vault-visibility(v) => { root.set-vault-visibility(v); }
-                save-vault-metadata(id, ti, ar, al) => { root.save-vault-metadata(id, ti, ar, al); }
             }
         }
 

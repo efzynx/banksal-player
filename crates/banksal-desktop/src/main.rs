@@ -883,7 +883,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 u.set_album_open(false);
                 st.borrow_mut().active_scope = "personal".into();
                 u.set_scope("personal".into());
-                load_albums(&u, &st);
+                load_library_and_profile(&u, &st);
             } else if r == "browse" {
                 u.set_album_open(false);
                 let was_vault = st.borrow().active_scope == "personal";

@@ -155,6 +155,41 @@ export component SwitchPill inherits Rectangle {
     }
 }
 
+export component FormInput inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> password: false;
+    in property <string> placeholder: "";
+    spacing: 6px;
+
+    Text {
+        text: root.label;
+        color: Theme.soft;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    Rectangle {
+        height: 40px;
+        border-radius: 11px;
+        background: Theme.lowest;
+        border-width: 1px;
+        border-color: Theme.border-solid;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            TextInput {
+                horizontal-stretch: 1;
+                text <=> root.text;
+                color: Theme.ink;
+                font-size: 13px;
+                vertical-alignment: center;
+                single-line: true;
+                input-type: root.password ? InputType.password : InputType.text;
+            }
+        }
+    }
+}
+
 export component MeterBar inherits VerticalLayout {
     in property <string> label;
     in property <string> value-text;

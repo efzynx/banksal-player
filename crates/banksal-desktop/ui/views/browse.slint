@@ -258,10 +258,13 @@ export component BrowseView inherits HorizontalLayout {
             // Route 1A-Tracks: Track list for Browse
             if is-library && !album-open && library-tab == "tracks" : Flickable {
                 vertical-stretch: 1;
-                content-height: ltrk-col.preferred-height + 112px;
+                content-height: max(self.height, ltrk-col.preferred-height + 140px);
                 ltrk-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
                     width: parent.width;
-                    padding-bottom: 112px;
+                    height: self.preferred-height;
+                    padding-bottom: 140px;
                     spacing: 4px;
                     if library-tracks.length == 0 : Text {
                         text: Theme.is-english ? "No tracks found for this filter." : "Belum ada lagu pada filter ini.";
@@ -306,11 +309,14 @@ export component BrowseView inherits HorizontalLayout {
             // Route 1B: Album Detail Track List sesuai FigCraft W03
             if is-library && album-open : Flickable {
                 vertical-stretch: 1;
-                content-height: detail-col.preferred-height + 112px;
+                content-height: max(self.height, detail-col.preferred-height + 140px);
 
                 detail-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
                     width: parent.width;
-                    padding-bottom: 112px;
+                    height: self.preferred-height;
+                    padding-bottom: 140px;
                     spacing: 20px;
 
                     // Back Pill Bar
@@ -485,11 +491,15 @@ export component BrowseView inherits HorizontalLayout {
 
                 Flickable {
                     vertical-stretch: 1;
-                    content-height: coll-col.preferred-height + 112px;
+                    content-height: max(self.height, coll-col.preferred-height + 140px);
                     coll-col := VerticalLayout {
+                        x: 0;
+                        y: 0;
                         width: parent.width;
-                        padding-bottom: 112px;
-                        spacing: 4px;
+                        height: self.preferred-height;
+                        padding-top: 2px;
+                        padding-bottom: 140px;
+                        spacing: 6px;
                         if collections-tab == "favorites" && collection-tracks.length == 0 : Text {
                             text: Theme.is-english ? "No favorite tracks yet." : "Belum ada lagu favorit.";
                             color: Theme.soft;
@@ -509,10 +519,13 @@ export component BrowseView inherits HorizontalLayout {
             // Route 3: Offline FLAC Cache
             if active-route == "offline" : Flickable {
                 vertical-stretch: 1;
-                content-height: off-col.preferred-height + 112px;
+                content-height: max(self.height, off-col.preferred-height + 140px);
                 off-col := VerticalLayout {
+                    x: 0;
+                    y: 0;
                     width: parent.width;
-                    padding-bottom: 112px;
+                    height: self.preferred-height;
+                    padding-bottom: 140px;
                     spacing: 4px;
                     if offline-tracks.length == 0 : Text {
                         text: Theme.is-english ? "No tracks saved for offline playback yet." : "Belum ada lagu tersimpan untuk pemutaran offline.";
