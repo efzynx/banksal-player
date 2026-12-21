@@ -1,27 +1,34 @@
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
-import { AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData } from "types.slint";
-import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard } from "components.slint";
+import { AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData, GroupRowData } from "types.slint";
+import { SpatialRail, CapsuleBar, TactileRound, SurfaceCard, NativeTitleBar } from "components.slint";
 import { LoginView } from "views/login.slint";
+import { HomeView } from "views/home.slint";
 import { BrowseView } from "views/browse.slint";
+import { CollectionsView } from "views/collections.slint";
+import { OfflineView } from "views/offline.slint";
 import { TurntableView } from "views/turntable.slint";
 import { SettingsView } from "views/settings.slint";
 import { ProfileView } from "views/profile.slint";
 import { VaultView } from "views/vault.slint";
 
-export { Theme, AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData }
+export { Theme, AlbumCardData, TrackRowData, VaultTrackRowData, LyricRowData, AccountRowData, PlaylistRowData, TopArtistRowData, TopSongRowData, DacDeviceRowData, GroupRowData }
 
 export component MainWindow inherits Window {
     title: "BANKSAL Player";
-    preferred-width: 1360px;
-    preferred-height: 860px;
-    min-width: 960px;
-    min-height: 640px;
+    no-frame: true;
+    resize-border-width: 8px;
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 1180px;
+    min-height: 720px;
     background: Theme.canvas;
 
     in-out property <bool> logged-in: false;
     in-out property <bool> show-add-account: false;
-    in-out property <string> active-route: "browse";
+    in-out property <string> active-route: "home";
+    in-out property <string> settings-tab: "overview";
+    in-out property <string> profile-tab: "overview";
     in-out property <bool> now-open: false;
 
     // Login state
@@ -45,7 +52,7 @@ export component MainWindow inherits Window {
     in-out property <image> selected-album-cover;
     in-out property <[TrackRowData]> detail-tracks: [];
     in-out property <[TrackRowData]> library-tracks: [];
-    in-out property <string> library-tab: "tracks";
+    in-out property <string> library-tab: "albums";
     in-out property <string> sort-mode: "default";
     in-out property <bool> hi-res-only: false;
     in-out property <[TrackRowData]> queue-tracks: [];
@@ -53,10 +60,26 @@ export component MainWindow inherits Window {
     in-out property <[PlaylistRowData]> playlists: [];
     in-out property <string> selected-playlist-id: "";
     in-out property <string> selected-playlist-name: "";
-    in-out property <string> collections-tab: "favorites";
+    in-out property <string> collections-tab: "playlists";
     in-out property <string> new-playlist-name: "";
+    in-out property <string> new-playlist-note: "";
+    in-out property <string> playlist-search: "";
     in-out property <[TrackRowData]> offline-tracks: [];
     in-out property <string> offline-summary: "0 berkas · 0 MB";
+    in-out property <[GroupRowData]> vault-group-rows: [];
+    in-out property <[GroupRowData]> offline-group-rows: [];
+    in-out property <string> vault-group-mode: "artist";
+    in-out property <string> offline-group-mode: "artist";
+    in-out property <string> vault-search: "";
+    in-out property <string> offline-search: "";
+    in-out property <string> local-folder: "~/Music";
+    in-out property <int> local-count: 0;
+    in-out property <[TrackRowData]> favorite-tracks: [];
+    in-out property <[TrackRowData]> favorite-preview: [];
+    in-out property <[TrackRowData]> history-tracks: [];
+    in-out property <[TrackRowData]> home-hires-tracks: [];
+    in-out property <[AlbumCardData]> home-albums: [];
+    in-out property <[TopSongRowData]> home-top-songs: [];
 
     // Now Playing / Turntable state
     in-out property <string> cur-title: "Belum ada lagu diputar";
@@ -227,6 +250,17 @@ export component MainWindow inherits Window {
     callback scan-local-music(string);
     callback create-playlist(string);
     callback delete-playlist(string);
+    callback collections-tab-changed(string);
+    callback toggle-vault-group(string, string);
+    callback vault-group-mode-changed(string);
+    callback vault-search-changed(string);
+    callback delete-vault-track(string);
+    callback toggle-offline-group(string, string);
+    callback offline-group-mode-changed(string);
+    callback offline-search-changed(string);
+    callback cache-album();
+    callback eq-mode-changed(string);
+    callback balance-reset();
     callback toggle-favorite(string);
     callback toggle-cur-favorite();
     callback toggle-cache(string);
@@ -296,9 +330,24 @@ export component MainWindow inherits Window {
     callback set-vault-visibility(string);
     callback save-vault-metadata(string, string, string, string);
 
-    if !logged-in || show-add-account : LoginView {
+    NativeTitleBar {
+        x: 0;
+        y: 0;
         width: parent.width;
-        height: parent.height;
+        server-text: root.login-server-url;
+        right-text: root.logged-in && !root.show-add-account
+            ? (root.cur-quality-badge + " · " + root.active-output-label)
+            : (Theme.is-english ? "Not connected · Choose server" : "Belum terhubung · Pilih server");
+        close-requested => { root.close(); }
+        minimize-requested => { root.minimized = true; }
+        maximize-requested => { root.maximized = !root.maximized; }
+    }
+
+    if !logged-in || show-add-account : LoginView {
+        x: 0;
+        y: 38px;
+        width: parent.width;
+        height: parent.height - 38px;
         server-url <=> root.login-server-url;
         username <=> root.login-username;
         password <=> root.login-password;
@@ -313,9 +362,9 @@ export component MainWindow inherits Window {
 
     if logged-in && !show-add-account && !now-open : Rectangle {
         x: 0;
-        y: 0;
+        y: 38px;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - 38px;
 
         HorizontalLayout {
             x: 0;
@@ -332,9 +381,66 @@ export component MainWindow inherits Window {
                 toggle-theme => { root.toggle-theme(); }
             }
 
-            if active-route == "browse" || active-route == "collections" || active-route == "offline" : BrowseView {
+            if active-route == "home" : HomeView {
                 horizontal-stretch: 1;
-                active-route: root.active-route;
+                bit-perfect-active: root.bit-perfect-active;
+                output-label: root.active-output-label;
+                cur-title: root.cur-title;
+                cur-artist: root.cur-artist;
+                cur-quality-badge: root.cur-quality-badge;
+                has-cover: root.has-cover;
+                cover: root.cur-cover;
+                playing: root.playing;
+                cur-favorite: root.cur-favorite;
+                progress: root.progress;
+                time-elapsed: root.time-elapsed;
+                time-total: root.time-total;
+                albums: root.home-albums;
+                top-songs: root.home-top-songs;
+                hi-res-tracks: root.home-hires-tracks;
+                favorite-count: root.favorite-tracks.length;
+                offline-count: root.offline-tracks.length;
+                vault-count: root.vault-tracks.length;
+                local-count: root.local-count;
+                open-album(i) => {
+                    root.library_tab = "albums";
+                    root.library-tab-changed("albums");
+                    root.navigate("browse");
+                    root.open-album(i);
+                }
+                open-route(r) => {
+                    if r == "browse" {
+                        root.library_tab = "albums";
+                        root.library-tab-changed("albums");
+                    }
+                    root.navigate(r);
+                }
+                quick-action(k) => {
+                    if k == "favorites" {
+                        root.collections_tab = "favorites";
+                        root.collections-tab-changed("favorites");
+                        root.navigate("collections");
+                    } else if k == "vault" {
+                        root.navigate("vault");
+                    } else {
+                        root.navigate("offline");
+                    }
+                }
+                open-pipeline => {
+                    root.settings-tab = "playback";
+                    root.navigate("settings");
+                }
+                toggle-play => { root.toggle-play(); }
+                prev => { root.prev-track(); }
+                next => { root.next-track(); }
+                toggle-favorite => { root.toggle-cur-favorite(); }
+                play-top(i) => { root.play-top-song-index(i); }
+                play-all-top => { root.play-all-top-songs(); }
+                play-hires(i) => { root.play-track-in-list("home-hires", i); }
+            }
+
+            if active-route == "browse" : BrowseView {
+                horizontal-stretch: 1;
                 scope: root.scope;
                 search-query <=> root.search-query;
                 status-text: root.status-text;
@@ -351,37 +457,26 @@ export component MainWindow inherits Window {
                 sort-mode: root.sort-mode;
                 hi-res-only: root.hi-res-only;
                 queue-tracks: root.queue-tracks;
-                collection-tracks: root.collection-tracks;
-                playlists: root.playlists;
-                selected-playlist-id: root.selected-playlist-id;
-                selected-playlist-name: root.selected-playlist-name;
-                collections-tab <=> root.collections-tab;
-                new-playlist-name <=> root.new-playlist-name;
                 queue-playlist-name <=> root.queue-playlist-name;
-                offline-tracks: root.offline-tracks;
-                offline-summary: root.offline-summary;
-                show-inspector: root.show-inspector;
+                show-inspector: root.show-inspector && root.width > 1280px;
                 dac-footer: root.active-output-label + " (" + root.cur-quality-badge + ")";
                 scope-changed(s) => { root.scope-changed(s); }
+                navigate(r) => { root.navigate(r); }
                 search-submitted(q) => { root.search-submitted(q); }
                 open-album(i) => { root.open-album(i); }
                 close-album => { root.close-album(); }
                 play-album => { root.play-album(); }
                 play-album-shuffled => { root.play-album-shuffled(); }
+                cache-album => { root.cache-album(); }
                 toggle-inspector => { root.toggle-inspector(); }
                 play-all-library => { root.play-all-library(); }
                 play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
                 toggle-cache(id) => { root.toggle-cache(id); }
                 inspect-track(id) => { root.inspect-track(id); }
-                clear-offline-cache => { root.clear-offline-cache(); }
-                select-playlist(id) => { root.select-playlist(id); }
                 library-tab-changed(t) => { root.library-tab-changed(t); }
                 cycle-sort-mode => { root.cycle-sort-mode(); }
                 toggle-hi-res-only => { root.toggle-hi-res-only(); }
-                scan-local-music(p) => { root.scan-local-music(p); }
-                create-playlist(name) => { root.create-playlist(name); }
-                delete-playlist(id) => { root.delete-playlist(id); }
                 queue-remove(i) => { root.queue-remove(i); }
                 queue-move-up(i) => { root.queue-move-up(i); }
                 queue-move-down(i) => { root.queue-move-down(i); }
@@ -389,20 +484,72 @@ export component MainWindow inherits Window {
                 save-queue-playlist(n) => { root.save-queue-playlist(n); }
             }
 
+            if active-route == "collections" : CollectionsView {
+                horizontal-stretch: 1;
+                collection-tracks: root.collection-tracks;
+                favorite-tracks: root.favorite-tracks;
+                favorite-preview: root.favorite-preview;
+                history-tracks: root.history-tracks;
+                playlists: root.playlists;
+                selected-playlist-id: root.selected-playlist-id;
+                selected-playlist-name: root.selected-playlist-name;
+                collections-tab <=> root.collections-tab;
+                new-playlist-name <=> root.new-playlist-name;
+                new-playlist-note <=> root.new-playlist-note;
+                playlist-search <=> root.playlist-search;
+                collections-tab-changed(t) => { root.collections-tab-changed(t); }
+                select-playlist(id) => { root.select-playlist(id); }
+                delete-playlist(id) => { root.delete-playlist(id); }
+                create-playlist(name) => { root.create-playlist(name); }
+                play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                toggle-cache(id) => { root.toggle-cache(id); }
+                inspect-track(id) => { root.inspect-track(id); }
+            }
+
+            if active-route == "offline" : OfflineView {
+                horizontal-stretch: 1;
+                offline-summary: root.offline-summary;
+                cache-path: root.cache-path;
+                cache-usage-text: root.cache-usage-text;
+                cache-ratio: root.cache-ratio;
+                group-rows: root.offline-group-rows;
+                group-mode: root.offline-group-mode;
+                offline-search <=> root.offline-search;
+                local-folder <=> root.local-folder;
+                local-count: root.local-count;
+                clear-offline-cache => { root.clear-offline-cache(); }
+                play-track-in-list(k, i) => { root.play-track-in-list(k, i); }
+                toggle-group(kind, key) => { root.toggle-offline-group(kind, key); }
+                group-mode-changed(m) => { root.offline-group-mode-changed(m); }
+                search-changed(q) => { root.offline-search-changed(q); }
+                scan-local-music(p) => { root.scan-local-music(p); }
+            }
+
             if active-route == "vault" : VaultView {
                 horizontal-stretch: 1;
-                vault-tracks: root.vault-tracks;
-                selected-count: root.vault-selected-count;
+                group-rows: root.vault-group-rows;
+                group-mode: root.vault-group-mode;
+                vault-search <=> root.vault-search;
                 upload-path <=> root.vault-upload-path;
                 meta-title <=> root.vault-meta-title;
                 meta-artist <=> root.vault-meta-artist;
                 meta-album <=> root.vault-meta-album;
                 quota-text: root.vault-quota-text;
+                quota-pct: root.vault-quota-pct;
                 quota-ratio: root.vault-quota-ratio;
+                vault-count: root.vault-tracks.length;
+                selected-count: root.vault-selected-count;
+                tier-label: root.profile-tier-label;
+                is-owner: root.profile-is-owner;
                 status-text: root.profile-status;
                 refresh-vault => { root.refresh-vault(); }
                 upload-vault(p) => { root.upload-vault(p); }
-                toggle-vault-select(id) => { root.toggle-vault-select(id); }
+                toggle-group(kind, key) => { root.toggle-vault-group(kind, key); }
+                group-mode-changed(m) => { root.vault-group-mode-changed(m); }
+                search-changed(q) => { root.vault-search-changed(q); }
+                toggle-select(id) => { root.toggle-vault-select(id); }
+                delete-track(id) => { root.delete-vault-track(id); }
                 select-all-vault => { root.select-all-vault(); }
                 delete-selected-vault => { root.delete-selected-vault(); }
                 set-vault-visibility(v) => { root.set-vault-visibility(v); }
@@ -411,6 +558,7 @@ export component MainWindow inherits Window {
 
             if active-route == "settings" : SettingsView {
                 horizontal-stretch: 1;
+                active-tab <=> root.settings-tab;
                 devices: root.audio-devices;
                 selected-device: root.selected-device;
                 dac-devices: root.dac-devices;
@@ -468,9 +616,11 @@ export component MainWindow inherits Window {
                 remember-position-changed(v) => { root.remember-position-changed(v); }
                 clear-stream-cache => { root.clear-stream-cache(); }
                 eq-toggled(v) => { root.eq-toggled(v); }
+                eq-mode-changed(m) => { root.eq-mode-changed(m); }
                 eq-preset-cycled => { root.eq-preset-cycled(); }
                 crossfeed-toggled(v) => { root.crossfeed-toggled(v); }
                 balance-step(d) => { root.balance-step(d); }
+                balance-reset => { root.balance-reset(); }
                 import-autoeq(p) => { root.import-autoeq(p); }
                 save-output-profile => { root.save-output-profile(); }
                 sleep-timer-start(m) => { root.sleep-timer-start(m); }
@@ -492,6 +642,7 @@ export component MainWindow inherits Window {
 
             if active-route == "profile" : ProfileView {
                 horizontal-stretch: 1;
+                active-tab <=> root.profile-tab;
                 username: root.profile-username;
                 account-subtitle: root.profile-subtitle;
                 display-name <=> root.profile-display-name;
@@ -533,15 +684,19 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Persistent Floating Capsule Bar centered in main content area (N01/N03/N04)
+        // Persistent Floating Capsule Bar centered in main content area
         CapsuleBar {
-            property <bool> insp-visible: root.show-inspector && (root.active-route == "browse" || root.active-route == "vault");
-            property <length> content-w: max(320px, parent.width - 74px - (insp-visible ? 312px : 0px));
+            property <bool> insp-visible: root.show-inspector && root.active-route == "browse" && !root.album-open && root.width > 1280px;
+            property <length> content-w: max(320px, parent.width - 72px - (insp-visible ? 320px : 0px));
             width: min(860px, max(320px, content-w - 64px));
-            x: 74px + (content-w - self.width) / 2;
-            y: parent.height - 86px;
-            title: root.cur-title;
-            subtitle: root.cur-artist + (root.cur-album-line != "" ? " · " + root.cur-album-line : "") + " · " + root.cur-quality-badge;
+            x: 72px + (content-w - self.width) / 2;
+            y: parent.height - 84px;
+            title: root.cur-title != ""
+                ? root.cur-title
+                : (Theme.is-english ? "Select a track to play" : "Pilih lagu untuk diputar");
+            subtitle: root.cur-title != ""
+                ? (root.cur-artist + (root.cur-album-line != "" ? " · " + root.cur-album-line : "") + " · " + root.cur-quality-badge)
+                : ("BANKSAL Native · " + root.cur-quality-badge);
             playing: root.playing;
             buffering: root.buffering;
             bit-perfect-active: root.bit-perfect-active;
@@ -558,8 +713,10 @@ export component MainWindow inherits Window {
 
     // Full-Focus Native Turntable Overlay (N02)
     if logged-in && !show-add-account && now-open : TurntableView {
+        x: 0;
+        y: 38px;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - 38px;
         track-title: root.cur-title;
         artist-headline: root.cur-artist;
         album-line: root.cur-album-line;
@@ -698,6 +855,7 @@ export component MainWindow inherits Window {
                     content-height: insp-col.preferred-height;
                     insp-col := VerticalLayout {
                         width: parent.width;
+                        alignment: start;
                         spacing: 8px;
 
                         for row in [
@@ -750,7 +908,7 @@ export component MainWindow inherits Window {
     Rectangle {
         visible: root.status-text != "";
         x: (parent.width - self.width) / 2;
-        y: 74px;
+        y: 52px;
         width: min(860px, parent.width - 40px);
         height: toast-txt.preferred-height + 22px;
         border-radius: 14px;

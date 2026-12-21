@@ -1,0 +1,498 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../icons.slint";
+import { TrackRowData, PlaylistRowData } from "../types.slint";
+import { SurfaceCard, SecondaryButton, PrimaryButton, FormInput, InputBox, PillBadge, TrackRow, FilterChip } from "../components.slint";
+
+component PlaylistCard inherits Rectangle {
+    in property <PlaylistRowData> item;
+    in property <bool> selected: false;
+    in property <bool> first: false;
+    callback select-clicked();
+    callback play-clicked();
+
+    height: 82px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: 20px;
+    background: ta.has-hover ? Theme.high : Theme.surface;
+    border-width: 1px;
+    border-color: selected ? Theme.accent-border : Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.shadow-card;
+
+    ta := TouchArea {
+        clicked => { root.select-clicked(); }
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            cross-axis-alignment: center;
+            spacing: 12px;
+
+            Rectangle {
+                width: 50px;
+                height: 50px;
+                horizontal-stretch: 0;
+                border-radius: 12px;
+                background: Theme.base;
+                border-width: 1px;
+                border-color: Theme.border;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "queue_music";
+                    size: 22px;
+                    color: root.selected ? Theme.accent : Theme.soft;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: item.name; color: Theme.ink; font-size: 15px; font-weight: 600; horizontal-alignment: left; overflow: elide; }
+                Text {
+                    text: item.count-text + (Theme.is-english ? " tracks · Global & Vault" : " lagu · Global & Vault");
+                    color: Theme.soft;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                    overflow: elide;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            cross-axis-alignment: center;
+            spacing: 8px;
+            PillBadge { label: item.count-text; kind: "neutral"; }
+            if first : PrimaryButton {
+                icon: "play";
+                label: Theme.is-english ? "Play" : "Putar";
+                clicked => { root.play-clicked(); }
+            }
+            if !first : SecondaryButton {
+                icon: "play";
+                label: Theme.is-english ? "Play" : "Putar";
+                clicked => { root.play-clicked(); }
+            }
+        }
+    }
+}
+
+export component CollectionsView inherits Rectangle {
+    in property <[TrackRowData]> collection-tracks;
+    in property <[TrackRowData]> favorite-tracks;
+    in property <[TrackRowData]> favorite-preview;
+    in property <[TrackRowData]> history-tracks;
+    in property <[PlaylistRowData]> playlists;
+    in property <string> selected-playlist-id: "";
+    in property <string> selected-playlist-name: "";
+    in-out property <string> collections-tab: "playlists";
+    in-out property <string> new-playlist-name: "";
+    in-out property <string> new-playlist-note: "";
+    in-out property <string> playlist-search: "";
+
+    callback collections-tab-changed(string);
+    callback select-playlist(string);
+    callback delete-playlist(string);
+    callback create-playlist(string);
+    callback play-track-in-list(string, int);
+    callback toggle-favorite(string);
+    callback toggle-cache(string);
+    callback inspect-track(string);
+
+    background: Theme.canvas;
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-top: 28px;
+        padding-left: 36px;
+        padding-right: 36px;
+        padding-bottom: 0px;
+        spacing: 18px;
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: Theme.is-english ? "Collections" : "Koleksi"; color: Theme.ink; font-size: 32px; font-weight: 500; }
+                Text { text: Theme.is-english ? "Playlists, favorites, and listening history" : "Playlist, favorit, dan riwayat dengar"; color: Theme.soft; font-size: 12px; }
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                cross-axis-alignment: center;
+                spacing: 10px;
+                InputBox {
+                    width: 240px;
+                    box-height: 40px;
+                    icon: "search";
+                    placeholder: Theme.is-english ? "Search playlists..." : "Cari playlist...";
+                    text <=> root.playlist-search;
+                }
+                PrimaryButton {
+                    icon: "play";
+                    label: Theme.is-english ? "Play collection" : "Putar koleksi";
+                    clicked => {
+                        if root.collections-tab == "favorites" && root.favorite-tracks.length > 0 {
+                            root.play-track-in-list("favorites", 0);
+                        } else if root.collections-tab == "history" && root.history-tracks.length > 0 {
+                            root.play-track-in-list("history", 0);
+                        } else if root.collection-tracks.length > 0 {
+                            root.play-track-in-list("collections", 0);
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            spacing: 8px;
+            FilterChip {
+                label: (Theme.is-english ? "Playlists" : "Playlist") + " (" + playlists.length + ")";
+                icon: "queue_music";
+                active: collections-tab == "playlists";
+                clicked => { root.collections-tab = "playlists"; root.collections-tab-changed("playlists"); }
+            }
+            FilterChip {
+                label: (Theme.is-english ? "Favorites" : "Favorit") + " (" + favorite-tracks.length + ")";
+                icon: "favorite";
+                active: collections-tab == "favorites";
+                clicked => { root.collections-tab = "favorites"; root.collections-tab-changed("favorites"); }
+            }
+            FilterChip {
+                label: (Theme.is-english ? "History" : "Riwayat") + " (" + history-tracks.length + ")";
+                icon: "history";
+                active: collections-tab == "history";
+                clicked => { root.collections-tab = "history"; root.collections-tab-changed("history"); }
+            }
+        }
+
+        Flickable {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, body-col.preferred-height);
+
+            body-col := HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                padding-bottom: 112px;
+                spacing: 20px;
+
+                // Left column
+                VerticalLayout {
+                    horizontal-stretch: 830;
+                    alignment: start;
+                    spacing: 14px;
+
+                    if collections-tab == "playlists" : VerticalLayout {
+                        vertical-stretch: 0;
+                        alignment: start;
+                        spacing: 12px;
+                        if playlists.length == 0 : SurfaceCard {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 0;
+                            VerticalLayout {
+                                alignment: start;
+                                padding: 24px;
+                                spacing: 6px;
+                                Text {
+                                    text: Theme.is-english ? "No playlists yet" : "Belum ada playlist";
+                                    color: Theme.ink;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: Theme.is-english
+                                        ? "Create a playlist from the panel on the right to group your Global and Vault tracks."
+                                        : "Buat playlist dari panel di sebelah kanan untuk mengelompokkan lagu Global dan Vault Anda.";
+                                    color: Theme.soft;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        for pl[idx] in playlists : PlaylistCard {
+                            item: pl;
+                            selected: pl.id == root.selected-playlist-id;
+                            first: pl.id == root.selected-playlist-id;
+                            select-clicked => { root.select-playlist(pl.id); }
+                            play-clicked => {
+                                root.select-playlist(pl.id);
+                                if pl.id == root.selected-playlist-id {
+                                    root.play-track-in-list("collections", 0);
+                                }
+                            }
+                        }
+
+                        if selected-playlist-name != "" : SurfaceCard {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 0;
+                            VerticalLayout {
+                                alignment: start;
+                                padding-left: 18px;
+                                padding-right: 18px;
+                                padding-top: 16px;
+                                padding-bottom: 16px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    alignment: space-between;
+                                    cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: (Theme.is-english ? "Tracks in " : "Lagu di ") + selected-playlist-name;
+                                            color: Theme.ink;
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            horizontal-alignment: left;
+                                        }
+                                        Text {
+                                            text: collection-tracks.length + (Theme.is-english ? " tracks loaded" : " lagu dimuat");
+                                            color: Theme.soft;
+                                            font-size: 11px;
+                                            horizontal-alignment: left;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        horizontal-stretch: 0;
+                                        cross-axis-alignment: center;
+                                        spacing: 8px;
+                                        if collection-tracks.length > 0 : FilterChip {
+                                            label: Theme.is-english ? "Play" : "Putar";
+                                            icon: "play";
+                                            clicked => { root.play-track-in-list("collections", 0); }
+                                        }
+                                        FilterChip {
+                                            label: Theme.is-english ? "Delete" : "Hapus";
+                                            icon: "delete";
+                                            clicked => { root.delete-playlist(root.selected-playlist-id); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { vertical-stretch: 0; height: 1px; background: Theme.border; }
+
+                                if collection-tracks.length == 0 : Text {
+                                    text: Theme.is-english ? "Select a playlist to load its tracks." : "Pilih playlist untuk memuat lagu.";
+                                    color: Theme.soft;
+                                    font-size: 12px;
+                                }
+                                for trk[idx] in collection-tracks : TrackRow {
+                                    item: trk;
+                                    show-cover: true;
+                                    play-clicked => { root.play-track-in-list("collections", idx); }
+                                    fav-clicked => { root.toggle-favorite(trk.id); }
+                                    cache-clicked => { root.toggle-cache(trk.id); }
+                                    inspect-clicked => { root.inspect-track(trk.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    if collections-tab == "favorites" : SurfaceCard {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            padding-top: 16px;
+                            padding-bottom: 16px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                vertical-stretch: 0;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+                                Text { text: Theme.is-english ? "Favorite tracks" : "Lagu favorit"; color: Theme.ink; font-size: 15px; font-weight: 600; }
+                                Text { text: favorite-tracks.length + (Theme.is-english ? " tracks" : " lagu"); color: Theme.soft; font-size: 11px; font-weight: 600; }
+                            }
+                            Rectangle { vertical-stretch: 0; height: 1px; background: Theme.border; }
+                            if favorite-tracks.length == 0 : Text {
+                                text: Theme.is-english ? "No favorite tracks yet." : "Belum ada lagu favorit.";
+                                color: Theme.soft;
+                                font-size: 12.5px;
+                            }
+                            for trk[idx] in favorite-tracks : TrackRow {
+                                item: trk;
+                                show-cover: true;
+                                play-clicked => { root.play-track-in-list("favorites", idx); }
+                                fav-clicked => { root.toggle-favorite(trk.id); }
+                                cache-clicked => { root.toggle-cache(trk.id); }
+                                inspect-clicked => { root.inspect-track(trk.id); }
+                            }
+                        }
+                    }
+
+                    if collections-tab == "history" : SurfaceCard {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            padding-top: 16px;
+                            padding-bottom: 16px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                vertical-stretch: 0;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+                                Text { text: Theme.is-english ? "Listening history" : "Riwayat dengar"; color: Theme.ink; font-size: 15px; font-weight: 600; }
+                                Text { text: history-tracks.length + (Theme.is-english ? " entries" : " entri"); color: Theme.soft; font-size: 11px; font-weight: 600; }
+                            }
+                            Rectangle { vertical-stretch: 0; height: 1px; background: Theme.border; }
+                            if history-tracks.length == 0 : Text {
+                                text: Theme.is-english ? "No listening history yet." : "Belum ada riwayat pemutaran.";
+                                color: Theme.soft;
+                                font-size: 12.5px;
+                            }
+                            for trk[idx] in history-tracks : TrackRow {
+                                item: trk;
+                                show-cover: true;
+                                play-clicked => { root.play-track-in-list("history", idx); }
+                                fav-clicked => { root.toggle-favorite(trk.id); }
+                                cache-clicked => { root.toggle-cache(trk.id); }
+                                inspect-clicked => { root.inspect-track(trk.id); }
+                            }
+                        }
+                    }
+                }
+
+                // Right column
+                VerticalLayout {
+                    horizontal-stretch: 446;
+                    alignment: start;
+                    spacing: 16px;
+
+                    SurfaceCard {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 20px;
+                            spacing: 12px;
+                            Text { vertical-stretch: 0; text: Theme.is-english ? "New playlist" : "Playlist baru"; color: Theme.ink; font-size: 20px; font-weight: 500; }
+                            FormInput {
+                                label: Theme.is-english ? "Name" : "Nama";
+                                placeholder: Theme.is-english ? "e.g. Late Night" : "Mis. Late Night";
+                                text <=> root.new-playlist-name;
+                                accepted(n) => { root.create-playlist(n); }
+                            }
+                            FormInput {
+                                label: Theme.is-english ? "Note" : "Catatan";
+                                placeholder: Theme.is-english ? "Optional" : "Opsional";
+                                text <=> root.new-playlist-note;
+                            }
+                            PrimaryButton {
+                                horizontal-stretch: 1;
+                                icon: "add";
+                                label: Theme.is-english ? "Create playlist" : "Buat playlist";
+                                clicked => { root.create-playlist(root.new-playlist-name); }
+                            }
+                        }
+                    }
+
+                    SurfaceCard {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 20px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                vertical-stretch: 0;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+                                Text { text: Theme.is-english ? "Recent favorites" : "Favorit terbaru"; color: Theme.ink; font-size: 20px; font-weight: 500; }
+                                SecondaryButton {
+                                    icon: "play";
+                                    label: Theme.is-english ? "Play" : "Putar";
+                                    clicked => {
+                                        if root.favorite-tracks.length > 0 {
+                                            root.play-track-in-list("favorites", 0);
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle { vertical-stretch: 0; height: 1px; background: Theme.border; }
+                            if favorite-preview.length == 0 : Text {
+                                text: Theme.is-english ? "Favorite tracks will appear here." : "Lagu favorit akan muncul di sini.";
+                                color: Theme.soft;
+                                font-size: 12px;
+                            }
+                            for row[idx] in favorite-preview : Rectangle {
+                                height: 46px;
+                                vertical-stretch: 0;
+                                border-radius: 12px;
+                                background: row-ta.has-hover ? Theme.low : transparent;
+                                row-ta := TouchArea { clicked => { root.play-track-in-list("favorites", row.index); } }
+                                HorizontalLayout {
+                                    x: 0; y: 0;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        width: 18px;
+                                        horizontal-stretch: 0;
+                                        text: (idx + 1) + ".";
+                                        color: Theme.soft;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text { text: row.title; color: Theme.ink; font-size: 12.5px; font-weight: 600; horizontal-alignment: left; overflow: elide; }
+                                        Text { text: row.artist + (row.spec != "" ? " · " + row.spec : ""); color: Theme.soft; font-size: 11px; horizontal-alignment: left; overflow: elide; }
+                                    }
+                                    Text {
+                                        horizontal-stretch: 0;
+                                        text: row.duration-str;
+                                        color: Theme.soft;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Text {
+                                vertical-stretch: 0;
+                                text: favorite-tracks.length + (Theme.is-english ? " favorite tracks saved to this account." : " lagu favorit tersimpan di koleksi akun ini.");
+                                color: Theme.soft;
+                                font-size: 11px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -421,8 +421,10 @@ export component TurntableView inherits Rectangle {
                     // Stage Topbar
                     HorizontalLayout {
                         vertical-stretch: 0;
-                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        spacing: 10px;
                         HorizontalLayout {
+                            cross-axis-alignment: center;
                             spacing: 10px;
                             TactileRound {
                                 btn-size: 36px;
@@ -440,7 +442,6 @@ export component TurntableView inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         BufferingPill {
-                            y: (parent.height - self.height) / 2;
                             active: root.buffering;
                         }
                         SecondaryButton {
@@ -471,14 +472,16 @@ export component TurntableView inherits Rectangle {
                         vertical-stretch: 0;
                         spacing: 6px;
                         Text {
-                            text: artist-headline;
+                            text: artist-headline != "" ? artist-headline : "BANKSAL";
                             color: Theme.ink;
-                            font-size: 68px;
+                            font-size: parent.width < 560px ? 44px : 60px;
                             font-weight: 800;
+                            horizontal-alignment: left;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
                             alignment: start;
+                            cross-axis-alignment: center;
                             spacing: 10px;
                             if album-line != "" : Text {
                                 text: album-line;
@@ -523,9 +526,9 @@ export component TurntableView inherits Rectangle {
                     // Underline Tab Switcher ANTREAN | LIRIK
                     HorizontalLayout {
                         vertical-stretch: 0;
-                        height: 28px;
                         alignment: start;
-                        spacing: 24px;
+                        cross-axis-alignment: center;
+                        spacing: 22px;
                         VerticalLayout {
                             horizontal-stretch: 0;
                             vertical-stretch: 0;
@@ -567,10 +570,33 @@ export component TurntableView inherits Rectangle {
                         }
                         if right-tab == "lyrics" : HorizontalLayout {
                             horizontal-stretch: 0;
-                            spacing: 4px;
-                            SecondaryButton { label: "−0.1s"; clicked => { root.lyric-offset-step(-1); } }
-                            SecondaryButton { label: "+0.1s"; clicked => { root.lyric-offset-step(1); } }
-                            Text { vertical-alignment: center; text: (lyric-offset-ms / 1000.0) + "s"; color: Theme.soft; font-size: 10.5px; }
+                            cross-axis-alignment: center;
+                            spacing: 6px;
+                            Rectangle {
+                                height: 26px;
+                                border-radius: 8px;
+                                background: off-m-ta.has-hover ? Theme.high : Theme.base;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                off-m-ta := TouchArea { clicked => { root.lyric-offset-step(-1); } }
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px;
+                                    Text { text: "−0.1s"; color: Theme.ink; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                }
+                            }
+                            Rectangle {
+                                height: 26px;
+                                border-radius: 8px;
+                                background: off-p-ta.has-hover ? Theme.high : Theme.base;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                off-p-ta := TouchArea { clicked => { root.lyric-offset-step(1); } }
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px;
+                                    Text { text: "+0.1s"; color: Theme.ink; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                }
+                            }
+                            Text { vertical-alignment: center; text: (lyric-offset-ms / 1000.0) + "s"; color: Theme.soft; font-size: 10.5px; font-weight: 600; }
                         }
                         if sleep-timer-label != "" : Text {
                             horizontal-stretch: 0;
@@ -656,9 +682,11 @@ export component TurntableView inherits Rectangle {
                                 x: 0;
                                 y: 0;
                                 width: parent.width;
+                                alignment: start;
                                 spacing: 4px;
                                 for trk[idx] in queue-tracks : TrackRow {
                                     item: trk;
+                                    show-cover: true;
                                     play-clicked => { root.play-queue-index(idx); }
                                     fav-clicked => { root.toggle-favorite(); }
                                     inspect-clicked => { root.inspect-track(trk.id); }
@@ -730,18 +758,22 @@ export component TurntableView inherits Rectangle {
                 padding-left: 32px;
                 padding-right: 32px;
                 spacing: 16px;
+                cross-axis-alignment: center;
 
                 // Track summary left
                 HorizontalLayout {
                     width: 320px;
                     horizontal-stretch: 0;
+                    cross-axis-alignment: center;
                     spacing: 12px;
                     Text { text: track-pos-str; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
                     Rectangle {
-                        y: (parent.height - self.height) / 2;
                         width: 44px; height: 44px;
+                        horizontal-stretch: 0;
                         border-radius: 10px;
                         background: Theme.base;
+                        border-width: 1px;
+                        border-color: Theme.border;
                         clip: true;
                         if has-cover : Image { width: parent.width; height: parent.height; source: root.cover; image-fit: ImageFit.cover; }
                         if !has-cover : Icon {
@@ -751,8 +783,16 @@ export component TurntableView inherits Rectangle {
                     }
                     VerticalLayout {
                         horizontal-stretch: 1; alignment: center; spacing: 2px;
-                        Text { text: track-title; color: Theme.ink; font-size: 13.5px; font-weight: 700; overflow: elide; }
-                        Text { text: artist-headline; color: Theme.soft; font-size: 11.5px; overflow: elide; }
+                        Text {
+                            text: track-title != "" ? track-title : (Theme.is-english ? "Select a track" : "Pilih lagu");
+                            color: Theme.ink; font-size: 13.5px; font-weight: 700;
+                            horizontal-alignment: left; overflow: elide;
+                        }
+                        Text {
+                            text: artist-headline != "" ? artist-headline : "BANKSAL";
+                            color: Theme.soft; font-size: 11.5px;
+                            horizontal-alignment: left; overflow: elide;
+                        }
                     }
                 }
 
@@ -760,14 +800,16 @@ export component TurntableView inherits Rectangle {
                 HorizontalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
+                    cross-axis-alignment: center;
                     spacing: 12px;
 
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; subtle: true; active: shuffle; icon: "shuffle"; clicked => { root.toggle-shuffle(); } }
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 42px; icon: "skip_previous"; clicked => { root.prev(); } }
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 52px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 42px; icon: "skip_next"; clicked => { root.next(); } }
-                    TactileRound { y: (parent.height - self.height) / 2; btn-size: 36px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
+                    TactileRound { btn-size: 36px; subtle: true; active: favorite; icon: favorite ? "favorite" : "favorite_border"; clicked => { root.toggle-favorite(); } }
+                    TactileRound { btn-size: 36px; subtle: true; active: shuffle; icon: "shuffle"; clicked => { root.toggle-shuffle(); } }
+                    TactileRound { btn-size: 40px; subtle: true; icon: "skip_previous"; clicked => { root.prev(); } }
+                    TactileRound { btn-size: 52px; primary: true; icon: playing ? "pause" : "play"; clicked => { root.toggle-play(); } }
+                    TactileRound { btn-size: 40px; subtle: true; icon: "skip_next"; clicked => { root.next(); } }
+                    TactileRound { btn-size: 36px; subtle: true; active: repeat-on; icon: "repeat"; clicked => { root.cycle-repeat(); } }
+                    TactileRound { btn-size: 36px; subtle: true; active: spec-modal-open; icon: "tune"; clicked => { root.spec-modal-open = !root.spec-modal-open; } }
                 }
 
                 // Right Timestamps
@@ -775,6 +817,7 @@ export component TurntableView inherits Rectangle {
                     width: 320px;
                     horizontal-stretch: 0;
                     alignment: end;
+                    cross-axis-alignment: center;
                     spacing: 6px;
                     Text { text: time-elapsed; color: Theme.accent; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                     Text { text: "/ " + time-total; color: Theme.soft; font-size: 14px; vertical-alignment: center; }
@@ -822,6 +865,7 @@ export component TurntableView inherits Rectangle {
                     x: 0;
                     y: 0;
                     width: parent.width;
+                    alignment: start;
                     padding: 22px;
                     spacing: 12px;
 

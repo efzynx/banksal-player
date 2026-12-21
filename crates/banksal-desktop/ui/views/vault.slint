@@ -1,206 +1,564 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../icons.slint";
-import { VaultTrackRowData } from "../types.slint";
-import { SurfaceCard, SecondaryButton, PrimaryButton, MeterBar, FormInput } from "../components.slint";
+import { GroupRowData } from "../types.slint";
+import { SurfaceCard, SecondaryButton, PrimaryButton, FormInput, InputBox, FilterChip, PillBadge, MeterBar, TactileRound } from "../components.slint";
+
+component VaultTreeToggle inherits Rectangle {
+    in property <bool> expanded: false;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: expanded ? Theme.base : Theme.lowest;
+    border-width: 1px;
+    border-color: expanded ? Theme.accent-border : Theme.border;
+    Text {
+        text: expanded ? "−" : "+";
+        color: expanded ? Theme.accent : Theme.soft;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
 
 export component VaultView inherits Rectangle {
-    in property <[VaultTrackRowData]> vault-tracks;
-    in property <int> selected-count: 0;
+    in property <[GroupRowData]> group-rows;
+    in property <string> group-mode: "artist";
+    in-out property <string> vault-search: "";
     in-out property <string> upload-path: "";
     in-out property <string> meta-title: "";
     in-out property <string> meta-artist: "";
     in-out property <string> meta-album: "";
     in property <string> quota-text: "0 / 1 GB · 0%";
+    in property <string> quota-pct: "0%";
     in property <float> quota-ratio: 0.0;
+    in property <int> vault-count: 0;
+    in property <int> selected-count: 0;
+    in property <string> tier-label: "FREE";
+    in property <bool> is-owner: false;
     in property <string> status-text: "";
 
     callback refresh-vault();
     callback upload-vault(string);
-    callback toggle-vault-select(string);
+    callback toggle-group(string, string);
+    callback group-mode-changed(string);
+    callback search-changed(string);
+    callback toggle-select(string);
+    callback delete-track(string);
     callback select-all-vault();
     callback delete-selected-vault();
     callback set-vault-visibility(string);
     callback save-vault-metadata(string, string, string, string);
 
+    property <string> selected-visibility: "private";
+
     background: Theme.canvas;
 
     VerticalLayout {
-        x: 0; y: 0;
+        x: 0;
+        y: 0;
         width: parent.width;
         height: parent.height;
-        padding-top: 24px;
+        padding-top: 28px;
         padding-left: 34px;
         padding-right: 34px;
-        spacing: 14px;
+        padding-bottom: 100px;
+        spacing: 16px;
 
         HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: space-between;
             spacing: 12px;
-            Text {
-                horizontal-stretch: 1;
-                text: Theme.is-english ? "Personal Vault" : "Vault Pribadi";
-                color: Theme.ink;
-                font-size: 28px;
-                font-weight: 700;
-                vertical-alignment: center;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: Theme.is-english ? "Personal Vault" : "Vault Pribadi"; color: Theme.ink; font-size: 32px; font-weight: 500; }
+                Text {
+                    text: Theme.is-english ? "Private per-account storage · synced with OpenSubsonic" : "Penyimpanan privat per akun · sinkron dengan OpenSubsonic";
+                    color: Theme.soft;
+                    font-size: 12px;
+                }
             }
-            SecondaryButton {
-                icon: "refresh";
-                label: Theme.is-english ? "Refresh" : "Muat ulang";
-                clicked => { root.refresh-vault(); }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                cross-axis-alignment: center;
+                spacing: 8px;
+                PillBadge { label: (is-owner ? "owner · " : "") + tier-label; kind: "vault"; }
+                SecondaryButton {
+                    icon: "refresh";
+                    label: Theme.is-english ? "Refresh" : "Muat ulang";
+                    clicked => { root.refresh-vault(); }
+                }
             }
         }
 
-        Flickable {
-            vertical-stretch: 1;
-            width: parent.width;
-            content-height: vault-col.preferred-height + 140px;
+        SurfaceCard {
+            horizontal-stretch: 1;
+            vertical-stretch: 0;
+            VerticalLayout {
+                alignment: start;
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    spacing: 10px;
 
-            vault-col := VerticalLayout {
-                x: (parent.width - self.width) / 2;
-                y: 0;
-                width: min(1080px, parent.width);
-                height: self.preferred-height;
-                spacing: 16px;
-
-                SurfaceCard {
-                    width: parent.width;
-                    height: quota-card.preferred-height + 16px;
-                    quota-card := VerticalLayout {
-                        x: 0; y: 0; width: parent.width;
-                        padding: 20px; spacing: 10px;
-                        MeterBar {
-                            label: Theme.is-english ? "Vault storage" : "Penyimpanan Vault";
-                            value-text: quota-text;
-                            ratio: quota-ratio;
-                            fill-color: Theme.vault;
-                        }
-                        Text {
-                            text: selected-count > 0
-                                ? (selected-count + (Theme.is-english ? " tracks selected" : " lagu dipilih"))
-                                : (Theme.is-english ? "Select tracks to manage visibility or delete them." : "Pilih lagu untuk mengatur visibilitas atau menghapusnya.");
-                            color: Theme.soft;
-                            font-size: 12px;
-                        }
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+                        spacing: 10px;
+                        Icon { name: "cloud"; size: 18px; color: Theme.vault; }
+                        Text { text: Theme.is-english ? "Storage quota" : "Kuota penyimpanan"; color: Theme.ink; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                        PillBadge { label: tier-label; kind: "accent"; }
                     }
+                    Text { text: quota-text; color: Theme.vault; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                 }
 
-                SurfaceCard {
-                    width: parent.width;
-                    height: upload-card.preferred-height + 16px;
-                    upload-card := VerticalLayout {
-                        x: 0; y: 0; width: parent.width;
-                        padding: 20px; spacing: 10px;
-                        Text { text: Theme.is-english ? "Upload audio" : "Unggah audio"; color: Theme.ink; font-size: 16px; font-weight: 700; }
+                MeterBar {
+                    label: vault-count + (Theme.is-english ? " tracks stored" : " berkas tersimpan");
+                    value-text: quota-pct;
+                    ratio: quota-ratio;
+                    fill-color: Theme.vault;
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    cross-axis-alignment: center;
+                    spacing: 16px;
+
+                    Rectangle {
+                        horizontal-stretch: 760;
+                        height: 86px;
+                        border-radius: 16px;
+                        background: Theme.lowest;
+                        border-width: 1px;
+                        border-color: Theme.vault-border;
+                        VerticalLayout {
+                            x: 0; y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                horizontal-stretch: 0;
+                                vertical-stretch: 0;
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                spacing: 8px;
+                                Icon { name: "upload"; size: 18px; color: Theme.vault; }
+                                Text {
+                                    text: Theme.is-english ? "Drop FLAC, ALAC, .m4a, or .lrc files here" : "Tarik file FLAC, ALAC, .m4a, atau .lrc ke sini";
+                                    color: Theme.ink;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+                            }
+                            Text {
+                                vertical-stretch: 0;
+                                text: Theme.is-english ? "16 MiB chunk upload · private per account" : "Upload 16 MiB chunk · privat per akun";
+                                color: Theme.soft;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 486;
+                        vertical-stretch: 0;
+                        alignment: center;
+                        spacing: 6px;
+                        Text { vertical-stretch: 0; text: Theme.is-english ? "Upload audio from local path" : "Unggah audio dari path lokal"; color: Theme.soft; font-size: 11.5px; font-weight: 600; horizontal-alignment: left; }
                         HorizontalLayout {
-                            spacing: 10px;
-                            FormInput {
+                            vertical-stretch: 0;
+                            cross-axis-alignment: center;
+                            spacing: 8px;
+                            InputBox {
                                 horizontal-stretch: 1;
-                                label: Theme.is-english ? "Local audio file path (.flac / .m4a)" : "Path berkas audio lokal (.flac / .m4a)";
+                                icon: "folder_open";
+                                mono: true;
+                                box-height: 40px;
+                                placeholder: "/home/user/Music/track.flac";
                                 text <=> root.upload-path;
+                                accepted(p) => { root.upload-vault(p); }
                             }
                             PrimaryButton {
-                                y: (parent.height - self.height) / 2;
-                                icon: "cloud";
-                                label: Theme.is-english ? "Upload to Vault" : "Unggah ke Vault";
-                                clicked => { root.upload-vault(upload-path); }
+                                icon: "upload";
+                                label: Theme.is-english ? "Upload" : "Unggah";
+                                clicked => { root.upload-vault(root.upload-path); }
                             }
+                        }
+                        Text {
+                            vertical-stretch: 0;
+                            text: Theme.is-english ? "Progress is shown per file · cancel anytime" : "Progres ditampilkan per berkas · batal kapan saja";
+                            color: Theme.soft;
+                            font-size: 10.5px;
+                            horizontal-alignment: left;
+                        }
+                    }
+                }
+            }
+        }
+
+        SurfaceCard {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+                        spacing: 8px;
+                        Text { text: Theme.is-english ? "Manage Vault" : "Kelola Vault"; color: Theme.ink; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                        PillBadge { label: vault-count + (Theme.is-english ? " files" : " berkas"); kind: "neutral"; }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+                        spacing: 8px;
+                        SecondaryButton {
+                            icon: "check_circle";
+                            label: Theme.is-english ? "Select all" : "Pilih semua";
+                            clicked => { root.select-all-vault(); }
+                        }
+                        SecondaryButton {
+                            icon: "delete";
+                            destructive: true;
+                            label: Theme.is-english ? "Delete selected" : "Hapus terpilih";
+                            clicked => { root.delete-selected-vault(); }
                         }
                     }
                 }
 
-                SurfaceCard {
-                    width: parent.width;
-                    height: manager-card.preferred-height + 16px;
-                    manager-card := VerticalLayout {
-                        x: 0; y: 0; width: parent.width;
-                        padding: 20px; spacing: 12px;
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 20px;
+
+                    // Grouped library
+                    VerticalLayout {
+                        horizontal-stretch: 760;
+                        vertical-stretch: 1;
+                        spacing: 10px;
 
                         HorizontalLayout {
+                            vertical-stretch: 0;
+                            alignment: space-between;
+                            cross-axis-alignment: center;
                             spacing: 8px;
-                            Text { horizontal-stretch: 1; text: Theme.is-english ? "Manage Vault" : "Kelola Vault"; color: Theme.ink; font-size: 16px; font-weight: 700; vertical-alignment: center; }
-                            SecondaryButton { label: Theme.is-english ? "Select all" : "Pilih semua"; clicked => { root.select-all-vault(); } }
-                            SecondaryButton { icon: "delete"; destructive: true; label: Theme.is-english ? "Delete selected" : "Hapus terpilih"; clicked => { root.delete-selected-vault(); } }
-                        }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: Theme.is-english ? "Visibility" : "Visibilitas"; color: Theme.soft; font-size: 12px; vertical-alignment: center; }
-                            SecondaryButton { label: Theme.is-english ? "Private" : "Privat"; clicked => { root.set-vault-visibility("private"); } }
-                            SecondaryButton { label: Theme.is-english ? "Public stream" : "Publik stream"; clicked => { root.set-vault-visibility("public_stream"); } }
-                            SecondaryButton { label: Theme.is-english ? "Public download" : "Publik unduh"; clicked => { root.set-vault-visibility("public_download"); } }
-                        }
-
-                        Rectangle { height: 1px; background: Theme.border; }
-
-                        if vault-tracks.length == 0 : Text {
-                            text: Theme.is-english ? "No tracks in Personal Vault yet." : "Belum ada lagu di Vault Pribadi.";
-                            color: Theme.soft;
-                            font-size: 12.5px;
-                        }
-                        for trk in vault-tracks : Rectangle {
-                            height: 58px;
-                            border-radius: 12px;
-                            background: trk.selected ? Theme.accent-soft : Theme.low;
-                            border-width: 1px;
-                            border-color: trk.selected ? Theme.accent-border : Theme.border;
-                            ta-v := TouchArea { clicked => { root.toggle-vault-select(trk.id); } }
                             HorizontalLayout {
-                                x: 0; y: 0; width: parent.width; height: parent.height;
-                                padding-left: 12px; padding-right: 12px; spacing: 12px;
-                                Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    width: 20px; height: 20px; border-radius: 6px;
-                                    background: trk.selected ? Theme.accent : Theme.lowest;
-                                    border-width: 1px; border-color: trk.selected ? Theme.accent : Theme.border-solid;
-                                    if trk.selected : Icon { x: 2px; y: 2px; name: "check_circle"; size: 14px; color: Theme.on-primary; }
+                                horizontal-stretch: 0;
+                                cross-axis-alignment: center;
+                                spacing: 6px;
+                                Text { text: Theme.is-english ? "View" : "Tampilan"; color: Theme.soft; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                FilterChip { label: Theme.is-english ? "Artists" : "Artis"; active: group-mode == "artist"; clicked => { root.group-mode-changed("artist"); } }
+                                FilterChip { label: Theme.is-english ? "Albums" : "Album"; active: group-mode == "album"; clicked => { root.group-mode-changed("album"); } }
+                                FilterChip { label: Theme.is-english ? "Files" : "File"; active: group-mode == "file"; clicked => { root.group-mode-changed("file"); } }
+                            }
+
+                            InputBox {
+                                width: 230px;
+                                box-height: 34px;
+                                icon: "search";
+                                placeholder: Theme.is-english ? "Search artists / albums..." : "Cari artis / album...";
+                                text <=> root.vault-search;
+                                accepted(t) => { root.search-changed(t); }
+                            }
+                        }
+
+                        Flickable {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            content-width: self.width;
+                            content-height: max(self.height, vault-tree.preferred-height);
+                            vault-tree := VerticalLayout {
+                                x: 0; y: 0;
+                                width: parent.width;
+                                alignment: start;
+                                spacing: 6px;
+
+                                if group-rows.length == 0 : Text {
+                                    text: Theme.is-english ? "No tracks in Personal Vault yet." : "Belum ada lagu di Vault Pribadi.";
+                                    color: Theme.soft;
+                                    font-size: 12px;
                                 }
-                                VerticalLayout {
-                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
-                                    Text { text: trk.title; color: Theme.ink; font-size: 13px; font-weight: 700; overflow: elide; }
-                                    Text { text: trk.artist + " · " + trk.album + " · " + trk.size-str; color: Theme.soft; font-size: 11px; overflow: elide; }
-                                }
-                                Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    height: 24px; width: vis-txt.preferred-width + 16px;
-                                    border-radius: 8px;
-                                    background: trk.visibility == "private" ? Theme.base : (trk.visibility == "public_stream" ? Theme.accent-soft : Theme.vault-soft);
-                                    border-width: 1px;
-                                    border-color: trk.visibility == "private" ? Theme.border-solid : (trk.visibility == "public_stream" ? Theme.accent-border : Theme.vault-border);
-                                    vis-txt := Text {
-                                        x: 8px; y: (parent.height - self.height) / 2;
-                                        text: trk.visibility == "public_stream" ? (Theme.is-english ? "Stream" : "Stream")
-                                            : (trk.visibility == "public_download" ? (Theme.is-english ? "Public" : "Publik") : (Theme.is-english ? "Private" : "Privat"));
-                                        color: trk.visibility == "private" ? Theme.soft : (trk.visibility == "public_stream" ? Theme.accent : Theme.vault);
-                                        font-size: 10.5px; font-weight: 700;
+
+                                for row in group-rows : Rectangle {
+                                    height: row.kind == "artist" ? 46px : (row.kind == "album" ? 42px : 46px);
+                                    background: transparent;
+
+                                    if row.kind == "artist" : Rectangle {
+                                        x: 0; y: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 14px;
+                                        background: row.expanded ? Theme.low : (VARTISTTA.has-hover ? Theme.low : transparent);
+                                        border-width: 1px;
+                                        border-color: row.expanded ? Theme.accent-border : Theme.border-soft;
+                                        VARTISTTA := TouchArea { clicked => { root.toggle-group(row.kind, row.key); } }
+                                        HorizontalLayout {
+                                            x: 0; y: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            cross-axis-alignment: center;
+                                            Rectangle {
+                                                width: 34px; height: 34px;
+                                                horizontal-stretch: 0;
+                                                border-radius: 11px;
+                                                background: row.expanded ? Theme.accent-soft : Theme.base;
+                                                border-width: 1px;
+                                                border-color: row.expanded ? Theme.accent-border : Theme.border;
+                                                Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "person";
+                                                    size: 16px;
+                                                    color: row.expanded ? Theme.accent : Theme.soft;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text { text: row.title; color: Theme.ink; font-size: 13px; font-weight: 600; horizontal-alignment: left; overflow: elide; }
+                                                Text { text: row.subtitle; color: Theme.soft; font-size: 10.5px; horizontal-alignment: left; overflow: elide; }
+                                            }
+                                            VaultTreeToggle { expanded: row.expanded; }
+                                        }
+                                    }
+
+                                    if row.kind == "album" : Rectangle {
+                                        x: 0; y: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 12px;
+                                        background: Theme.lowest;
+                                        border-width: 1px;
+                                        border-color: row.expanded ? Theme.accent-border : Theme.border-soft;
+                                        VALBUMTA := TouchArea { clicked => { root.toggle-group(row.kind, row.key); } }
+                                        HorizontalLayout {
+                                            x: 0; y: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            padding-left: 28px;
+                                            padding-right: 10px;
+                                            spacing: 8px;
+                                            cross-axis-alignment: center;
+                                            Rectangle {
+                                                width: 30px; height: 30px;
+                                                horizontal-stretch: 0;
+                                                border-radius: 8px;
+                                                background: Theme.base;
+                                                border-width: 1px;
+                                                border-color: Theme.border;
+                                                clip: true;
+                                                if row.has-cover : Image {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    source: row.cover;
+                                                    image-fit: ImageFit.cover;
+                                                }
+                                                if !row.has-cover : Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "album";
+                                                    size: 15px;
+                                                    color: Theme.accent;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text { text: row.title; color: Theme.ink; font-size: 12.5px; font-weight: 600; horizontal-alignment: left; overflow: elide; }
+                                                Text { text: row.subtitle; color: Theme.soft; font-size: 10.5px; horizontal-alignment: left; overflow: elide; }
+                                            }
+                                            VaultTreeToggle { expanded: row.expanded; }
+                                        }
+                                    }
+
+                                    if row.kind == "track" : Rectangle {
+                                        x: 0; y: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 11px;
+                                        background: row.selected ? Theme.low : (VTRACKTA.has-hover ? Theme.low : transparent);
+                                        border-width: 1px;
+                                        border-color: row.selected ? Theme.accent-border : transparent;
+                                        VTRACKTA := TouchArea { clicked => { root.toggle-select(row.track-id); } }
+                                        HorizontalLayout {
+                                            x: 0; y: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            padding-left: 48px;
+                                            padding-right: 8px;
+                                            spacing: 8px;
+                                            cross-axis-alignment: center;
+
+                                            Rectangle {
+                                                width: 18px; height: 18px;
+                                                horizontal-stretch: 0;
+                                                border-radius: 6px;
+                                                background: row.selected ? Theme.accent : Theme.lowest;
+                                                border-width: 1px;
+                                                border-color: row.selected ? Theme.accent : Theme.border-solid;
+                                                if row.selected : Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "check";
+                                                    size: 11px;
+                                                    color: Theme.on-primary;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: row.title;
+                                                    color: row.selected ? Theme.accent : Theme.ink;
+                                                    font-size: 12.5px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: left;
+                                                    overflow: elide;
+                                                }
+                                                Text { text: row.subtitle; color: Theme.soft; font-size: 10.5px; horizontal-alignment: left; overflow: elide; }
+                                            }
+                                            if row.badge != "" : PillBadge { label: row.badge; kind: row.badge-kind; }
+                                            TactileRound {
+                                                btn-size: 26px;
+                                                subtle: true;
+                                                icon: "delete";
+                                                clicked => { root.delete-track(row.track-id); }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if vault-tracks.length > 0 : VerticalLayout {
+                    // Metadata panel
+                    Flickable {
+                        horizontal-stretch: 480;
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, meta-panel-box.preferred-height);
+
+                        meta-panel-box := Rectangle {
+                            x: 0; y: 0;
                             width: parent.width;
-                            spacing: 8px;
-                            Rectangle { height: 1px; background: Theme.border; }
-                            Text { text: Theme.is-english ? "Edit selected track metadata" : "Edit metadata lagu terpilih"; color: Theme.ink; font-size: 13px; font-weight: 700; }
-                            HorizontalLayout {
-                                width: parent.width;
-                                spacing: 10px;
-                                FormInput { horizontal-stretch: 1; label: Theme.is-english ? "Title" : "Judul"; text <=> root.meta-title; }
-                                FormInput { horizontal-stretch: 1; label: Theme.is-english ? "Artist" : "Artis"; text <=> root.meta-artist; }
-                                FormInput { horizontal-stretch: 1; label: "Album"; text <=> root.meta-album; }
-                                SecondaryButton {
-                                    y: (parent.height - self.height) / 2;
-                                    label: Theme.is-english ? "Save metadata" : "Simpan metadata";
-                                    clicked => { root.save-vault-metadata("", meta-title, meta-artist, meta-album); }
+                            height: meta-panel-col.preferred-height;
+                            border-radius: 18px;
+                            background: Theme.lowest;
+                            border-width: 1px;
+                            border-color: Theme.border-soft;
+
+                            meta-panel-col := VerticalLayout {
+                                alignment: start;
+                                padding: 18px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    alignment: space-between;
+                                    cross-axis-alignment: center;
+                                    Text { text: Theme.is-english ? "Edit selected track metadata" : "Edit metadata lagu terpilih"; color: Theme.ink; font-size: 14px; font-weight: 600; }
+                                    PillBadge {
+                                        label: root.selected-visibility == "public_download"
+                                            ? (Theme.is-english ? "Public download" : "Publik unduh")
+                                            : (root.selected-visibility == "public_stream"
+                                                ? (Theme.is-english ? "Public stream" : "Publik stream")
+                                                : (Theme.is-english ? "Private" : "Privat"));
+                                        kind: root.selected-visibility == "private" ? "neutral" : "vault";
+                                    }
+                                }
+
+                                FormInput {
+                                    label: Theme.is-english ? "Title" : "Judul";
+                                    placeholder: "I Wanna Be Yours";
+                                    text <=> root.meta-title;
+                                }
+
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    spacing: 10px;
+                                    FormInput { horizontal-stretch: 1; label: Theme.is-english ? "Artist" : "Artis"; placeholder: "Arctic Monkeys"; text <=> root.meta-artist; }
+                                    FormInput { horizontal-stretch: 1; label: "Album"; placeholder: "AM"; text <=> root.meta-album; }
+                                }
+
+                                VerticalLayout {
+                                    vertical-stretch: 0;
+                                    spacing: 6px;
+                                    Text { text: Theme.is-english ? "Visibility" : "Visibilitas"; color: Theme.soft; font-size: 12px; font-weight: 600; horizontal-alignment: left; }
+                                    HorizontalLayout {
+                                        vertical-stretch: 0;
+                                        spacing: 6px;
+                                        alignment: start;
+                                        FilterChip {
+                                            label: Theme.is-english ? "Private" : "Privat";
+                                            active: root.selected-visibility == "private";
+                                            clicked => { root.selected-visibility = "private"; root.set-vault-visibility("private"); }
+                                        }
+                                        FilterChip {
+                                            label: Theme.is-english ? "Public stream" : "Publik stream";
+                                            active: root.selected-visibility == "public_stream";
+                                            clicked => { root.selected-visibility = "public_stream"; root.set-vault-visibility("public_stream"); }
+                                        }
+                                        FilterChip {
+                                            label: Theme.is-english ? "Public download" : "Publik unduh";
+                                            active: root.selected-visibility == "public_download";
+                                            clicked => { root.selected-visibility = "public_download"; root.set-vault-visibility("public_download"); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    alignment: start;
+                                    spacing: 8px;
+                                    PrimaryButton {
+                                        icon: "check";
+                                        label: Theme.is-english ? "Save metadata" : "Simpan metadata";
+                                        clicked => { root.save-vault-metadata("", root.meta-title, root.meta-artist, root.meta-album); }
+                                    }
+                                }
+
+                                Text {
+                                    vertical-stretch: 0;
+                                    text: Theme.is-english
+                                        ? "Metadata is saved locally when the server endpoint is not yet available."
+                                        : "Metadata disimpan lokal bila endpoint server belum tersedia.";
+                                    color: Theme.soft;
+                                    font-size: 11px;
+                                    horizontal-alignment: left;
+                                    wrap: word-wrap;
+                                }
+
+                                if status-text != "" : Text {
+                                    vertical-stretch: 0;
+                                    text: status-text;
+                                    color: Theme.vault;
+                                    font-size: 11px;
+                                    horizontal-alignment: left;
+                                    wrap: word-wrap;
                                 }
                             }
-                        }
-
-                        if status-text != "" : Text {
-                            text: status-text;
-                            color: Theme.soft;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
                         }
                     }
                 }

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -69,6 +69,7 @@ enum UiMsg {
         track_id: String,
         favorite: bool,
     },
+    LocalTracksLoaded(Vec<PlayerTrack>, String),
     OfflineCached(Result<PlayerTrack, String>),
     PlaybackFailed(String),
     Tray(TrayCmd),
@@ -132,15 +133,28 @@ struct AppState {
 
     albums: Vec<AlbumSummary>,
     library_tracks: Vec<PlayerTrack>,
+    local_tracks: Vec<PlayerTrack>,
+    local_albums: Vec<AlbumSummary>,
+    local_folder: String,
     library_tab: String,
     sort_mode: String,
     hi_res_only: bool,
     detail_tracks: Vec<PlayerTrack>,
     collection_tracks: Vec<PlayerTrack>,
     favorite_tracks: Vec<PlayerTrack>,
+    history_tracks: Vec<PlayerTrack>,
+    home_hires_tracks: Vec<PlayerTrack>,
     playlists: Vec<PlaylistSummary>,
     selected_playlist_id: String,
     offline_tracks: Vec<PlayerTrack>,
+    vault_group_mode: String,
+    vault_search: String,
+    vault_expanded_artists: HashSet<String>,
+    vault_expanded_albums: HashSet<String>,
+    offline_group_mode: String,
+    offline_search: String,
+    offline_expanded_artists: HashSet<String>,
+    offline_expanded_albums: HashSet<String>,
     top_song_tracks: Vec<PlayerTrack>,
     top_song_counts: Vec<usize>,
     queue: Vec<PlayerTrack>,
@@ -227,15 +241,28 @@ impl AppState {
             status_ticks: 0,
             albums: Vec::new(),
             library_tracks: Vec::new(),
-            library_tab: "tracks".to_string(),
+            local_tracks: Vec::new(),
+            local_albums: Vec::new(),
+            local_folder: "~/Music".to_string(),
+            library_tab: "albums".to_string(),
             sort_mode: "default".to_string(),
             hi_res_only: false,
             detail_tracks: Vec::new(),
             collection_tracks: Vec::new(),
             favorite_tracks: Vec::new(),
+            history_tracks: Vec::new(),
+            home_hires_tracks: Vec::new(),
             playlists: Vec::new(),
             selected_playlist_id: String::new(),
             offline_tracks: Vec::new(),
+            vault_group_mode: "artist".to_string(),
+            vault_search: String::new(),
+            vault_expanded_artists: HashSet::new(),
+            vault_expanded_albums: HashSet::new(),
+            offline_group_mode: "artist".to_string(),
+            offline_search: String::new(),
+            offline_expanded_artists: HashSet::new(),
+            offline_expanded_albums: HashSet::new(),
             top_song_tracks: Vec::new(),
             top_song_counts: Vec::new(),
             queue: Vec::new(),
@@ -405,8 +432,11 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.vault_tracks = tracks;
                 let valid: HashSet<String> = s.vault_tracks.iter().map(|t| t.id.clone()).collect();
                 s.vault_selected.retain(|id| valid.contains(id));
+                s.vault_expanded_artists.clear();
+                s.vault_expanded_albums.clear();
                 ui.set_vault_selected_count(s.vault_selected.len() as i32);
                 ui.set_vault_tracks(build_vault_model(&s));
+                ui.set_vault_group_rows(build_vault_group_model(&s));
             }
             Err(err) => ui.set_status_text(format!("Gagal memuat Vault: {err}").into()),
         },
@@ -424,6 +454,9 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
             quota,
         } => {
             let mut s = state.borrow_mut();
+            let history_track_list: Option<Vec<PlayerTrack>> = history
+                .as_ref()
+                .map(|items| items.iter().map(|h| h.track.clone()).collect());
             if let Some(fav) = favorites {
                 s.favorite_tracks = fav.clone();
                 if s.selected_playlist_id.is_empty() {
@@ -435,10 +468,16 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 s.playlists = pls;
                 ui.set_playlists(build_playlist_model(&s.playlists));
             }
+            if let Some(hist) = history_track_list {
+                s.history_tracks = hist;
+            }
             if let Some(st) = stats {
                 apply_profile_stats(ui, &mut s, &st, stats_capped);
             } else if let Some(hist) = history {
                 apply_listening_stats(ui, &mut s, &hist);
+                if s.history_tracks.is_empty() {
+                    s.history_tracks = hist.into_iter().map(|h| h.track).collect();
+                }
             }
             if let Some(q) = quota {
                 let ratio = if q.quota_bytes > 0 {
@@ -458,6 +497,28 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                     )
                     .into(),
                 );
+            }
+            sync_home_models(ui, &s);
+            let auto_playlist = if s.selected_playlist_id.is_empty() {
+                s.playlists.first().cloned()
+            } else {
+                None
+            };
+            if let Some(pl) = auto_playlist {
+                let cli = s.client.clone();
+                let rt = s.rt.clone();
+                drop(s);
+                if let Some(cli) = cli {
+                    rt.spawn(async move {
+                        if let Ok(detail) = cli.get_playlist(&pl.id).await {
+                            post_ui(UiMsg::PlaylistTracksLoaded {
+                                id: detail.playlist.id,
+                                name: detail.playlist.name,
+                                tracks: detail.tracks,
+                            });
+                        }
+                    });
+                }
             }
         }
         UiMsg::PlaylistTracksLoaded { id, name, tracks } => {
@@ -517,8 +578,12 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                     .collect();
                 {
                     let mut s = state.borrow_mut();
+                    let mut albums = albums;
+                    if s.active_scope == "all" && !s.local_albums.is_empty() {
+                        albums.extend(s.local_albums.clone());
+                    }
                     s.albums = albums;
-                    ui.set_albums(build_album_model(&s));
+                    refresh_album_models(ui, &s);
                     ui.set_status_text(
                         if s.albums.is_empty() {
                             "Belum ada album di pustaka.".into()
@@ -543,11 +608,23 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 let mut s = state.borrow_mut();
                 let store = s.store.clone();
                 store.apply_track_meta_overrides(&mut tracks);
+                if s.active_scope == "all" && !s.local_tracks.is_empty() {
+                    tracks.extend(s.local_tracks.clone());
+                }
                 s.library_tracks = tracks;
+                recompute_home_hires(&mut s);
                 ui.set_library_tracks(build_filtered_library_tracks(&s));
+                sync_home_models(ui, &s);
             }
             Err(err) => ui.set_status_text(format!("Gagal memuat daftar lagu: {err}").into()),
         },
+        UiMsg::LocalTracksLoaded(tracks, folder) => {
+            let mut s = state.borrow_mut();
+            s.local_folder = folder.clone();
+            s.local_albums = build_local_albums(&tracks);
+            s.local_tracks = tracks;
+            u_apply_local_tracks(ui, &mut s);
+        }
         UiMsg::AlbumDetailLoaded(res) => match res {
             Ok(mut tracks) => {
                 tracks.sort_by(|a, b| {
@@ -589,7 +666,8 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 }
                 s.cover_cache.insert(h, Image::from_rgba8(buf));
             }
-            ui.set_albums(build_album_model(&s));
+            refresh_album_models(ui, &s);
+            sync_home_models(ui, &s);
             sync_current_cover(ui, &s);
             if cur_updated {
                 sync_os_media_metadata(&mut s);
@@ -625,10 +703,17 @@ fn handle_ui_msg(ui: &MainWindow, state: &Rc<RefCell<AppState>>, msg: UiMsg) {
                 .chain(st.detail_tracks.iter_mut())
                 .chain(st.collection_tracks.iter_mut())
                 .chain(st.top_song_tracks.iter_mut())
+                .chain(st.favorite_tracks.iter_mut())
+                .chain(st.library_tracks.iter_mut())
+                .chain(st.history_tracks.iter_mut())
+                .chain(st.home_hires_tracks.iter_mut())
             {
                 if t.id == track_id {
                     t.favorite = favorite;
                 }
+            }
+            if !favorite {
+                st.favorite_tracks.retain(|t| t.id != track_id);
             }
             if st.current_track().map(|t| t.id.as_str()) == Some(track_id.as_str()) {
                 ui.set_cur_favorite(favorite);
@@ -1019,9 +1104,30 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let ui_w = ui.as_weak();
         let st = state.clone();
         ui.on_scope_changed(move |scope| {
-            if let Some(u) = ui_w.upgrade() {
-                st.borrow_mut().active_scope = scope.to_string();
-                u.set_scope(scope);
+            let Some(u) = ui_w.upgrade() else { return };
+            let scope_s = scope.to_string();
+            let is_local = scope_s == "local";
+            {
+                let mut s = st.borrow_mut();
+                s.active_scope = scope_s.clone();
+                u.set_scope(scope_s.clone().into());
+                if is_local {
+                    s.albums = s.local_albums.clone();
+                    refresh_album_models(&u, &s);
+                    s.library_tracks = s.local_tracks.clone();
+                    u.set_library_tracks(build_filtered_library_tracks(&s));
+                    recompute_home_hires(&mut s);
+                    sync_home_models(&u, &s);
+                    u.set_status_text(
+                        if s.local_tracks.is_empty() {
+                            "Belum ada musik lokal. Pindai folder di menu Offline.".into()
+                        } else {
+                            "".into()
+                        },
+                    );
+                }
+            }
+            if !is_local {
                 load_albums(&u, &st);
             }
         });
@@ -1031,8 +1137,29 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let ui_w = ui.as_weak();
         let st = state.clone();
         ui.on_search_submitted(move |q| {
-            if let Some(u) = ui_w.upgrade() {
-                st.borrow_mut().search_query = q.to_string();
+            let Some(u) = ui_w.upgrade() else { return };
+            let q_s = q.to_string();
+            let local = {
+                let mut s = st.borrow_mut();
+                s.search_query = q_s.clone();
+                s.active_scope == "local"
+            };
+            if local {
+                let s = st.borrow();
+                let ql = q_s.trim().to_lowercase();
+                let filtered: Vec<PlayerTrack> = s
+                    .local_tracks
+                    .iter()
+                    .filter(|t| {
+                        ql.is_empty()
+                            || t.title.to_lowercase().contains(&ql)
+                            || t.artist.to_lowercase().contains(&ql)
+                            || t.album.to_lowercase().contains(&ql)
+                    })
+                    .cloned()
+                    .collect();
+                u.set_library_tracks(build_track_model(&s, &filtered));
+            } else {
                 load_albums(&u, &st);
             }
         });
@@ -1043,25 +1170,39 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_open_album(move |idx| {
             let Some(u) = ui_w.upgrade() else { return };
+            let is_local;
             let (cli, rt, album, artist, scope, meta, cov_opt) = {
                 let s = st.borrow();
                 let Some(a) = s.albums.get(idx as usize) else { return };
-                let Some(c) = s.client.clone() else { return };
+                is_local = a.scope == "local";
                 let cov = s.cover_cache.get(&a.cover_hash).cloned();
                 let m = if a.year > 0 {
                     format!("{} · {} lagu", a.year, a.track_count)
                 } else {
                     format!("{} lagu", a.track_count)
                 };
-                (
-                    c,
-                    s.rt.clone(),
-                    a.album.clone(),
-                    a.artist.clone(),
-                    s.active_scope.clone(),
-                    m,
-                    cov,
-                )
+                if is_local {
+                    (
+                        None,
+                        s.rt.clone(),
+                        a.album.clone(),
+                        a.artist.clone(),
+                        "local".to_string(),
+                        m,
+                        cov,
+                    )
+                } else {
+                    let Some(c) = s.client.clone() else { return };
+                    (
+                        Some(c),
+                        s.rt.clone(),
+                        a.album.clone(),
+                        a.artist.clone(),
+                        s.active_scope.clone(),
+                        m,
+                        cov,
+                    )
+                }
             };
             u.set_selected_album_title(album.clone().into());
             u.set_selected_album_artist(artist.clone().into());
@@ -1072,19 +1213,39 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             } else {
                 u.set_selected_album_has_cover(false);
             }
+            if is_local {
+                let mut s = st.borrow_mut();
+                let mut tracks: Vec<PlayerTrack> = s
+                    .local_tracks
+                    .iter()
+                    .filter(|t| {
+                        let alb = if t.album.trim().is_empty() { "Single" } else { t.album.trim() };
+                        alb == album && t.artist.trim() == artist
+                    })
+                    .cloned()
+                    .collect();
+                tracks.sort_by(|a, b| a.track_no.cmp(&b.track_no).then_with(|| a.title.cmp(&b.title)));
+                s.detail_tracks = tracks;
+                u.set_detail_tracks(build_track_model(&s, &s.detail_tracks));
+                u.set_album_open(true);
+                u.set_status_text("".into());
+                return;
+            }
             st.borrow_mut().detail_tracks.clear();
             u.set_detail_tracks(ModelRc::default());
             u.set_album_open(true);
             u.set_status_text("".into());
 
-            rt.spawn(async move {
-                let res = cli
-                    .album_detail(&artist, &album, &scope)
-                    .await
-                    .map(|d| d.tracks)
-                    .map_err(|e| e.to_string());
-                post_ui(UiMsg::AlbumDetailLoaded(res));
-            });
+            if let Some(cli) = cli {
+                rt.spawn(async move {
+                    let res = cli
+                        .album_detail(&artist, &album, &scope)
+                        .await
+                        .map(|d| d.tracks)
+                        .map_err(|e| e.to_string());
+                    post_ui(UiMsg::AlbumDetailLoaded(res));
+                });
+            }
         });
     }
 
@@ -1158,6 +1319,16 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let st = state.clone();
         ui.on_play_all_library(move || {
             let Some(u) = ui_w.upgrade() else { return };
+            let local_only = st.borrow().active_scope == "local";
+            if local_only {
+                let tracks = st.borrow().local_tracks.clone();
+                if tracks.is_empty() {
+                    u.set_status_text("Belum ada musik lokal untuk diputar.".into());
+                } else {
+                    start_queue_at(&u, &st, tracks, 0);
+                }
+                return;
+            }
             let (cli, rt, scope, q) = {
                 let s = st.borrow();
                 let Some(c) = s.client.clone() else { return };
@@ -1255,7 +1426,10 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 match list_kind.as_str() {
                     "detail" => s.detail_tracks.clone(),
                     "collections" => s.collection_tracks.clone(),
-                    "offline" => s.offline_tracks.clone(),
+                    "favorites" => s.favorite_tracks.clone(),
+                    "history" => s.history_tracks.clone(),
+                    "home-hires" => s.home_hires_tracks.clone(),
+                    "offline" => cached_offline_tracks(&s),
                     "library" => s.library_tracks.clone(),
                     _ => s.queue.clone(),
                 }
@@ -1519,6 +1693,8 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let mut s = st.borrow_mut();
                 let _ = s.store.clear_audio_cache();
                 s.cached_ids.clear();
+                s.offline_expanded_artists.clear();
+                s.offline_expanded_albums.clear();
             }
             refresh_accounts_and_cache_ui(&u, &st.borrow());
             refresh_track_list_models(&u, &st.borrow());
@@ -1847,7 +2023,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     Some(&store),
                 );
                 let count = tracks.len();
-                post_ui(UiMsg::TracksLoaded(Ok(tracks)));
+                post_ui(UiMsg::LocalTracksLoaded(tracks, folder.clone()));
                 post_ui(UiMsg::ProfileMessage(format!(
                     "Scan lokal selesai: {count} lagu dari {folder}"
                 )));
@@ -2394,6 +2570,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             }
             u.set_vault_selected_count(s.vault_selected.len() as i32);
             u.set_vault_tracks(build_vault_model(&s));
+            u.set_vault_group_rows(build_vault_group_model(&s));
         });
     }
 
@@ -2410,6 +2587,7 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             }
             u.set_vault_selected_count(s.vault_selected.len() as i32);
             u.set_vault_tracks(build_vault_model(&s));
+            u.set_vault_group_rows(build_vault_group_model(&s));
         });
     }
 
@@ -2549,6 +2727,229 @@ fn bind_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             });
         });
     }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_collections_tab_changed(move |tab| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let tab_s = tab.to_string();
+            let mut s = st.borrow_mut();
+            match tab_s.as_str() {
+                "favorites" => {
+                    s.selected_playlist_id.clear();
+                    s.collection_tracks = s.favorite_tracks.clone();
+                    u.set_selected_playlist_id("".into());
+                    u.set_selected_playlist_name("".into());
+                    u.set_collection_tracks(build_track_model(&s, &s.collection_tracks));
+                }
+                "playlists" => {
+                    if s.selected_playlist_id.is_empty() {
+                        if let Some(pl) = s.playlists.first().cloned() {
+                            let cli = s.client.clone();
+                            let rt = s.rt.clone();
+                            drop(s);
+                            if let Some(cli) = cli {
+                                u.set_status_text("Memuat playlist...".into());
+                                rt.spawn(async move {
+                                    if let Ok(detail) = cli.get_playlist(&pl.id).await {
+                                        post_ui(UiMsg::PlaylistTracksLoaded {
+                                            id: detail.playlist.id,
+                                            name: detail.playlist.name,
+                                            tracks: detail.tracks,
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_toggle_vault_group(move |kind, key| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let kind_s = kind.to_string();
+            let key_s = key.to_string();
+            let mut s = st.borrow_mut();
+            if kind_s == "artist" {
+                if !s.vault_expanded_artists.remove(&key_s) {
+                    s.vault_expanded_artists.insert(key_s);
+                }
+            } else if kind_s == "album" {
+                if !s.vault_expanded_albums.remove(&key_s) {
+                    s.vault_expanded_albums.insert(key_s);
+                }
+            }
+            u.set_vault_group_rows(build_vault_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_vault_group_mode_changed(move |mode| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mode_s = match mode.as_str() {
+                "artist" | "album" | "file" => mode.to_string(),
+                _ => "artist".to_string(),
+            };
+            let mut s = st.borrow_mut();
+            s.vault_group_mode = mode_s.clone();
+            u.set_vault_group_mode(mode_s.into());
+            u.set_vault_group_rows(build_vault_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_vault_search_changed(move |query| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.vault_search = query.to_string();
+            u.set_vault_group_rows(build_vault_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_delete_vault_track(move |id| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let id_s = id.to_string();
+            let (cli, rt) = {
+                let mut s = st.borrow_mut();
+                s.vault_selected.remove(&id_s);
+                u.set_vault_selected_count(s.vault_selected.len() as i32);
+                (s.client.clone(), s.rt.clone())
+            };
+            let Some(cli) = cli else { return };
+            u.set_profile_status("Menghapus lagu Vault...".into());
+            rt.spawn(async move {
+                match cli.delete_vault_tracks(&[id_s.clone()], true).await {
+                    Ok(res) => post_ui(UiMsg::VaultActionDone(format!(
+                        "{} lagu dihapus dari Vault.",
+                        res.deleted
+                    ))),
+                    Err(err) => post_ui(UiMsg::VaultActionDone(format!(
+                        "Gagal menghapus lagu Vault: {err}"
+                    ))),
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_toggle_offline_group(move |kind, key| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let kind_s = kind.to_string();
+            let key_s = key.to_string();
+            let mut s = st.borrow_mut();
+            if kind_s == "artist" {
+                if !s.offline_expanded_artists.remove(&key_s) {
+                    s.offline_expanded_artists.insert(key_s);
+                }
+            } else if kind_s == "album" {
+                if !s.offline_expanded_albums.remove(&key_s) {
+                    s.offline_expanded_albums.insert(key_s);
+                }
+            }
+            u.set_offline_group_rows(build_offline_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_offline_group_mode_changed(move |mode| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mode_s = match mode.as_str() {
+                "artist" | "album" | "recent" => mode.to_string(),
+                _ => "artist".to_string(),
+            };
+            let mut s = st.borrow_mut();
+            s.offline_group_mode = mode_s.clone();
+            u.set_offline_group_mode(mode_s.into());
+            u.set_offline_group_rows(build_offline_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_offline_search_changed(move |query| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.offline_search = query.to_string();
+            u.set_offline_group_rows(build_offline_group_model(&s));
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_cache_album(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            let ids: Vec<String> = {
+                let s = st.borrow();
+                s.detail_tracks
+                    .iter()
+                    .filter(|t| !s.cached_ids.contains(&t.id))
+                    .map(|t| t.id.clone())
+                    .collect()
+            };
+            if ids.is_empty() {
+                u.set_status_text("Semua lagu album sudah tersimpan offline.".into());
+                return;
+            }
+            for id in ids {
+                toggle_offline_cache(&u, &st, id);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_eq_mode_changed(move |mode| {
+            let Some(u) = ui_w.upgrade() else { return };
+            let mode_s = match mode.as_str() {
+                "peq" => "peq".to_string(),
+                _ => "geq".to_string(),
+            };
+            {
+                let mut s = st.borrow_mut();
+                s.settings.eq_mode = mode_s.clone();
+                s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+                let _ = s.store.save_settings(&s.settings);
+            }
+            u.set_eq_mode(mode_s.into());
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let st = state.clone();
+        ui.on_balance_reset(move || {
+            let Some(u) = ui_w.upgrade() else { return };
+            {
+                let mut s = st.borrow_mut();
+                s.settings.balance_lr_db = 0.0;
+                s.audio.set_eq_config(eq_config_from_settings(&s.settings));
+                let _ = s.store.save_settings(&s.settings);
+            }
+            u.set_balance_lr_db(0.0);
+            u.set_status_text("Balance L/R: 0.0 dB".into());
+        });
+    }
 }
 
 fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: SavedAccount) {
@@ -2611,6 +3012,7 @@ fn connect_with_account(ui: &MainWindow, state: &Rc<RefCell<AppState>>, acct: Sa
         }
         ui.set_logged_in(true);
         ui.set_show_add_account(false);
+        ui.set_login_server_url(acct.server_url.clone().into());
     ui.set_profile_username(acct.username.clone().into());
     ui.set_profile_subtitle(
         format!(
@@ -2723,18 +3125,16 @@ fn load_library_and_profile(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             cli.vault_quota(),
             cli.list_all_tracks("personal", "", "", "")
         );
-        let stats_res = cli.get_me_stats(5).await;
-        let (stats, history, stats_capped) = match stats_res {
-            Ok(Some(st)) => {
-                let capped = st.history_capped;
-                (Some(st), None, capped)
-            }
-            _ => {
-                let hist = cli.list_history(200).await.ok().map(|h| h.history);
-                let capped = hist.as_ref().map(|h| h.len() >= 200).unwrap_or(false);
-                (None, hist, capped)
-            }
+        let (stats_res, hist_res) = tokio::join!(cli.get_me_stats(5), cli.list_history(200));
+        let history = hist_res.ok().map(|h| h.history);
+        let stats = match stats_res {
+            Ok(Some(st)) => Some(st),
+            _ => None,
         };
+        let stats_capped = stats
+            .as_ref()
+            .map(|st| st.history_capped)
+            .unwrap_or_else(|| history.as_ref().map(|h| h.len() >= 200).unwrap_or(false));
         post_ui(UiMsg::ProfileDataLoaded {
             favorites: fav_res.ok().map(|f| f.tracks),
             playlists: pl_res.ok().map(|p| p.playlists),
@@ -3864,6 +4264,509 @@ fn sync_audio_pipeline_to_ui(ui: &MainWindow, snap: &AudioSnapshot, settings: &A
     ui.set_pipe_os_mixer(snap.os_mixer_status.clone().into());
 }
 
+fn build_local_albums(tracks: &[PlayerTrack]) -> Vec<AlbumSummary> {
+    let mut map: HashMap<(String, String), AlbumSummary> = HashMap::new();
+    for t in tracks {
+        let album = if t.album.trim().is_empty() { "Single".to_string() } else { t.album.trim().to_string() };
+        let artist = if t.artist.trim().is_empty() {
+            "Artis Tidak Diketahui".to_string()
+        } else {
+            t.artist.trim().to_string()
+        };
+        let entry = map.entry((artist.clone(), album.clone())).or_insert_with(|| AlbumSummary {
+            album,
+            artist,
+            year: t.year,
+            cover_hash: t.cover_hash.clone(),
+            cover_url: t.cover_url.clone(),
+            track_count: 0,
+            duration_ms: 0,
+            scope: "local".to_string(),
+            added_at: t.added_at,
+        });
+        entry.track_count += 1;
+        entry.duration_ms += t.duration_ms;
+        if entry.cover_hash.is_empty() && !t.cover_hash.is_empty() {
+            entry.cover_hash = t.cover_hash.clone();
+        }
+    }
+    let mut albums: Vec<AlbumSummary> = map.into_values().collect();
+    albums.sort_by(|a, b| {
+        a.album
+            .to_lowercase()
+            .cmp(&b.album.to_lowercase())
+            .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+    });
+    albums
+}
+
+fn u_apply_local_tracks(ui: &MainWindow, state: &mut AppState) {
+    let folder = state.local_folder.clone();
+    let count = state.local_tracks.len();
+    ui.set_local_folder(folder.into());
+    ui.set_local_count(count as i32);
+    recompute_home_hires(state);
+    if state.active_scope == "local" {
+        state.albums = state.local_albums.clone();
+        ui.set_albums(build_album_model(state));
+        let album_slice: Vec<AlbumSummary> = state.albums.iter().take(7).cloned().collect();
+        ui.set_home_albums(build_album_model_slice(state, &album_slice));
+        state.library_tracks = state.local_tracks.clone();
+        ui.set_library_tracks(build_filtered_library_tracks(state));
+        ui.set_status_text(
+            if count == 0 {
+                "Belum ada musik lokal ditemukan. Periksa folder lalu pindai lagi.".into()
+            } else {
+                "".into()
+            },
+        );
+    }
+    sync_home_models(ui, state);
+    ui.set_status_text(
+        format!(
+            "{} {}",
+            count,
+            if resolve_is_english(&state.settings.language) {
+                "local tracks indexed."
+            } else {
+                "lagu lokal terindeks."
+            }
+        )
+        .into(),
+    );
+}
+
+fn fmt_size_bytes(bytes: i64) -> String {
+    if bytes > 0 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        "—".to_string()
+    }
+}
+
+fn cached_offline_tracks(state: &AppState) -> Vec<PlayerTrack> {
+    state
+        .store
+        .list_cached_tracks()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.track)
+        .collect()
+}
+
+fn group_cover(state: &AppState, t: &PlayerTrack) -> (bool, Image) {
+    if t.cover_hash.trim().is_empty() {
+        return (false, Image::default());
+    }
+    match state.cover_cache.get(&t.cover_hash).cloned() {
+        Some(img) => (true, img),
+        None => (false, Image::default()),
+    }
+}
+
+fn build_vault_group_model(state: &AppState) -> ModelRc<GroupRowData> {
+    let is_en = resolve_is_english(&state.settings.language);
+    let query = state.vault_search.trim().to_lowercase();
+    let filtered: Vec<&PlayerTrack> = state
+        .vault_tracks
+        .iter()
+        .filter(|t| {
+            query.is_empty()
+                || t.title.to_lowercase().contains(&query)
+                || t.artist.to_lowercase().contains(&query)
+                || t.album.to_lowercase().contains(&query)
+        })
+        .collect();
+    let make_track = |t: &&PlayerTrack| -> GroupRowData {
+        let (vis_label, vis_kind) = match t.visibility.as_str() {
+            "public_stream" => (if is_en { "Public stream" } else { "Publik stream" }, "accent"),
+            "public_download" => (if is_en { "Public download" } else { "Publik unduh" }, "vault"),
+            _ => (if is_en { "Private" } else { "Privat" }, "neutral"),
+        };
+        let artist = if t.artist.trim().is_empty() {
+            if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+        } else {
+            t.artist.trim()
+        };
+        let sub = if t.album.trim().is_empty() {
+            format!("{} · {}", artist, fmt_size_bytes(t.size_bytes))
+        } else {
+            format!("{} · {} · {}", artist, t.album.trim(), fmt_size_bytes(t.size_bytes))
+        };
+        GroupRowData {
+            kind: "track".into(),
+            key: t.id.clone().into(),
+            title: t.title.clone().into(),
+            subtitle: sub.into(),
+            badge: vis_label.into(),
+            badge_kind: vis_kind.into(),
+            expanded: false,
+            selected: state.vault_selected.contains(&t.id),
+            active: false,
+            track_id: t.id.clone().into(),
+            index: 0,
+            duration_str: format_ms(t.duration_ms.max(0) as u64).into(),
+            has_cover: false,
+            cover: Image::default(),
+        }
+    };
+
+    let make_album_row = |artist: &str, album: &str, key: &str, list: &[&PlayerTrack]| -> GroupRowData {
+        let total_size: i64 = list.iter().map(|t| t.size_bytes).sum();
+        let quality = list.first().map(|t| t.quality_label()).unwrap_or_default();
+        let (has_cover, cover) = list
+            .first()
+            .map(|t| group_cover(state, t))
+            .unwrap_or((false, Image::default()));
+        let count_label = if is_en {
+            format!("{} tracks", list.len())
+        } else {
+            format!("{} lagu", list.len())
+        };
+        let sub_artist = if artist.trim().is_empty() {
+            if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+        } else {
+            artist
+        };
+        GroupRowData {
+            kind: "album".into(),
+            key: key.to_string().into(),
+            title: album.to_string().into(),
+            subtitle: format!("{} · {} · {} · {}", sub_artist, count_label, quality, fmt_size_bytes(total_size)).into(),
+            badge: "".into(),
+            badge_kind: "neutral".into(),
+            expanded: state.vault_expanded_albums.contains(key),
+            selected: false,
+            active: false,
+            track_id: "".into(),
+            index: 0,
+            duration_str: "".into(),
+            has_cover,
+            cover,
+        }
+    };
+
+    let mut rows: Vec<GroupRowData> = Vec::new();
+    match state.vault_group_mode.as_str() {
+        "file" => {
+            for t in filtered {
+                rows.push(make_track(&t));
+            }
+        }
+        "album" => {
+            let mut albums: BTreeMap<(String, String), Vec<&PlayerTrack>> = BTreeMap::new();
+            for t in filtered {
+                let artist = if t.artist.trim().is_empty() {
+                    if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+                } else {
+                    t.artist.trim()
+                };
+                let album = if t.album.trim().is_empty() { "Single" } else { t.album.trim() };
+                albums
+                    .entry((album.to_string(), artist.to_string()))
+                    .or_default()
+                    .push(t);
+            }
+            for ((album, artist), list) in albums {
+                let key = format!("album:{}\u{1f}{}", artist, album);
+                let expanded = state.vault_expanded_albums.contains(&key);
+                rows.push(make_album_row(&artist, &album, &key, &list));
+                if expanded {
+                    for t in list {
+                        rows.push(make_track(&t));
+                    }
+                }
+            }
+        }
+        _ => {
+            let mut artists: BTreeMap<String, BTreeMap<String, Vec<&PlayerTrack>>> = BTreeMap::new();
+            for t in filtered {
+                let artist = if t.artist.trim().is_empty() {
+                    if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+                } else {
+                    t.artist.trim()
+                };
+                let album = if t.album.trim().is_empty() { "Single" } else { t.album.trim() };
+                artists
+                    .entry(artist.to_string())
+                    .or_default()
+                    .entry(album.to_string())
+                    .or_default()
+                    .push(t);
+            }
+            for (artist, albums) in artists {
+                let artist_key = format!("artist:{}", artist);
+                let expanded = state.vault_expanded_artists.contains(&artist_key);
+                let track_count: usize = albums.values().map(|v| v.len()).sum();
+                let total_size: i64 = albums.values().flat_map(|v| v.iter()).map(|t| t.size_bytes).sum();
+                let unit_album = if is_en {
+                    if albums.len() == 1 { "album" } else { "albums" }
+                } else {
+                    "album"
+                };
+                let unit_track = if is_en {
+                    if track_count == 1 { "track" } else { "tracks" }
+                } else {
+                    "lagu"
+                };
+                rows.push(GroupRowData {
+                    kind: "artist".into(),
+                    key: artist_key.clone().into(),
+                    title: artist.clone().into(),
+                    subtitle: format!(
+                        "{} {} · {} {} · {}",
+                        albums.len(),
+                        unit_album,
+                        track_count,
+                        unit_track,
+                        fmt_size_bytes(total_size)
+                    )
+                    .into(),
+                    badge: "".into(),
+                    badge_kind: "neutral".into(),
+                    expanded,
+                    selected: false,
+                    active: false,
+                    track_id: "".into(),
+                    index: 0,
+                    duration_str: "".into(),
+                    has_cover: false,
+                    cover: Image::default(),
+                });
+                if expanded {
+                    for (album, list) in albums {
+                        let key = format!("album:{}\u{1f}{}", artist, album);
+                        let album_expanded = state.vault_expanded_albums.contains(&key);
+                        rows.push(make_album_row(&artist, &album, &key, &list));
+                        if album_expanded {
+                            for t in list {
+                                rows.push(make_track(&t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn build_offline_group_model(state: &AppState) -> ModelRc<GroupRowData> {
+    let is_en = resolve_is_english(&state.settings.language);
+    let query = state.offline_search.trim().to_lowercase();
+    let all = cached_offline_tracks(state);
+    let current_id = state.current_track().map(|t| t.id.clone());
+    let filtered: Vec<(usize, &PlayerTrack)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            query.is_empty()
+                || t.title.to_lowercase().contains(&query)
+                || t.artist.to_lowercase().contains(&query)
+                || t.album.to_lowercase().contains(&query)
+        })
+        .collect();
+
+    let make_track = |idx: usize, t: &PlayerTrack| -> GroupRowData {
+        let artist = if t.artist.trim().is_empty() {
+            if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+        } else {
+            t.artist.trim()
+        };
+        let sub = if t.album.trim().is_empty() {
+            artist.to_string()
+        } else {
+            format!("{} · {}", artist, t.album.trim())
+        };
+        GroupRowData {
+            kind: "track".into(),
+            key: t.id.clone().into(),
+            title: t.title.clone().into(),
+            subtitle: sub.into(),
+            badge: t.quality_label().into(),
+            badge_kind: "vault".into(),
+            expanded: false,
+            selected: false,
+            active: current_id.as_deref() == Some(t.id.as_str()),
+            track_id: t.id.clone().into(),
+            index: idx as i32,
+            duration_str: format_ms(t.duration_ms.max(0) as u64).into(),
+            has_cover: false,
+            cover: Image::default(),
+        }
+    };
+
+    let make_album_row = |_artist: &str, album: &str, key: &str, list: &[(usize, &PlayerTrack)]| -> GroupRowData {
+        let total_size: i64 = list.iter().map(|(_, t)| t.size_bytes).sum();
+        let quality = list.first().map(|(_, t)| t.quality_label()).unwrap_or_default();
+        let (has_cover, cover) = list
+            .first()
+            .map(|(_, t)| group_cover(state, t))
+            .unwrap_or((false, Image::default()));
+        let count_label = if is_en {
+            format!("{} tracks", list.len())
+        } else {
+            format!("{} lagu", list.len())
+        };
+        GroupRowData {
+            kind: "album".into(),
+            key: key.to_string().into(),
+            title: album.to_string().into(),
+            subtitle: format!("{} · {} · {}", count_label, quality, fmt_size_bytes(total_size)).into(),
+            badge: quality.into(),
+            badge_kind: "vault".into(),
+            expanded: state.offline_expanded_albums.contains(key),
+            selected: false,
+            active: false,
+            track_id: "".into(),
+            index: 0,
+            duration_str: "".into(),
+            has_cover,
+            cover,
+        }
+    };
+
+    let mut rows: Vec<GroupRowData> = Vec::new();
+    match state.offline_group_mode.as_str() {
+        "recent" => {
+            for (idx, t) in filtered.into_iter().rev() {
+                rows.push(make_track(idx, t));
+            }
+        }
+        "album" => {
+            let mut albums: BTreeMap<(String, String), Vec<(usize, &PlayerTrack)>> = BTreeMap::new();
+            for (idx, t) in filtered {
+                let artist = if t.artist.trim().is_empty() {
+                    if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+                } else {
+                    t.artist.trim()
+                };
+                let album = if t.album.trim().is_empty() { "Single" } else { t.album.trim() };
+                albums
+                    .entry((album.to_string(), artist.to_string()))
+                    .or_default()
+                    .push((idx, t));
+            }
+            for ((album, artist), list) in albums {
+                let key = format!("album:{}\u{1f}{}", artist, album);
+                let expanded = state.offline_expanded_albums.contains(&key);
+                rows.push(make_album_row(&artist, &album, &key, &list));
+                if expanded {
+                    for (idx, t) in list {
+                        rows.push(make_track(idx, t));
+                    }
+                }
+            }
+        }
+        _ => {
+            let mut artists: BTreeMap<String, BTreeMap<String, Vec<(usize, &PlayerTrack)>>> = BTreeMap::new();
+            for (idx, t) in filtered {
+                let artist = if t.artist.trim().is_empty() {
+                    if is_en { "Unknown Artist" } else { "Artis Tidak Diketahui" }
+                } else {
+                    t.artist.trim()
+                };
+                let album = if t.album.trim().is_empty() { "Single" } else { t.album.trim() };
+                artists
+                    .entry(artist.to_string())
+                    .or_default()
+                    .entry(album.to_string())
+                    .or_default()
+                    .push((idx, t));
+            }
+            for (artist, albums) in artists {
+                let artist_key = format!("artist:{}", artist);
+                let expanded = state.offline_expanded_artists.contains(&artist_key);
+                let track_count: usize = albums.values().map(|v| v.len()).sum();
+                let total_size: i64 = albums.values().flat_map(|v| v.iter()).map(|(_, t)| t.size_bytes).sum();
+                let unit_album = if is_en {
+                    if albums.len() == 1 { "album" } else { "albums" }
+                } else {
+                    "album"
+                };
+                let unit_track = if is_en {
+                    if track_count == 1 { "track" } else { "tracks" }
+                } else {
+                    "lagu"
+                };
+                rows.push(GroupRowData {
+                    kind: "artist".into(),
+                    key: artist_key.clone().into(),
+                    title: artist.clone().into(),
+                    subtitle: format!(
+                        "{} {} · {} {} · {}",
+                        albums.len(),
+                        unit_album,
+                        track_count,
+                        unit_track,
+                        fmt_size_bytes(total_size)
+                    )
+                    .into(),
+                    badge: "".into(),
+                    badge_kind: "neutral".into(),
+                    expanded,
+                    selected: false,
+                    active: false,
+                    track_id: "".into(),
+                    index: 0,
+                    duration_str: "".into(),
+                    has_cover: false,
+                    cover: Image::default(),
+                });
+                if expanded {
+                    for (album, list) in albums {
+                        let key = format!("album:{}\u{1f}{}", artist, album);
+                        let album_expanded = state.offline_expanded_albums.contains(&key);
+                        rows.push(make_album_row(&artist, &album, &key, &list));
+                        if album_expanded {
+                            for (idx, t) in list {
+                                rows.push(make_track(idx, t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn recompute_home_hires(state: &mut AppState) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<PlayerTrack> = Vec::new();
+    for t in state.library_tracks.iter().chain(state.local_tracks.iter()) {
+        if t.is_hi_res() && seen.insert(t.id.clone()) {
+            out.push(t.clone());
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    state.home_hires_tracks = out;
+}
+
+fn sync_home_models(ui: &MainWindow, state: &AppState) {
+    let album_slice: Vec<AlbumSummary> = state.albums.iter().take(7).cloned().collect();
+    ui.set_home_albums(build_album_model_slice(state, &album_slice));
+    let all_top = top_song_rows(state, &state.top_song_tracks, &state.top_song_counts, 5);
+    let home_top = top_song_rows(state, &state.top_song_tracks, &state.top_song_counts, 4);
+    ui.set_top_songs(ModelRc::new(VecModel::from(all_top)));
+    ui.set_home_top_songs(ModelRc::new(VecModel::from(home_top)));
+    ui.set_favorite_tracks(build_track_model(state, &state.favorite_tracks));
+    let preview: Vec<PlayerTrack> = state.favorite_tracks.iter().take(3).cloned().collect();
+    ui.set_favorite_preview(build_track_model(state, &preview));
+    ui.set_history_tracks(build_track_model(state, &state.history_tracks));
+    ui.set_home_hires_tracks(build_track_model(state, &state.home_hires_tracks));
+    ui.set_local_count(state.local_tracks.len() as i32);
+    ui.set_local_folder(state.local_folder.clone().into());
+}
+
+fn refresh_album_models(ui: &MainWindow, state: &AppState) {
+    ui.set_albums(build_album_model(state));
+    let album_slice: Vec<AlbumSummary> = state.albums.iter().take(7).cloned().collect();
+    ui.set_home_albums(build_album_model_slice(state, &album_slice));
+}
+
 fn refresh_accounts_and_cache_ui(ui: &MainWindow, state: &AppState) {
     let accounts = state.store.list_accounts().unwrap_or_default();
     let acct_rows: Vec<AccountRowData> = accounts
@@ -3886,15 +4789,17 @@ fn refresh_accounts_and_cache_ui(ui: &MainWindow, state: &AppState) {
         .collect();
     ui.set_saved_accounts(ModelRc::new(VecModel::from(acct_rows)));
 
-    let cached = state.store.list_cached_tracks().unwrap_or_default();
-    let offline_list: Vec<PlayerTrack> = cached.iter().map(|c| c.track.clone()).collect();
+    let offline_list = cached_offline_tracks(state);
     let (cnt, total_bytes) = state.store.cache_total_bytes().unwrap_or((0, 0));
     ui.set_offline_tracks(build_track_model(state, &offline_list));
+    ui.set_offline_group_rows(build_offline_group_model(state));
     ui.set_cache_path(state.store.cache_dir_display().into());
     let summary = format!("{cnt} berkas · {:.1} MB", (total_bytes as f64) / (1024.0 * 1024.0));
     ui.set_offline_summary(summary.clone().into());
     ui.set_cache_usage_text(summary.into());
     ui.set_cache_ratio(((total_bytes as f32) / (10.0 * 1024.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0));
+    ui.set_local_count(state.local_tracks.len() as i32);
+    ui.set_local_folder(state.local_folder.clone().into());
 }
 
 fn refresh_track_list_models(ui: &MainWindow, state: &AppState) {
@@ -3905,14 +4810,10 @@ fn refresh_track_list_models(ui: &MainWindow, state: &AppState) {
         state.queue_index,
     ));
     ui.set_collection_tracks(build_track_model(state, &state.collection_tracks));
-    ui.set_top_songs(build_top_song_model(
-        state,
-        &state.top_song_tracks,
-        &state.top_song_counts,
-    ));
-    let cached = state.store.list_cached_tracks().unwrap_or_default();
-    let offline_list: Vec<PlayerTrack> = cached.into_iter().map(|c| c.track).collect();
+    sync_home_models(ui, state);
+    let offline_list = cached_offline_tracks(state);
     ui.set_offline_tracks(build_track_model(state, &offline_list));
+    ui.set_offline_group_rows(build_offline_group_model(state));
 }
 
 fn sync_current_cover(ui: &MainWindow, state: &AppState) {
@@ -3927,21 +4828,29 @@ fn sync_current_cover(ui: &MainWindow, state: &AppState) {
 }
 
 fn build_album_model(state: &AppState) -> ModelRc<AlbumCardData> {
-    let rows: Vec<AlbumCardData> = state
-        .albums
+    build_album_model_slice(state, &state.albums)
+}
+
+fn build_album_model_slice(state: &AppState, albums: &[AlbumSummary]) -> ModelRc<AlbumCardData> {
+    let is_en = resolve_is_english(&state.settings.language);
+    let rows: Vec<AlbumCardData> = albums
         .iter()
         .map(|a| {
             let img_opt = state.cover_cache.get(&a.cover_hash).cloned();
+            let spec = if a.scope == "personal" {
+                "Vault".to_string()
+            } else if a.scope == "local" {
+                if is_en { "Local".to_string() } else { "Lokal".to_string() }
+            } else if is_en {
+                format!("{} tracks", a.track_count)
+            } else {
+                format!("{} lagu", a.track_count)
+            };
             AlbumCardData {
                 album: a.album.clone().into(),
                 artist: a.artist.clone().into(),
                 year: a.year,
-                spec: if a.scope == "personal" {
-                    "Vault".to_string()
-                } else {
-                    format!("{} lagu", a.track_count)
-                }
-                .into(),
+                spec: spec.into(),
                 scope: a.scope.clone().into(),
                 track_count: a.track_count as i32,
                 has_cover: img_opt.is_some(),
@@ -3981,6 +4890,8 @@ fn build_track_model_indexed(
                 None => active_id == Some(t.id.as_str()),
             },
             credit: public_vault_credit(t, resolve_is_english(&state.settings.language)).into(),
+            has_cover: state.cover_cache.contains_key(&t.cover_hash),
+            cover: state.cover_cache.get(&t.cover_hash).cloned().unwrap_or_default(),
         })
         .collect();
     ModelRc::new(VecModel::from(rows))
@@ -4310,17 +5221,20 @@ fn compute_listening_stats(items: &[HistoryItem]) -> ListeningStats {
     }
 }
 
-fn build_top_song_model(
+fn top_song_rows(
     state: &AppState,
     tracks: &[PlayerTrack],
     counts: &[usize],
-) -> ModelRc<TopSongRowData> {
+    limit: usize,
+) -> Vec<TopSongRowData> {
     let active_id = state.current_track().map(|t| t.id.as_str());
-    let rows: Vec<TopSongRowData> = tracks
+    tracks
         .iter()
         .enumerate()
+        .take(limit)
         .map(|(idx, t)| {
             let cnt = counts.get(idx).copied().unwrap_or(1);
+            let img_opt = state.cover_cache.get(&t.cover_hash).cloned();
             TopSongRowData {
                 index: idx as i32,
                 rank_str: format!("{:02}.", idx + 1).into(),
@@ -4329,9 +5243,19 @@ fn build_top_song_model(
                 plays_str: format!("{cnt}x").into(),
                 is_first: idx == 0,
                 active: active_id == Some(t.id.as_str()),
+                has_cover: img_opt.is_some(),
+                cover: img_opt.unwrap_or_default(),
             }
         })
-        .collect();
+        .collect()
+}
+
+fn build_top_song_model(
+    state: &AppState,
+    tracks: &[PlayerTrack],
+    counts: &[usize],
+) -> ModelRc<TopSongRowData> {
+    let rows = top_song_rows(state, tracks, counts, tracks.len());
     ModelRc::new(VecModel::from(rows))
 }
 
@@ -4618,5 +5542,45 @@ mod tests {
     fn language_resolution_handles_explicit_codes_legacy() {
         assert!(resolve_is_english("en"));
         assert!(!resolve_is_english("id"));
+    }
+
+    #[test]
+    fn local_albums_group_tracks_by_artist_and_album() {
+        let tracks = vec![
+            PlayerTrack {
+                id: "local::1".into(),
+                title: "One".into(),
+                artist: "Artist A".into(),
+                album: "Album A".into(),
+                scope: "local".into(),
+                duration_ms: 120_000,
+                size_bytes: 10,
+                ..Default::default()
+            },
+            PlayerTrack {
+                id: "local::2".into(),
+                title: "Two".into(),
+                artist: "Artist A".into(),
+                album: "Album A".into(),
+                scope: "local".into(),
+                duration_ms: 180_000,
+                ..Default::default()
+            },
+            PlayerTrack {
+                id: "local::3".into(),
+                title: "Three".into(),
+                artist: "Artist A".into(),
+                album: "Album B".into(),
+                scope: "local".into(),
+                ..Default::default()
+            },
+        ];
+        let albums = build_local_albums(&tracks);
+        assert_eq!(albums.len(), 2);
+        assert_eq!(albums[0].album, "Album A");
+        assert_eq!(albums[0].track_count, 2);
+        assert_eq!(albums[0].duration_ms, 300_000);
+        assert_eq!(albums[0].scope, "local");
+        assert_eq!(albums[1].album, "Album B");
     }
 }

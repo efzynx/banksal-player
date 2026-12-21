@@ -174,7 +174,7 @@ export component Icon {
         width: parent.width; height: parent.height;
         viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
         fill: color;
-        commands: "M12 22Q9.925 22 8.1 21.213Q6.275 20.425 4.925 19.075Q3.575 17.725 2.788 15.9Q2 14.075 2 12Q2 9.925 2.788 8.1Q3.575 6.275 4.925 4.925Q6.275 3.575 8.1 2.788Q9.925 2 12 2Q14.075 2 15.9 2.788Q17.725 3.575 19.075 4.925Q20.425 6.275 21.213 8.1Q22 9.925 22 12Q22 14.075 21.213 15.9Q20.425 17.725 19.075 19.075Q17.725 20.425 15.9 21.213Q14.075 22 12 22Z";
+        commands: "M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM11 19.93C7.05 19.44 4 16.08 4 12C4 11.38 4.08 10.79 4.21 10.21L9 15V16C9 17.1 9.9 18 11 18V19.93ZM17.9 17.39C17.64 16.58 16.9 16 16 16H15V13C15 12.45 14.55 12 14 12H8V10H10C10.55 10 11 9.55 11 9V7H13C14.1 7 15 6.1 15 5V4.59C17.93 5.78 20 8.65 20 12C20 14.08 19.2 15.97 17.9 17.39Z";
     }
     if name == "cloud" : Path {
         width: parent.width; height: parent.height;
@@ -211,5 +211,53 @@ export component Icon {
         viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
         fill: color;
         commands: "M11 17H13V11H11V17ZM12 9Q12.425 9 12.713 8.713Q13 8.425 13 8Q13 7.575 12.713 7.287Q12.425 7 12 7Q11.575 7 11.288 7.287Q11 7.575 11 8Q11 8.425 11.288 8.713Q11.575 9 12 9ZM12 22Q9.925 22 8.1 21.212Q6.275 20.425 4.925 19.075Q3.575 17.725 2.788 15.9Q2 14.075 2 12Q2 9.925 2.788 8.1Q3.575 6.275 4.925 4.925Q6.275 3.575 8.1 2.788Q9.925 2 12 2Q14.075 2 15.9 2.788Q17.725 3.575 19.075 4.925Q20.425 6.275 21.212 8.1Q22 9.925 22 12Q22 14.075 21.212 15.9Q20.425 17.725 19.075 19.075Q17.725 20.425 15.9 21.212Q14.075 22 12 22ZM12 20Q15.35 20 17.675 17.675Q20 15.35 20 12Q20 8.65 17.675 6.325Q15.35 4 12 4Q8.65 4 6.325 6.325Q4 8.65 4 12Q4 15.35 6.325 17.675Q8.65 20 12 20Z";
+    }
+    if name == "home" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 18;
+        fill: color;
+        commands: "M0 18 L0 6 L8 0 L16 6 L16 18 L10 18 L10 11 L6 11 L6 18 L0 18 Z";
+    }
+    if name == "check" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 13;
+        fill: color;
+        commands: "M5.7 12.025 L0 6.325 L1.425 4.9 L5.7 9.175 L14.875 0 L16.3 1.425 L5.7 12.025 Z";
+    }
+    if name == "lock" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 21;
+        fill: color;
+        commands: "M2 21 Q1.175 21 0.588 20.413 Q0 19.825 0 19 L0 9 Q0 8.175 0.588 7.588 Q1.175 7 2 7 L3 7 L3 5 Q3 2.925 4.463 1.463 Q5.925 0 8 0 Q10.075 0 11.538 1.463 Q13 2.925 13 5 L13 7 L14 7 Q14.825 7 15.413 7.588 Q16 8.175 16 9 L16 19 Q16 19.825 15.413 20.413 Q14.825 21 14 21 L2 21 Z M5 7 L11 7 L11 5 Q11 3.75 10.125 2.875 Q9.25 2 8 2 Q6.75 2 5.875 2.875 Q5 3.75 5 5 L5 7 Z";
+    }
+    if name == "visibility" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 22; viewbox-height: 16;
+        fill: color;
+        commands: "M14.188 10.688 Q15.5 9.375 15.5 7.5 Q15.5 5.625 14.188 4.312 Q12.875 3 11 3 Q9.125 3 7.812 4.312 Q6.5 5.625 6.5 7.5 Q6.5 9.375 7.812 10.688 Q9.125 12 11 12 Q12.875 12 14.188 10.688 Z M11 14 Q9.5 14 8.25 13.35 Q7 12.7 6.2 11.6 Q5.4 10.5 5.4 9.2 Q5.4 7.9 6.2 6.8 Q7 5.7 8.25 5.05 Q9.5 4.4 11 4.4 Q12.5 4.4 13.75 5.05 Q15 5.7 15.8 6.8 Q16.6 7.9 16.6 9.2 Q16.6 10.5 15.8 11.6 Q15 12.7 13.75 13.35 Q12.5 14 11 14 Z M11 18 Q7.6 18 4.85 16.2 Q2.1 14.4 0 11.6 Q2.1 8.8 4.85 7 Q7.6 5.2 11 5.2 Q14.4 5.2 17.15 7 Q19.9 8.8 22 11.6 Q19.9 14.4 17.15 16.2 Q14.4 18 11 18 Z";
+    }
+    if name == "key" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 22; viewbox-height: 13;
+        fill: color;
+        commands: "M8.125 8.125 Q9 7.25 9 6 Q9 4.75 8.125 3.875 Q7.25 3 6 3 Q4.75 3 3.875 3.875 Q3 4.75 3 6 Q3 7.25 3.875 8.125 Q4.75 9 6 9 Q7.25 9 8.125 8.125 Z M6 12 Q3.5 12 1.75 10.25 Q0 8.5 0 6 Q0 3.5 1.75 1.75 Q3.5 0 6 0 Q8.05 0 9.625 1.2 Q11.2 2.4 11.825 4.5 L22 4.5 L22 8 L20 8 L20 11 L16.5 11 L16.5 8 L12.9 8 Q12.2 9.75 10.625 10.875 Q9.05 12 6 12 Z";
+    }
+    if name == "upload" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: color;
+        commands: "M9 16 L9 10 L5 10 L12 3 L19 10 L15 10 L15 16 L9 16 Z M5 20 L5 18 L19 18 L19 20 L5 20 Z";
+    }
+    if name == "expand_more" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 12; viewbox-height: 7.4;
+        fill: color;
+        commands: "M6 7.4 L0 1.4 L1.4 0 L6 4.6 L10.6 0 L12 1.4 L6 7.4 Z";
+    }
+    if name == "history" : Path {
+        width: parent.width; height: parent.height;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: color;
+        commands: "M13 3A9 9 0 0 0 4 12H1L4.89 15.89L4.96 16.03L9 12H6A7 7 0 0 1 13 5A7 7 0 0 1 20 12A7 7 0 0 1 13 19C11.07 19 9.32 18.21 8.06 16.94L6.64 18.36C8.27 19.99 10.51 21 13 21A9 9 0 0 0 22 12A9 9 0 0 0 13 3ZM12 8V13L16.28 15.54L17 14.33L13.5 12.25V8H12Z";
     }
 }
