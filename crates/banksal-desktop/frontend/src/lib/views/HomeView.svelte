@@ -27,28 +27,40 @@
 			<p class="subtitle">{t('home_sub', app.isEnglish)}</p>
 		</div>
 
-		<button
-			class="pipeline-pill"
-			class:bp={app.pipeline.bit_perfect_active}
-			onclick={openPipeline}
-		>
-			<Icon
-				name="graphic_eq"
-				size={15}
-				color={app.pipeline.bit_perfect_active ? 'var(--vault)' : 'var(--soft)'}
-			/>
-			<span class="pipe-label">
-				{app.pipeline.bit_perfect_active ? 'Bit-Perfect · ' : 'Output · '}
-				{app.pipeline.active_output_label}
-			</span>
-			<span class="pipe-tag">Pipeline</span>
-		</button>
+		<div class="head-right">
+			<button
+				class="tactile-round"
+				class:spinning={app.refreshing}
+				style="width: 34px; height: 34px;"
+				onclick={() => void app.softRefresh(true)}
+				title={t('refresh', app.isEnglish)}
+				aria-label={t('refresh', app.isEnglish)}
+			>
+				<Icon name="refresh" size={16} />
+			</button>
+			<button
+				class="pipeline-pill"
+				class:bp={app.pipeline.bit_perfect_active}
+				onclick={openPipeline}
+			>
+				<Icon
+					name="graphic_eq"
+					size={15}
+					color={app.pipeline.bit_perfect_active ? 'var(--vault)' : 'var(--soft)'}
+				/>
+				<span class="pipe-label">
+					{app.pipeline.bit_perfect_active ? 'Bit-Perfect · ' : 'Output · '}
+					{app.pipeline.active_output_label}
+				</span>
+				<span class="pipe-tag">Pipeline</span>
+			</button>
+		</div>
 	</div>
 
 	<!-- Top row: Continue Listening + 2x2 Quick Access -->
 	<div class="top-grid">
 		<div class="continue surface-card" class:vault={app.pipeline.bit_perfect_active} class:accent={!app.pipeline.bit_perfect_active}>
-			<button class="continue-art" onclick={() => (app.nowOpen = true)}>
+			<button class="continue-art" onclick={() => app.openNowPlaying()}>
 				{#if curCover}
 					<img src={curCover} alt={cur?.title ?? ''} />
 				{:else}
@@ -322,6 +334,15 @@
 		justify-content: space-between;
 		gap: 16px;
 	}
+	.head-right {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.head-right .spinning :global(svg) {
+		animation: spinSlow 0.85s linear infinite;
+		color: var(--accent);
+	}
 	h1 {
 		font-size: 32px;
 		font-weight: 500;
@@ -529,7 +550,8 @@
 	.album-shelf {
 		display: grid;
 		grid-template-columns: repeat(7, minmax(0, 1fr));
-		gap: 16px;
+		gap: 14px;
+		padding: 4px 2px 10px;
 	}
 	@media (max-width: 1320px) {
 		.album-shelf {
@@ -540,14 +562,26 @@
 		display: flex;
 		flex-direction: column;
 		text-align: left;
-		gap: 6px;
+		gap: 7px;
+		padding: 9px 9px 11px;
+		border-radius: 20px;
+		background: transparent;
+		border: 1px solid transparent;
 		min-width: 0;
+		transition:
+			transform 200ms var(--ease-out),
+			background 180ms var(--ease-out),
+			border-color 180ms var(--ease-out),
+			box-shadow 200ms var(--ease-out);
+	}
+	.shelf-card:hover {
+		transform: translateY(-2px);
 	}
 	.shelf-cover {
 		position: relative;
 		aspect-ratio: 1;
 		width: 100%;
-		border-radius: 16px;
+		border-radius: 14px;
 		background: linear-gradient(135deg, var(--lowest) 0%, var(--base) 100%);
 		border: 1px solid var(--border-soft);
 		overflow: hidden;
@@ -596,7 +630,6 @@
 		color: var(--accent);
 	}
 	.shelf-card:hover .shelf-cover {
-		transform: translateY(-3px);
 		border-color: var(--accent-border);
 	}
 	.shelf-cover img {

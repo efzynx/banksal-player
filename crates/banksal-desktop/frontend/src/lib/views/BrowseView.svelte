@@ -2,13 +2,24 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import EqualizerBars from '$lib/components/EqualizerBars.svelte';
 	import TrackRow from '$lib/components/TrackRow.svelte';
+	import PaginationBar from '$lib/components/PaginationBar.svelte';
 	import DropdownSelect, { type DropdownOption } from '$lib/components/DropdownSelect.svelte';
 	import { coverUrl, invoke } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { AlbumDto, TrackDto } from '$lib/types/ipc';
 
+	const TRACKS_PAGE_SIZE = 30;
+	let tracksPage = $state(1);
+	let pagedLibraryTracks = $derived(
+		app.libraryTracks.slice((tracksPage - 1) * TRACKS_PAGE_SIZE, tracksPage * TRACKS_PAGE_SIZE)
+	);
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		const maxP = Math.max(1, Math.ceil(app.libraryTracks.length / TRACKS_PAGE_SIZE));
+		if (tracksPage > maxP) tracksPage = 1;
+	});
 
 	$effect(() => {
 		if (app.browseSearchSeed) {
@@ -200,16 +211,23 @@
 							<small>{app.libraryTracks.length} {t('tracks', app.isEnglish)}</small>
 						</div>
 						<div class="divider"></div>
-						{#each app.libraryTracks as trk, idx}
+						{#each pagedLibraryTracks as trk, idx}
+							{@const realIdx = (tracksPage - 1) * TRACKS_PAGE_SIZE + idx}
 							<TrackRow
 								item={trk}
 								showCover={true}
-								onPlay={() => invoke('play_track_in_list', { kind: 'library', index: idx })}
+								onPlay={() => invoke('play_track_in_list', { kind: 'library', index: realIdx })}
 								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
 								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
 								onInspect={() => app.openTrackInspector(trk.id)}
 							/>
 						{/each}
+						<PaginationBar
+							page={tracksPage}
+							total={app.libraryTracks.length}
+							pageSize={TRACKS_PAGE_SIZE}
+							onchange={(p) => (tracksPage = p)}
+						/>
 					</div>
 				{/if}
 			</div>
@@ -217,6 +235,9 @@
 			<!-- Album Detail (N09) -->
 			{@const detail = app.albumDetail}
 			{@const cover = coverUrl(detail.cover_hash)}
+			{@const albumAllBlocked =
+				detail.tracks.length > 0 &&
+				detail.tracks.every((t) => t.can_download === false && !t.cached)}
 			<div class="scroll-body detail-view page-enter">
 				<div class="detail-topbar">
 					<button class="back-btn" onclick={() => app.closeAlbumDetail()}>
@@ -275,9 +296,18 @@
 								<Icon name="shuffle" size={15} />
 								{t('shuffle', app.isEnglish)}
 							</button>
-							<button class="btn-secondary" onclick={() => invoke('cache_album')}>
-								<Icon name="download" size={15} />
-								Offline
+							<button
+								class="btn-secondary"
+								disabled={albumAllBlocked}
+								title={albumAllBlocked
+									? app.isEnglish
+										? 'Stream-only album — downloads are not permitted'
+										: 'Album khusus stream — unduhan tidak diizinkan'
+									: undefined}
+								onclick={() => invoke('cache_album')}
+							>
+								<Icon name={albumAllBlocked ? 'lock' : 'download'} size={15} />
+								{albumAllBlocked ? 'Stream only' : 'Offline'}
 							</button>
 						</div>
 					</div>
@@ -374,20 +404,33 @@
 	.album-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
-		gap: 20px;
+		gap: 18px;
+		padding: 6px 4px 14px;
 	}
 	.album-card {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 9px;
+		padding: 11px 11px 13px;
+		border-radius: 22px;
+		background: transparent;
+		border: 1px solid transparent;
 		text-align: left;
 		min-width: 0;
+		transition:
+			transform 200ms var(--ease-out),
+			background 180ms var(--ease-out),
+			border-color 180ms var(--ease-out),
+			box-shadow 200ms var(--ease-out);
+	}
+	.album-card:hover {
+		transform: translateY(-2px);
 	}
 	.album-art {
 		position: relative;
 		aspect-ratio: 1;
 		width: 100%;
-		border-radius: 20px;
+		border-radius: 15px;
 		background: linear-gradient(135deg, var(--lowest) 0%, var(--base) 100%);
 		border: 1px solid var(--border-soft);
 		overflow: hidden;
@@ -424,7 +467,6 @@
 		bottom: 12px;
 	}
 	.album-card:hover .album-art {
-		transform: translateY(-3px);
 		border-color: var(--accent-border);
 	}
 	.album-art img {

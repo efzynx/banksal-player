@@ -22,13 +22,14 @@
 			e.preventDefault();
 		};
 
-		// Cegah shortcut reload browser (F5 / Ctrl+R / Cmd+R) agar state player tidak ter-reset
+		// Ganti shortcut reload browser (F5 / Ctrl+R / Cmd+R) dengan soft-refresh data tanpa memutus audio
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (
 				e.key === 'F5' ||
 				((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')
 			) {
 				e.preventDefault();
+				void app.softRefresh(true);
 			}
 		};
 

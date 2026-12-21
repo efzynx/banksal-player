@@ -1,11 +1,13 @@
 <script lang="ts">
 	import Icon from '$lib/components/Icon.svelte';
+	import BrandLogo from '$lib/components/BrandLogo.svelte';
 	import { invoke } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { BootstrapDto } from '$lib/types/ipc';
 
 	let serverUrl = $state(app.serverUrl || 'https://api.banksal.my.id');
+	let showCustomServer = $state(false);
 	let username = $state('');
 	let password = $state('');
 	let tokenInput = $state('');
@@ -46,11 +48,11 @@
 		<div class="card-head">
 			<div class="brand-wrap">
 				<div class="logo">
-					<Icon name="graphic_eq" size={20} color="var(--on-primary)" />
+					<BrandLogo variant="icon" size={44} />
 				</div>
 				<div>
 					<div class="brand-name">BANKSAL</div>
-					<div class="brand-sub">Native Lossless · Desktop</div>
+					<div class="brand-sub">Private Music Library · Desktop</div>
 				</div>
 			</div>
 			{#if app.loggedIn && app.showAddAccount}
@@ -75,18 +77,20 @@
 			<div class="error-box">{errorMsg}</div>
 		{/if}
 
-		<div class="field">
-			<label for="srv">Server</label>
-			<div class="input-box mono">
-				<Icon name="public" size={15} color="var(--soft)" />
-				<input
-					id="srv"
-					type="text"
-					bind:value={serverUrl}
-					placeholder="https://api.banksal.my.id"
-				/>
+		{#if showCustomServer}
+			<div class="field">
+				<label for="srv">{app.isEnglish ? 'Custom server URL' : 'URL server kustom'}</label>
+				<div class="input-box mono">
+					<Icon name="public" size={15} color="var(--soft)" />
+					<input
+						id="srv"
+						type="text"
+						bind:value={serverUrl}
+						placeholder="https://music.example.com"
+					/>
+				</div>
 			</div>
-		</div>
+		{/if}
 
 		{#if !useTokenMode}
 			<div class="field">
@@ -171,6 +175,19 @@
 		</button>
 
 		<p class="hint">{t('token_hint', app.isEnglish)}</p>
+		<button
+			type="button"
+			class="custom-srv-toggle"
+			onclick={() => (showCustomServer = !showCustomServer)}
+		>
+			{showCustomServer
+				? app.isEnglish
+					? 'Hide custom server'
+					: 'Sembunyikan server kustom'
+				: app.isEnglish
+					? 'Use custom self-hosted server'
+					: 'Gunakan server kustom (self-hosted)'}
+		</button>
 	</form>
 </div>
 
@@ -202,13 +219,13 @@
 		gap: 11px;
 	}
 	.logo {
-		width: 42px;
-		height: 42px;
+		width: 44px;
+		height: 44px;
 		border-radius: 12px;
-		background: linear-gradient(135deg, var(--accent) 0%, var(--primary) 100%);
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
 	}
 	.brand-name {
 		font-size: 15px;
@@ -274,5 +291,15 @@
 	.hint {
 		font-size: 11px;
 		color: var(--soft);
+	}
+	.custom-srv-toggle {
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--placeholder);
+		text-align: center;
+		transition: color 140ms;
+	}
+	.custom-srv-toggle:hover {
+		color: var(--accent);
 	}
 </style>

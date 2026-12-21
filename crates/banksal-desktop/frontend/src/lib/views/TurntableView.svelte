@@ -1,50 +1,114 @@
 <script lang="ts">
 	import Icon from '$lib/components/Icon.svelte';
-	import TrackRow from '$lib/components/TrackRow.svelte';
-	import DropdownSelect, { type DropdownOption } from '$lib/components/DropdownSelect.svelte';
+	import EqualizerBars from '$lib/components/EqualizerBars.svelte';
 	import { coverUrl, invoke } from '$lib/api/tauri';
-	import { app } from '$lib/stores/app.svelte';
+	import { app, type RouteId } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 
 	let rightTab = $state<'queue' | 'lyrics'>('queue');
 	let draggingSeek = $state(false);
 	let draggingVol = $state(false);
 	let actionsOpen = $state(false);
+	let lyricMenuOpen = $state(false);
+	let savePlOpen = $state(false);
+	let savePlName = $state('');
+	let dragFromIdx = $state<number | null>(null);
+	let dragOverIdx = $state<number | null>(null);
 	let actionMenuEl: HTMLDivElement | undefined = $state();
 	let actionBtnEl: HTMLButtonElement | undefined = $state();
+	let lyricMenuEl: HTMLDivElement | undefined = $state();
+	let lyricBtnEl: HTMLButtonElement | undefined = $state();
 	let seekSvgEl: SVGSVGElement | undefined = $state();
 	let volTrackEl: HTMLDivElement | undefined = $state();
 	let lyricsBoxEl: HTMLDivElement | undefined = $state();
+	let queueBoxEl: HTMLDivElement | undefined = $state();
 
-	// Smooth 60fps interpolated position for Apple Music word-by-word lyric glow
-	let smoothPosMs = $state(0);
+	const ROUTE_LABEL_KEYS: Record<RouteId, string> = {
+		home: 'nav_home',
+		browse: 'library_title',
+		collections: 'nav_collections',
+		vault: 'nav_vault',
+		offline: 'nav_offline',
+		settings: 'nav_settings',
+		profile: 'nav_profile'
+	};
+
+	let backLabel = $derived(t(ROUTE_LABEL_KEYS[app.playerReturnRoute] ?? 'nav_home', app.isEnglish));
+
+	// Smooth monotonic 60fps playhead for glitch-free word-by-word lyric glow
+	let smoothPosMs = $state(app.playback.position_ms);
+	let lastAnchorTrackId = app.playback.current_track?.id ?? '';
+	let wasLyricsActive = false;
 
 	$effect(() => {
 		const basePos = app.playback.position_ms;
 		const playing = app.playback.playing;
-		const wantSmooth = app.nowOpen && rightTab === 'lyrics' && playing && !app.reduceMotion;
-		smoothPosMs = basePos;
+		const trackId = app.playback.current_track?.id ?? '';
+		const lyricsActive = app.nowOpen && rightTab === 'lyrics';
+		const wantSmooth = lyricsActive && playing && !app.reduceMotion;
+
+		// Snap immediately when entering lyrics view, changing track, seeking (>450ms), or paused
+		if (
+			!wasLyricsActive && lyricsActive ||
+			trackId !== lastAnchorTrackId ||
+			Math.abs(basePos - smoothPosMs) > 450 ||
+			!playing
+		) {
+			smoothPosMs = basePos;
+			lastAnchorTrackId = trackId;
+		} else if (basePos > smoothPosMs) {
+			smoothPosMs = smoothPosMs + (basePos - smoothPosMs) * 0.5;
+		}
+		wasLyricsActive = lyricsActive;
+
 		if (!wantSmooth) return;
 
+		const startSmooth = smoothPosMs;
 		const anchorPerf = performance.now();
 		let rafId = 0;
 		const tick = () => {
-			smoothPosMs = basePos + (performance.now() - anchorPerf);
+			smoothPosMs = startSmooth + (performance.now() - anchorPerf);
 			rafId = requestAnimationFrame(tick);
 		};
 		rafId = requestAnimationFrame(tick);
 		return () => cancelAnimationFrame(rafId);
 	});
 
-	const lyricSourceOptions: DropdownOption[] = [
-		{ value: 'auto', label: 'Auto', subtitle: 'Best synced lyrics match' },
-		{ value: 'server', label: 'Server', subtitle: 'Embedded / BANKSAL server' },
-		{ value: 'lrclib', label: 'LRCLIB', subtitle: 'Community synced LRC' },
-		{ value: 'lyricsplus', label: 'LyricsPlus', subtitle: 'Word/line timed lyrics' },
-		{ value: 'betterlyrics', label: 'BetterLyrics', subtitle: 'Synced lyrics database' },
-		{ value: 'kugou', label: 'KuGou', subtitle: 'Asian & global catalog' },
-		{ value: 'lyricsovh', label: 'Lyrics.ovh', subtitle: 'Plain text fallback' }
+	const lyricSourceOptions: { value: string; label: string; subtitle: string }[] = [
+		{ value: 'auto', label: 'Auto', subtitle: 'Word-sync priority' },
+		{ value: 'betterlyrics', label: 'BetterLyrics', subtitle: 'Apple Music TTML' },
+		{ value: 'lyricsplus', label: 'LyricsPlus', subtitle: 'Syllable-synced' },
+		{ value: 'server', label: 'Server', subtitle: 'Embedded / server' },
+		{ value: 'lrclib', label: 'LRCLIB', subtitle: 'Line-synced LRC' },
+		{ value: 'kugou', label: 'KuGou', subtitle: 'Asian & global' },
+		{ value: 'lyricsovh', label: 'Lyrics.ovh', subtitle: 'Plain fallback' }
 	];
+
+	function handleQueueDrop(toIdx: number) {
+		if (dragFromIdx !== null && dragFromIdx !== toIdx) {
+			void invoke('queue_move', { from: dragFromIdx, to: toIdx });
+		}
+		dragFromIdx = null;
+		dragOverIdx = null;
+	}
+
+	async function handleSaveQueuePlaylist() {
+		if (!savePlName.trim()) return;
+		try {
+			await invoke('save_queue_playlist', { name: savePlName });
+			savePlName = '';
+			savePlOpen = false;
+		} catch (err) {
+			app.showToast(String(err));
+		}
+	}
+
+	function resetLyricOffset() {
+		const steps = Math.round(-app.playback.lyric_offset_ms / 100);
+		if (steps !== 0) {
+			void invoke('step_lyric_offset', { deltaSteps: steps });
+		}
+	}
 
 	let cur = $derived(app.playback.current_track);
 	let curQueueTrack = $derived(
@@ -68,28 +132,44 @@
 	let arcEndX = 340 + 328 * Math.cos((78 * Math.PI) / 180);
 	let arcEndY = 340 + 328 * Math.sin((78 * Math.PI) / 180);
 
-	// Auto-scroll active lyric smoothly
+	// Auto-scroll active lyric smoothly; when starting (idx < 0), keep line 0 ready at bottom-center
 	$effect(() => {
 		const idx = app.playback.active_lyric_index;
-		if (rightTab === 'lyrics' && idx >= 0 && lyricsBoxEl) {
+		const trackId = app.playback.current_track?.id;
+		void trackId;
+		if (rightTab !== 'lyrics' || !lyricsBoxEl) return;
+		if (idx >= 0) {
 			const el = lyricsBoxEl.querySelector(`[data-lyric="${idx}"]`) as HTMLElement | null;
 			el?.scrollIntoView({ behavior: app.reduceMotion ? 'auto' : 'smooth', block: 'center' });
+		} else {
+			// Line 0 sits ready at lower reading area thanks to generous top padding
+			lyricsBoxEl.parentElement?.scrollTo({ top: 0, behavior: 'auto' });
 		}
 	});
 
-	function computeWordGlow(lineIdx: number, wordIdx: number, totalWords: number) {
-		const lines = app.playback.lyrics;
-		const line = lines[lineIdx];
-		if (!line) return { alpha: 1, glow: false };
-		const nextStart = lines[lineIdx + 1]?.time_ms ?? line.time_ms + 4500;
-		const lineDur = Math.max(1000, Math.min(9000, nextStart - line.time_ms));
-		const effectivePos = smoothPosMs + app.playback.lyric_offset_ms;
-		const sweep = Math.max(0, Math.min(1, (effectivePos - line.time_ms) / lineDur));
-		const startFrac = wordIdx / Math.max(1, totalWords);
-		const endFrac = (wordIdx + 1) / Math.max(1, totalWords);
-		const wordProg = Math.max(0, Math.min(1, (sweep - startFrac) / (endFrac - startFrac)));
-		const alpha = 0.36 + 0.64 * wordProg;
-		return { alpha, glow: wordProg > 0.35 };
+	// Auto-center active playing track in Main Player Queue tab
+	$effect(() => {
+		const qIdx = app.playback.queue_index;
+		const curId = app.playback.current_track?.id;
+		void qIdx;
+		void curId;
+		if (!app.nowOpen || rightTab !== 'queue' || !queueBoxEl) return;
+		requestAnimationFrame(() => {
+			const activeEl = queueBoxEl?.querySelector('[data-queue-active="true"]') as HTMLElement | null;
+			activeEl?.scrollIntoView({
+				behavior: app.reduceMotion ? 'auto' : 'smooth',
+				block: 'center'
+			});
+		});
+	});
+
+	function computeRealWordGlow(startMs: number, endMs: number) {
+		const latencyComp = Math.min(app.pipeline.buffer_ms || 64, 120) / 2;
+		const effectivePos = smoothPosMs - latencyComp + app.playback.lyric_offset_ms;
+		const span = Math.max(80, endMs - startMs);
+		const prog = Math.max(0, Math.min(1, (effectivePos - startMs) / span));
+		const alpha = 0.36 + 0.64 * prog;
+		return { alpha, glow: prog > 0.25 };
 	}
 
 	async function handleShare() {
@@ -97,7 +177,7 @@
 			void invoke('open_web_player');
 			return;
 		}
-		const shareText = `${cur.title} — ${cur.artist}${cur.album ? ` (${cur.album})` : ''} · ${app.serverUrl}`;
+		const shareText = `${cur.title} — ${cur.artist}${cur.album ? ` (${cur.album})` : ''} · https://banksal.my.id`;
 		try {
 			await navigator.clipboard.writeText(shareText);
 			app.showToast(
@@ -140,9 +220,11 @@
 		if (!app.nowOpen) return;
 		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 		if (e.key === 'Escape') {
-			if (actionsOpen) actionsOpen = false;
+			if (lyricMenuOpen) lyricMenuOpen = false;
+			else if (actionsOpen) actionsOpen = false;
+			else if (app.livePipelineOpen) app.livePipelineOpen = false;
 			else if (app.pipelineModalOpen) app.pipelineModalOpen = false;
-			else app.nowOpen = false;
+			else app.closeNowPlaying();
 		} else if (e.key === ' ') {
 			e.preventDefault();
 			void invoke('toggle_play');
@@ -154,10 +236,13 @@
 	}
 
 	function handleWindowPointerDown(e: PointerEvent) {
-		if (!actionsOpen) return;
 		const target = e.target as Node | null;
-		if (actionMenuEl?.contains(target) || actionBtnEl?.contains(target)) return;
-		actionsOpen = false;
+		if (actionsOpen && !actionMenuEl?.contains(target) && !actionBtnEl?.contains(target)) {
+			actionsOpen = false;
+		}
+		if (lyricMenuOpen && !lyricMenuEl?.contains(target) && !lyricBtnEl?.contains(target)) {
+			lyricMenuOpen = false;
+		}
 	}
 
 	function updateSeekFromPointer(clientY: number) {
@@ -330,11 +415,11 @@
 		<!-- Right Column: Headline, Queue / Lyrics -->
 		<div class="right-stage">
 			<div class="stage-topbar">
-				<button class="back-btn" onclick={() => (app.nowOpen = false)}>
+				<button class="back-btn" onclick={() => app.closeNowPlaying()}>
 					<span class="tactile-round" style="width: 36px; height: 36px;">
 						<Icon name="chevron_left" size={18} />
 					</span>
-					<span>{t('library_title', app.isEnglish)}</span>
+					<span>{backLabel}</span>
 				</button>
 
 				<div class="topbar-right">
@@ -408,25 +493,115 @@
 					{t('lyrics', app.isEnglish)}
 				</button>
 
-				{#if rightTab === 'lyrics'}
-					<div class="lyric-tools">
-						<button class="chip" onclick={() => invoke('step_lyric_offset', { deltaSteps: -1 })}>
-							−0.1s
+				{#if rightTab === 'queue' && app.playback.queue.length > 0}
+					<div class="tab-tools">
+						<button
+							class="chip"
+							class:active={savePlOpen}
+							onclick={() => (savePlOpen = !savePlOpen)}
+							title={app.isEnglish ? 'Save queue as playlist' : 'Simpan antrean jadi playlist'}
+						>
+							<Icon name="add" size={13} />
+							{t('save', app.isEnglish)}
 						</button>
-						<button class="chip" onclick={() => invoke('step_lyric_offset', { deltaSteps: 1 })}>
-							+0.1s
+						<button
+							class="chip"
+							onclick={() => invoke('queue_clear_upcoming')}
+							title={app.isEnglish ? 'Clear upcoming queue' : 'Bersihkan antrean berikutnya'}
+						>
+							<Icon name="delete" size={13} />
+							{app.isEnglish ? 'Clear' : 'Bersihkan'}
 						</button>
-						<span class="offset-val">{(app.playback.lyric_offset_ms / 1000).toFixed(1)}s</span>
-						<DropdownSelect
-							variant="pill"
-							align="right"
-							options={lyricSourceOptions}
-							value={(app.playback.lyrics_source || 'auto').toLowerCase()}
-							displayLabel={app.playback.lyrics_source || (app.isEnglish ? 'Source' : 'Sumber')}
-							minMenuWidth={210}
-							onchange={(src) => void invoke('switch_lyrics_source', { source: src })}
-							ariaLabel="Lyrics source"
-						/>
+					</div>
+				{:else if rightTab === 'lyrics'}
+					<div class="tab-tools lyric-pop-wrap">
+						<button
+							bind:this={lyricBtnEl}
+							class="chip"
+							class:active={lyricMenuOpen || app.playback.lyric_offset_ms !== 0}
+							onclick={() => (lyricMenuOpen = !lyricMenuOpen)}
+							title={app.isEnglish ? 'Lyrics source & timing' : 'Sumber & timing lirik'}
+						>
+							<Icon name="tune" size={13} />
+							<span>
+								{app.playback.lyrics_source || 'Auto'}
+								{#if app.playback.lyric_offset_ms !== 0}
+									· {app.playback.lyric_offset_ms > 0 ? '+' : ''}{(
+										app.playback.lyric_offset_ms / 1000
+									).toFixed(1)}s
+								{/if}
+							</span>
+						</button>
+
+						{#if lyricMenuOpen}
+							<div bind:this={lyricMenuEl} class="lyric-popover surface-card">
+								<div class="lp-sec">
+									<span class="lp-k">
+										{app.isEnglish ? 'TIMING OFFSET' : 'PENYESUAIAN TIMING'}
+									</span>
+									<div class="lp-offset-row">
+										<button
+											class="chip"
+											onclick={() => invoke('step_lyric_offset', { deltaSteps: -5 })}
+										>
+											−0.5s
+										</button>
+										<button
+											class="chip"
+											onclick={() => invoke('step_lyric_offset', { deltaSteps: -1 })}
+										>
+											−0.1s
+										</button>
+										<button
+											class="lp-offset-val"
+											onclick={resetLyricOffset}
+											title={app.isEnglish ? 'Reset to 0.0s' : 'Reset ke 0.0s'}
+										>
+											{app.playback.lyric_offset_ms > 0 ? '+' : ''}{(
+												app.playback.lyric_offset_ms / 1000
+											).toFixed(1)}s
+										</button>
+										<button
+											class="chip"
+											onclick={() => invoke('step_lyric_offset', { deltaSteps: 1 })}
+										>
+											+0.1s
+										</button>
+										<button
+											class="chip"
+											onclick={() => invoke('step_lyric_offset', { deltaSteps: 5 })}
+										>
+											+0.5s
+										</button>
+									</div>
+								</div>
+
+								<div class="lp-sep"></div>
+
+								<div class="lp-sec">
+									<span class="lp-k">
+										{app.isEnglish ? 'LYRICS SOURCE' : 'SUMBER LIRIK'}
+									</span>
+									<div class="lp-src-list">
+										{#each lyricSourceOptions as opt}
+											{@const isCurSrc =
+												(app.playback.lyrics_source || 'auto').toLowerCase() === opt.value}
+											<button
+												class="lp-src-row"
+												class:active={isCurSrc}
+												onclick={() => {
+													lyricMenuOpen = false;
+													void invoke('switch_lyrics_source', { source: opt.value });
+												}}
+											>
+												<span class="lp-src-name">{opt.label}</span>
+												<small class="lp-src-sub">{opt.subtitle}</small>
+											</button>
+										{/each}
+									</div>
+								</div>
+							</div>
+						{/if}
 					</div>
 				{/if}
 				{#if app.playback.sleep_timer_label}
@@ -434,19 +609,133 @@
 				{/if}
 			</div>
 
+			{#if rightTab === 'queue' && savePlOpen}
+				<div class="save-pl-bar">
+					<div class="input-box" style="height: 34px; flex: 1;">
+						<input
+							type="text"
+							bind:value={savePlName}
+							placeholder={t('save_queue_ph', app.isEnglish)}
+							onkeydown={(e) => e.key === 'Enter' && handleSaveQueuePlaylist()}
+						/>
+					</div>
+					<button class="btn-primary" style="height: 34px;" onclick={handleSaveQueuePlaylist}>
+						{t('save', app.isEnglish)}
+					</button>
+					<button
+						class="tactile-round subtle"
+						style="width: 30px; height: 30px;"
+						onclick={() => (savePlOpen = false)}
+						aria-label="Close"
+					>
+						<Icon name="close" size={14} />
+					</button>
+				</div>
+			{/if}
+
 			<div class="list-viewport">
 				{#if rightTab === 'queue'}
-					<div class="queue-list">
-						{#each app.playback.queue as trk, idx}
-							<TrackRow
-								item={trk}
-								showCover={true}
-								onPlay={() => invoke('play_queue_index', { index: idx })}
-								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
-								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
-								onInspect={() => app.openTrackInspector(trk.id)}
-							/>
-						{/each}
+					<div bind:this={queueBoxEl} class="queue-list">
+						{#if app.playback.queue.length === 0}
+							<p class="empty">{t('queue_empty', app.isEnglish)}</p>
+						{:else}
+							{#each app.playback.queue as trk, idx}
+								{@const qCover = coverUrl(trk.cover_hash)}
+								<div
+									data-queue-active={trk.active ? 'true' : undefined}
+									class="mp-q-row"
+									class:active={trk.active}
+									class:drag-over={dragOverIdx === idx && dragFromIdx !== idx}
+									draggable={!trk.active}
+									ondragstart={() => (dragFromIdx = idx)}
+									ondragover={(e) => {
+										e.preventDefault();
+										dragOverIdx = idx;
+									}}
+									ondragleave={() => {
+										if (dragOverIdx === idx) dragOverIdx = null;
+									}}
+									ondrop={(e) => {
+										e.preventDefault();
+										handleQueueDrop(idx);
+									}}
+									ondragend={() => {
+										dragFromIdx = null;
+										dragOverIdx = null;
+									}}
+									role="button"
+									tabindex="0"
+									onclick={() => invoke('play_queue_index', { index: idx })}
+									onkeydown={(e) => e.key === 'Enter' && invoke('play_queue_index', { index: idx })}
+								>
+									<span class="mp-q-num">
+										{#if trk.active}
+											<EqualizerBars playing={app.playback.playing} size={14} />
+										{:else}
+											{idx + 1}.
+										{/if}
+									</span>
+									<div class="mp-q-art">
+										{#if qCover}
+											<img src={qCover} alt={trk.title} loading="lazy" />
+										{:else}
+											<Icon name="album" size={16} color="var(--accent)" />
+										{/if}
+									</div>
+									<div class="mp-q-meta">
+										<div class="mp-q-title">{trk.title}</div>
+										<div class="mp-q-sub">
+											{trk.artist}{trk.short_spec ? ` · ${trk.short_spec}` : ''}
+										</div>
+									</div>
+									<span class="mp-q-dur">{trk.duration_str}</span>
+									{#if !trk.active}
+										<div class="mp-q-actions">
+											<button
+												class="tactile-round subtle"
+												style="width: 26px; height: 26px;"
+												disabled={idx === 0}
+												onclick={(e) => {
+													e.stopPropagation();
+													if (idx > 0) void invoke('queue_move', { from: idx, to: idx - 1 });
+												}}
+												title={app.isEnglish ? 'Move up' : 'Naikkan'}
+												aria-label="Move up"
+											>
+												<Icon name="expand_less" size={16} />
+											</button>
+											<button
+												class="tactile-round subtle"
+												style="width: 26px; height: 26px;"
+												disabled={idx + 1 >= app.playback.queue.length}
+												onclick={(e) => {
+													e.stopPropagation();
+													if (idx + 1 < app.playback.queue.length) {
+														void invoke('queue_move', { from: idx, to: idx + 1 });
+													}
+												}}
+												title={app.isEnglish ? 'Move down' : 'Turunkan'}
+												aria-label="Move down"
+											>
+												<Icon name="expand_more" size={16} />
+											</button>
+											<button
+												class="tactile-round subtle"
+												style="width: 26px; height: 26px;"
+												onclick={(e) => {
+													e.stopPropagation();
+													void invoke('queue_remove', { index: idx });
+												}}
+												title={app.isEnglish ? 'Remove from queue' : 'Hapus dari antrean'}
+												aria-label="Remove from queue"
+											>
+												<Icon name="close" size={14} />
+											</button>
+										</div>
+									{/if}
+								</div>
+							{/each}
+						{/if}
 					</div>
 				{:else}
 					<div bind:this={lyricsBoxEl} class="lyrics-list">
@@ -455,11 +744,12 @@
 								{@const activeIdx = app.playback.active_lyric_index}
 								{@const isAct = idx === activeIdx}
 								{@const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : 0}
-								{@const words = (line.text || '♪').split(/\s+/)}
+								{@const timedWords = line.words && line.words.length > 0 ? line.words : null}
 								<button
 									data-lyric={idx}
 									class="lyric-line"
 									class:active={isAct}
+									class:line-glow={isAct && !timedWords}
 									class:far={!isAct && dist >= 2 && !app.reduceMotion}
 									class:past={!isAct && activeIdx >= 0 && idx < activeIdx}
 									onclick={() =>
@@ -467,15 +757,15 @@
 											ms: Math.max(0, line.time_ms - app.playback.lyric_offset_ms)
 										})}
 								>
-									{#if isAct}
-										{#each words as word, wi}
-											{@const wg = computeWordGlow(idx, wi, words.length)}
+									{#if isAct && timedWords}
+										{#each timedWords as tw, wi}
+											{@const wg = computeRealWordGlow(tw.start_ms, tw.end_ms)}
 											<span
 												class="l-word"
 												class:lit={wg.glow}
 												style="opacity: {wg.alpha};"
 											>
-												{word}{wi < words.length - 1 ? ' ' : ''}
+												{tw.text}{wi < timedWords.length - 1 ? ' ' : ''}
 											</span>
 										{/each}
 									{:else}
@@ -577,13 +867,23 @@
 			</button>
 			<button
 				class="tactile-round"
-				class:active={app.playback.repeat_on}
+				class:active={app.playback.repeat_mode !== 'off' && (app.playback.repeat_mode === 'all' || app.playback.repeat_mode === 'one' || app.playback.repeat_on)}
 				style="width: 38px; height: 38px;"
 				onclick={() => invoke('cycle_repeat')}
-				title="Repeat"
+				title={app.playback.repeat_mode === 'one'
+					? app.isEnglish
+						? 'Repeat One (loop current track)'
+						: 'Ulangi 1 lagu terus-menerus'
+					: app.playback.repeat_mode === 'all' || app.playback.repeat_on
+						? app.isEnglish
+							? 'Repeat All (loop queue)'
+							: 'Ulangi semua antrean'
+						: app.isEnglish
+							? 'Repeat Off'
+							: 'Ulangi: Mati'}
 				aria-label="Repeat"
 			>
-				<Icon name="repeat" size={17} />
+				<Icon name={app.playback.repeat_mode === 'one' ? 'repeat_one' : 'repeat'} size={17} />
 			</button>
 
 			<div class="action-wrap">
@@ -1002,12 +1302,12 @@
 		font-size: clamp(10.5px, min(calc(11.5px * var(--tt-text-scale, 1)), 1.8vh), 15px);
 	}
 
-	/* Apple Music Word-by-Word Glow Lyrics */
+	/* Apple Music Word-by-Word Glow Lyrics — starts ready near bottom so line 0 rises naturally */
 	.lyrics-list {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		padding: 16px 8px 104px 4px;
+		padding: 36vh 8px 40vh 4px;
 		width: 100%;
 	}
 	.lyric-line {
@@ -1050,6 +1350,203 @@
 		text-shadow:
 			0 0 18px color-mix(in srgb, var(--accent) 55%, transparent),
 			0 0 8px color-mix(in srgb, var(--ink) 32%, transparent);
+	}
+	.lyric-line.line-glow {
+		color: var(--ink);
+		text-shadow:
+			0 0 16px color-mix(in srgb, var(--accent) 36%, transparent),
+			0 0 6px color-mix(in srgb, var(--ink) 22%, transparent);
+	}
+	.tab-tools {
+		margin-left: auto;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.lyric-pop-wrap {
+		position: relative;
+	}
+	.lyric-popover {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		width: 292px;
+		padding: 12px;
+		border-radius: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		z-index: 80;
+	}
+	.lp-sec {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+	.lp-k {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		color: var(--placeholder);
+	}
+	.lp-offset-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 5px;
+	}
+	.lp-offset-row .chip {
+		height: 28px;
+		padding: 0 8px;
+		font-size: 11px;
+		font-family: var(--font-mono);
+	}
+	.lp-offset-val {
+		min-width: 48px;
+		height: 28px;
+		padding: 0 6px;
+		border-radius: 8px;
+		background: var(--lowest);
+		border: 1px solid var(--border-soft);
+		color: var(--accent);
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 700;
+		text-align: center;
+	}
+	.lp-sep {
+		height: 1px;
+		background: var(--border);
+	}
+	.lp-src-list {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		max-height: 210px;
+		overflow-y: auto;
+	}
+	.lp-src-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 7px 9px;
+		border-radius: 10px;
+		border: 1px solid transparent;
+		background: var(--low);
+		text-align: left;
+		transition: background 120ms, border-color 120ms;
+	}
+	.lp-src-row:hover {
+		background: var(--high);
+	}
+	.lp-src-row.active {
+		background: var(--lowest);
+		border-color: var(--accent-border);
+	}
+	.lp-src-name {
+		font-size: 12px;
+		font-weight: 700;
+		color: var(--ink);
+	}
+	.lp-src-row.active .lp-src-name {
+		color: var(--accent);
+	}
+	.lp-src-sub {
+		font-size: 10.5px;
+		color: var(--soft);
+	}
+	.save-pl-bar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 4px 0 6px;
+	}
+	.mp-q-row {
+		padding: 8px 10px;
+		border-radius: 13px;
+		border: 1px solid transparent;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		cursor: pointer;
+		transition: background 130ms, border-color 130ms;
+	}
+	.mp-q-row:hover {
+		background: var(--low);
+	}
+	.mp-q-row.active {
+		background: var(--base);
+		border-color: var(--accent-border);
+	}
+	.mp-q-row.drag-over {
+		border-top-color: var(--accent);
+		background: var(--high);
+	}
+	.mp-q-num {
+		width: 24px;
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--soft);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+	.mp-q-art {
+		width: 40px;
+		height: 40px;
+		border-radius: 9px;
+		background: var(--high);
+		overflow: hidden;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+	.mp-q-art img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+	.mp-q-meta {
+		flex: 1;
+		min-width: 0;
+	}
+	.mp-q-title {
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--ink);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.mp-q-row.active .mp-q-title {
+		color: var(--accent);
+	}
+	.mp-q-sub {
+		font-size: 11px;
+		color: var(--soft);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.mp-q-dur {
+		font-size: 11px;
+		color: var(--soft);
+		font-variant-numeric: tabular-nums;
+		flex-shrink: 0;
+	}
+	.mp-q-actions {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		opacity: 0.72;
+		transition: opacity 130ms;
+	}
+	.mp-q-row:hover .mp-q-actions {
+		opacity: 1;
 	}
 	.plain-lyrics {
 		white-space: pre-wrap;

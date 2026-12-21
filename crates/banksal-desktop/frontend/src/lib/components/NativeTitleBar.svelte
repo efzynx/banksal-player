@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import BrandLogo from './BrandLogo.svelte';
 	import { windowClose, windowMinimize, windowToggleMaximize } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
@@ -9,7 +10,6 @@
 			? `${app.playback.current_track?.quality_badge ?? 'Lossless'} · ${app.pipeline.active_output_label}`
 			: t('not_connected', app.isEnglish)
 	);
-	let cleanServer = $derived(app.serverUrl.replace(/^https?:\/\//, ''));
 </script>
 
 <header class="titlebar" data-tauri-drag-region>
@@ -20,13 +20,24 @@
 	</div>
 
 	<div class="center" data-tauri-drag-region>
-		<Icon name="graphic_eq" size={13} color="var(--accent)" />
+		<BrandLogo variant="icon" size={18} />
 		<span class="brand">BANKSAL</span>
-		<span class="srv">{cleanServer}</span>
 	</div>
 
 	<div class="right" data-tauri-drag-region>
-		<span>{rightText}</span>
+		<span class="status-txt">{rightText}</span>
+		{#if app.loggedIn && !app.showAddAccount}
+			<button
+				type="button"
+				class="refresh-btn"
+				class:spinning={app.refreshing}
+				onclick={() => void app.softRefresh(true)}
+				title={app.isEnglish ? 'Refresh data (Ctrl+R)' : 'Segarkan data (Ctrl+R)'}
+				aria-label={t('refresh', app.isEnglish)}
+			>
+				<Icon name="refresh" size={14} />
+			</button>
+		{/if}
 	</div>
 </header>
 
@@ -39,7 +50,7 @@
 		display: grid;
 		grid-template-columns: 1fr auto 1fr;
 		align-items: center;
-		padding: 0 16px;
+		padding: 0 14px 0 16px;
 		gap: 12px;
 	}
 	.lights {
@@ -74,21 +85,41 @@
 	}
 	.brand {
 		font-weight: 700;
-		letter-spacing: 0.04em;
+		letter-spacing: 0.06em;
 		color: var(--ink);
 	}
-	.srv {
-		color: var(--soft);
-		font-size: 11px;
-		font-family: var(--font-mono);
-	}
 	.right {
-		text-align: right;
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 10px;
+		min-width: 0;
+	}
+	.status-txt {
 		color: var(--soft);
 		font-size: 11px;
 		font-weight: 500;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.refresh-btn {
+		width: 24px;
+		height: 24px;
+		border-radius: 7px;
+		color: var(--soft);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transition: background 140ms, color 140ms;
+	}
+	.refresh-btn:hover {
+		background: var(--high);
+		color: var(--accent);
+	}
+	.refresh-btn.spinning :global(svg) {
+		animation: spinSlow 0.85s linear infinite;
+		color: var(--accent);
 	}
 </style>

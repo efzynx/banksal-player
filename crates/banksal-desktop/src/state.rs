@@ -114,6 +114,7 @@ pub struct AppState {
     pub active_scope: String,
     pub search_query: String,
     pub repeat_on: bool,
+    pub repeat_mode: String,
     pub shuffle_on: bool,
     pub shuffle_order: Vec<usize>,
     pub playback_gen: Arc<AtomicU64>,
@@ -250,6 +251,7 @@ impl AppState {
             active_scope: "all".to_string(),
             search_query: String::new(),
             repeat_on: false,
+            repeat_mode: "off".to_string(),
             shuffle_on: false,
             shuffle_order: Vec::new(),
             playback_gen: Arc::new(AtomicU64::new(0)),
@@ -498,6 +500,7 @@ impl AppState {
             muted: self.settings.muted,
             shuffle: self.shuffle_on,
             repeat_on: self.repeat_on,
+            repeat_mode: self.repeat_mode.clone(),
             sleep_timer_label: self.sleep_label.clone(),
             queue: self.build_track_dtos(&self.queue, cur_id),
             queue_index: self.queue_index,
@@ -556,6 +559,8 @@ impl AppState {
                 is_hi_res: t.is_hi_res(),
                 scope: t.scope.clone(),
                 visibility: t.visibility.clone(),
+                can_download: download_permitted(t, self.user_can_download),
+                is_stream_only: t.scope == "personal" && t.visibility == "public_stream",
                 favorite: t.favorite || fav_ids.contains(t.id.as_str()),
                 cached: self.cached_ids.contains(&t.id),
                 active: !active_id.is_empty() && t.id == active_id,
@@ -577,15 +582,7 @@ impl AppState {
                     .collect::<String>()
                     .to_uppercase();
                 let tier = normalize_tier(&a.tier).to_uppercase();
-                let clean_srv = a
-                    .server_url
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://");
-                let subtitle = if a.token_hint.is_empty() {
-                    format!("{clean_srv} · {tier}")
-                } else {
-                    format!("{clean_srv} · {}", a.token_hint)
-                };
+                let subtitle = tier.clone();
                 let avatar_cache_key = self
                     .account_avatar_keys
                     .get(&a.id)
@@ -885,6 +882,7 @@ impl AppState {
                         badge_kind: bkind,
                         expanded: false,
                         selected: self.vault_selected.contains(&t.id),
+                        partial_selected: false,
                         active: false,
                         track_id: t.id.clone(),
                         index: idx,
@@ -922,6 +920,12 @@ impl AppState {
                         .first()
                         .map(|t| t.short_spec())
                         .unwrap_or_else(|| "FLAC".to_string());
+                    let sel_count = tracks
+                        .iter()
+                        .filter(|t| self.vault_selected.contains(&t.id))
+                        .count();
+                    let all_sel = !tracks.is_empty() && sel_count == tracks.len();
+                    let part_sel = sel_count > 0 && sel_count < tracks.len();
                     rows.push(GroupRowDto {
                         kind: "album".to_string(),
                         key: key.clone(),
@@ -936,7 +940,8 @@ impl AppState {
                         badge: spec,
                         badge_kind: "vault".to_string(),
                         expanded,
-                        selected: false,
+                        selected: all_sel,
+                        partial_selected: part_sel,
                         active: false,
                         track_id: String::new(),
                         index: 0,
@@ -960,6 +965,7 @@ impl AppState {
                                 badge_kind: bkind,
                                 expanded: false,
                                 selected: self.vault_selected.contains(&t.id),
+                                partial_selected: false,
                                 active: false,
                                 track_id: t.id.clone(),
                                 index: idx,
@@ -1001,6 +1007,13 @@ impl AppState {
                         .flat_map(|v| v.iter())
                         .map(|t| t.size_bytes.max(0))
                         .sum();
+                    let sel_count = albums
+                        .values()
+                        .flat_map(|v| v.iter())
+                        .filter(|t| self.vault_selected.contains(&t.id))
+                        .count();
+                    let all_sel = track_count > 0 && sel_count == track_count;
+                    let part_sel = sel_count > 0 && sel_count < track_count;
                     rows.push(GroupRowDto {
                         kind: "artist".to_string(),
                         key: artist.clone(),
@@ -1016,7 +1029,8 @@ impl AppState {
                         badge: String::new(),
                         badge_kind: "neutral".to_string(),
                         expanded: expanded_a,
-                        selected: false,
+                        selected: all_sel,
+                        partial_selected: part_sel,
                         active: false,
                         track_id: String::new(),
                         index: 0,
@@ -1038,6 +1052,12 @@ impl AppState {
                                 .first()
                                 .map(|t| t.short_spec())
                                 .unwrap_or_else(|| "FLAC".to_string());
+                            let al_sel_count = tracks
+                                .iter()
+                                .filter(|t| self.vault_selected.contains(&t.id))
+                                .count();
+                            let al_all_sel = !tracks.is_empty() && al_sel_count == tracks.len();
+                            let al_part_sel = al_sel_count > 0 && al_sel_count < tracks.len();
                             rows.push(GroupRowDto {
                                 kind: "album".to_string(),
                                 key: al_key,
@@ -1052,7 +1072,8 @@ impl AppState {
                                 badge: String::new(),
                                 badge_kind: "neutral".to_string(),
                                 expanded: expanded_al,
-                                selected: false,
+                                selected: al_all_sel,
+                                partial_selected: al_part_sel,
                                 active: false,
                                 track_id: String::new(),
                                 index: 0,
@@ -1077,6 +1098,7 @@ impl AppState {
                                         badge_kind: bkind,
                                         expanded: false,
                                         selected: self.vault_selected.contains(&t.id),
+                                        partial_selected: false,
                                         active: false,
                                         track_id: t.id.clone(),
                                         index: idx,
@@ -1128,6 +1150,7 @@ impl AppState {
                         badge_kind: "vault".to_string(),
                         expanded: false,
                         selected: false,
+                        partial_selected: false,
                         active: !cur_id.is_empty() && t.id == cur_id,
                         track_id: t.id.clone(),
                         index: orig_idx,
@@ -1148,6 +1171,7 @@ impl AppState {
                         badge_kind: "vault".to_string(),
                         expanded: false,
                         selected: false,
+                        partial_selected: false,
                         active: !cur_id.is_empty() && t.id == cur_id,
                         track_id: t.id.clone(),
                         index: orig_idx,
@@ -1201,6 +1225,7 @@ impl AppState {
                         badge_kind: "vault".to_string(),
                         expanded,
                         selected: false,
+                        partial_selected: false,
                         active: false,
                         track_id: String::new(),
                         index: 0,
@@ -1219,6 +1244,7 @@ impl AppState {
                                 badge_kind: "vault".to_string(),
                                 expanded: false,
                                 selected: false,
+                                partial_selected: false,
                                 active: !cur_id.is_empty() && t.id == cur_id,
                                 track_id: t.id.clone(),
                                 index: orig_idx,
@@ -1275,6 +1301,7 @@ impl AppState {
                         badge_kind: "neutral".to_string(),
                         expanded: expanded_a,
                         selected: false,
+                        partial_selected: false,
                         active: false,
                         track_id: String::new(),
                         index: 0,
@@ -1312,6 +1339,7 @@ impl AppState {
                                 badge_kind: "vault".to_string(),
                                 expanded: expanded_al,
                                 selected: false,
+                                partial_selected: false,
                                 active: false,
                                 track_id: String::new(),
                                 index: 0,
@@ -1330,6 +1358,7 @@ impl AppState {
                                         badge_kind: "neutral".to_string(),
                                         expanded: false,
                                         selected: false,
+                                        partial_selected: false,
                                         active: !cur_id.is_empty() && t.id == cur_id,
                                         track_id: t.id.clone(),
                                         index: orig_idx,
@@ -1547,13 +1576,13 @@ pub fn build_audio_pipeline_dto(
         "—".to_string()
     };
     let resampler = if snap.bit_perfect_active {
-        "Bit-Exact Passthrough".to_string()
+        "Bypass (1:1)".to_string()
     } else if snap.sample_rate > 0
         && snap.output_sample_rate > 0
         && snap.sample_rate != snap.output_sample_rate
     {
         format!(
-            "Sinc Resampler ({} → {})",
+            "Sinc ({} → {})",
             format_hz_khz(snap.sample_rate),
             format_hz_khz(snap.output_sample_rate)
         )
@@ -1562,61 +1591,43 @@ pub fn build_audio_pipeline_dto(
     };
     let out_channels = format!("{} ch", snap.output_channels.max(2));
     let volume_mode = if snap.bit_perfect_active && !settings.bit_perfect_app_volume {
-        if is_en {
-            "Hardware Fixed (100%)"
-        } else {
-            "Fixed Hardware (100%)"
-        }
+        "Fixed 100% (0 dB)"
     } else if snap.bit_perfect_active {
-        if is_en {
-            "DAC / App Volume"
-        } else {
-            "Volume DAC / Aplikasi"
-        }
-    } else if is_en {
-        "Software Mixer"
+        if is_en { "Perceptual dB" } else { "Perseptual dB" }
     } else {
-        "Mixer Perangkat Lunak"
+        "Software"
     };
-    let replay_gain = if !snap.replay_gain_status.trim().is_empty() {
-        snap.replay_gain_status.clone()
-    } else if snap.bit_perfect_active && settings.replay_gain_bypass_bit_perfect {
-        "Bypassed (Bit-Perfect)".to_string()
+    let replay_gain = if snap.bit_perfect_active && settings.replay_gain_bypass_bit_perfect {
+        "Bypass".to_string()
     } else if settings.replay_gain_mode == "off" {
         if is_en { "Off" } else { "Mati" }.to_string()
     } else {
-        settings.replay_gain_mode.clone()
+        settings.replay_gain_mode.to_uppercase()
     };
     let api = if !snap.output_api.is_empty() {
         snap.output_api.clone()
     } else if snap.bit_perfect_active {
-        "ALSA Direct / Exclusive".to_string()
+        "ALSA Direct".to_string()
     } else {
         "CPAL Shared".to_string()
     };
     let os_mixer = if snap.bit_perfect_active {
-        if is_en {
-            "Bypassed (Exclusive Hardware)"
-        } else {
-            "Di-bypass (Hardware Eksklusif)"
-        }
+        if is_en { "Bypassed" } else { "Di-bypass" }
     } else if is_en {
-        "Active (OS Audio Mixer)"
+        "Active"
     } else {
-        "Aktif (PipeWire / Mixer OS)"
+        "Aktif"
     };
-    let bp_reason = if !snap.bit_perfect_reason.is_empty() {
-        snap.bit_perfect_reason.clone()
-    } else if snap.bit_perfect_active {
+    let bp_reason = if snap.bit_perfect_active {
         if is_en {
-            "Bit-perfect active · OS mixer & DSP bypassed".to_string()
+            "Direct hardware · OS mixer & DSP bypassed".to_string()
         } else {
-            "Bit-perfect aktif · mixer OS & DSP di-bypass".to_string()
+            "Langsung ke DAC · Mixer OS & DSP di-bypass".to_string()
         }
     } else if is_en {
-        "Inactive — using OS shared audio mixer".to_string()
+        "Shared OS mixer active".to_string()
     } else {
-        "Nonaktif — menggunakan mixer audio OS".to_string()
+        "Mixer audio OS aktif".to_string()
     };
 
     let audio_pipeline_text = if snap.sample_rate > 0 {
@@ -1634,14 +1645,37 @@ pub fn build_audio_pipeline_dto(
         app_volume_enabled: settings.bit_perfect_app_volume,
         active_output_label,
         src_rate,
+        src_bit_depth: snap.source_bit_depth,
+        src_hz: snap.sample_rate,
         pcm_rate,
+        pcm_kbps: snap.pcm_data_rate_kbps,
         resampler,
+        resampling: snap.resampling,
         out_format,
         out_rate,
+        out_hz: snap.output_sample_rate,
+        out_bit_depth: snap.output_bit_depth,
         out_channels,
         volume_mode: volume_mode.to_string(),
         replay_gain,
-        buffer: format!("{} ms", settings.buffer_ms),
+        replay_gain_detail: snap.replay_gain_status.clone(),
+        eq_status: snap.eq_status.clone(),
+        dsp_fx_status: snap.dsp_fx_status.clone(),
+        gapless_ready: snap.gapless_ready,
+        buffer: format!("{} ms", snap.buffer_ms.max(settings.buffer_ms)),
+        buffer_ms: snap.buffer_ms.max(settings.buffer_ms),
+        buffer_frames: snap.buffer_frames,
+        buffer_fill_pct: snap.buffer_fill_pct,
+        played_frames: snap.played_frames,
+        stream_buffered_ahead_ms: snap.stream_buffered_ahead_ms,
+        stream_from_cache: snap.stream_from_cache,
+        uac_hw_volume: snap.uac_hw_volume,
+        uac_hw_vol_cur_db: snap.uac_hw_vol_cur_db,
+        live_peak_l_db: snap.live_peak_l_db,
+        live_peak_r_db: snap.live_peak_r_db,
+        live_rms_db: snap.live_rms_db,
+        live_peak_db: snap.live_peak_db,
+        live_bass_db: snap.live_bass_db,
         api,
         os_mixer: os_mixer.to_string(),
     }
@@ -1741,18 +1775,23 @@ pub fn resolve_next_queue_index(
 }
 
 pub fn download_permitted(track: &PlayerTrack, user_can_download: bool) -> bool {
-    if track.scope == "local" || track.scope == "personal" {
+    if track.id.starts_with("local::") || track.scope == "local" {
         return true;
     }
-    user_can_download && track.download_allowed
+    let is_stream_only = track.scope == "personal" && track.visibility == "public_stream";
+    if !track.download_allowed || is_stream_only {
+        return false;
+    }
+    user_can_download
 }
 
 pub fn download_blocked_message(track: &PlayerTrack, is_en: bool) -> String {
-    if !track.download_allowed {
+    let is_stream_only = track.scope == "personal" && track.visibility == "public_stream";
+    if !track.download_allowed || is_stream_only {
         if is_en {
-            "The owner disabled downloads for this shared track.".to_string()
+            "This track is stream-only (downloads are not allowed).".to_string()
         } else {
-            "Pemilik menonaktifkan unduhan untuk lagu bersama ini.".to_string()
+            "Lagu ini khusus stream-only (unduhan tidak diizinkan).".to_string()
         }
     } else if is_en {
         "Your account does not have offline download permission.".to_string()
@@ -1762,12 +1801,10 @@ pub fn download_blocked_message(track: &PlayerTrack, is_en: bool) -> String {
 }
 
 pub fn public_vault_credit(t: &PlayerTrack, is_en: bool) -> String {
-    if t.scope == "global"
-        && matches!(
-            t.visibility.as_str(),
-            "public_stream" | "public_download"
-        )
-    {
+    if matches!(
+        t.visibility.as_str(),
+        "public_stream" | "public_download"
+    ) {
         let owner = if !t.owner_display.trim().is_empty() {
             t.owner_display.trim()
         } else if !t.owner_username.trim().is_empty() {

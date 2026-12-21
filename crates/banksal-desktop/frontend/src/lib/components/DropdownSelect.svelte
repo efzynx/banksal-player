@@ -340,10 +340,11 @@
 		animation: ddDropUp 140ms var(--ease-out) both;
 	}
 	:global([data-neumorphism="true"]) .dd-menu {
-		background: linear-gradient(160deg, var(--high) 0%, var(--surface) 100%);
+		background: linear-gradient(160deg, var(--low) 0%, var(--surface) 100%);
 		box-shadow:
-			10px 14px 34px var(--neu-raise-shadow),
-			-3px -3px 12px var(--neu-raise-hi),
+			0 4px 12px rgba(0, 0, 0, 0.2),
+			8px 12px 30px var(--neu-raise-shadow),
+			-3px -3px 14px var(--neu-raise-hi),
 			inset 0 1px 0 var(--neu-rim);
 	}
 

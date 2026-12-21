@@ -195,15 +195,19 @@ pub fn play_current_queue_track(
         }
 
         let next_trk = st.queue_index.and_then(|cur| {
-            resolve_next_queue_index(
-                st.queue.len(),
-                cur,
-                1,
-                st.repeat_on,
-                st.shuffle_on,
-                &st.shuffle_order,
-            )
-            .and_then(|ni| st.queue.get(ni).cloned())
+            if st.repeat_mode == "one" {
+                st.queue.get(cur).cloned()
+            } else {
+                resolve_next_queue_index(
+                    st.queue.len(),
+                    cur,
+                    1,
+                    st.repeat_on,
+                    st.shuffle_on,
+                    &st.shuffle_order,
+                )
+                .and_then(|ni| st.queue.get(ni).cloned())
+            }
         });
 
         let pref = if st.settings.output_device.trim().is_empty() {
@@ -318,40 +322,15 @@ pub fn play_current_queue_track(
                 // Preload gapless untuk lagu berikutnya
                 if gapless {
                     if let Some(next_t) = next_track {
-                        let next_input = if let Some(lp) = local_path_for_track(&next_t) {
-                            Some(AudioInput::LocalFile {
-                                path: lp,
-                                codec_hint: codec_hint_for_track(&next_t),
-                            })
-                        } else if let Ok(Some(cp)) = store_for_play.get_cached_track_path(&next_t.id)
-                        {
-                            Some(AudioInput::LocalFile {
-                                path: cp,
-                                codec_hint: codec_hint_for_track(&next_t),
-                            })
-                        } else if let Some(ref cli) = client_for_play {
-                            cli.track_stream(&next_t.id).await.ok().map(|s| {
-                                let url = cli.resolve_asset_url(&s.url);
-                                let auth_header = cli.stream_auth_header(&s);
-                                AudioInput::HttpUrl {
-                                    url,
-                                    codec_hint: codec_hint_for_track(&next_t),
-                                    expected_bytes_per_sec: None,
-                                    auth_header,
-                                }
-                            })
-                        } else {
-                            None
-                        };
-                        let still_same = {
-                            let st = state_clone.lock().unwrap();
-                            st.playback_gen.load(Ordering::SeqCst) == gen && !st.sleep_end_of_track
-                        };
-                        if still_same {
-                            if let Some(ni) = next_input {
-                                audio_for_play.preload_next(ni);
-                            }
-                        }
+                        preload_next_track_async(
+                            state_clone.clone(),
+                            audio_for_play.clone(),
+                            store_for_play.clone(),
+                            client_for_play.clone(),
+                            next_t,
+                            gen,
+                        )
+                        .await;
                     }
                 }
             }
@@ -364,17 +343,80 @@ pub fn play_current_queue_track(
     });
 
     // Fetch lirik secara paralel tanpa memblokir pemutaran
-    let app_lyr = app.clone();
-    let state_lyr = state.clone();
-    let trk_lyr = track;
-    let store_lyr = store;
-    let client_lyr = client;
+    spawn_lyrics_fetch_for_track(
+        app.clone(),
+        state.clone(),
+        track,
+        gen,
+        store,
+        client,
+        rt,
+        auto_lyrics,
+    );
+}
 
+async fn preload_next_track_async(
+    state: Arc<Mutex<AppState>>,
+    audio: Arc<banksal_core::AudioEngine>,
+    store: Arc<banksal_core::LocalStore>,
+    client: Option<banksal_core::BanksalClient>,
+    next_t: PlayerTrack,
+    gen: u64,
+) {
+    let next_input = if let Some(lp) = local_path_for_track(&next_t) {
+        Some(AudioInput::LocalFile {
+            path: lp,
+            codec_hint: codec_hint_for_track(&next_t),
+        })
+    } else if let Ok(Some(cp)) = store.get_cached_track_path(&next_t.id) {
+        Some(AudioInput::LocalFile {
+            path: cp,
+            codec_hint: codec_hint_for_track(&next_t),
+        })
+    } else if let Some(ref cli) = client {
+        cli.track_stream(&next_t.id).await.ok().map(|s| {
+            let url = cli.resolve_asset_url(&s.url);
+            let auth_header = cli.stream_auth_header(&s);
+            AudioInput::HttpUrl {
+                url,
+                codec_hint: codec_hint_for_track(&next_t),
+                expected_bytes_per_sec: None,
+                auth_header,
+            }
+        })
+    } else {
+        None
+    };
+    let still_same = {
+        let st = state.lock().unwrap();
+        st.playback_gen.load(Ordering::SeqCst) == gen && !st.sleep_end_of_track
+    };
+    if still_same {
+        if let Some(ni) = next_input {
+            audio.preload_next(ni);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_lyrics_fetch_for_track(
+    app_lyr: AppHandle,
+    state_lyr: Arc<Mutex<AppState>>,
+    trk_lyr: PlayerTrack,
+    gen: u64,
+    store_lyr: Arc<banksal_core::LocalStore>,
+    client_lyr: Option<banksal_core::BanksalClient>,
+    rt: Arc<tokio::runtime::Runtime>,
+    auto_lyrics: bool,
+) {
     rt.spawn(async move {
         let mut found: Option<(Vec<banksal_core::LyricLine>, String, String)> = None;
 
+        let trk_dur = trk_lyr.duration_ms;
+
         if let Ok(Some(cached)) = store_lyr.get_cached_lyrics(&trk_lyr.id) {
-            if !cached.0.is_empty() || !cached.1.trim().is_empty() {
+            let plausible = banksal_core::lyrics::lyrics_duration_plausible(&cached.0, trk_dur);
+            if plausible && (!cached.0.is_empty() || !cached.1.trim().is_empty()) {
                 found = Some(cached);
             }
         }
@@ -385,7 +427,9 @@ pub fn play_current_queue_track(
                     if let Ok(res) = cli.track_lyrics(&trk_lyr.id).await {
                         let lines = clean_lyric_lines(res.lines);
                         let plain = clean_plain_lyrics(&res.text);
-                        if !lines.is_empty() || !plain.is_empty() {
+                        if banksal_core::lyrics::lyrics_duration_plausible(&lines, trk_dur)
+                            && (!lines.is_empty() || !plain.is_empty())
+                        {
                             let _ = store_lyr.save_cached_lyrics(
                                 &trk_lyr.id,
                                 "Server",
@@ -399,15 +443,45 @@ pub fn play_current_queue_track(
             }
         }
 
-        if found.is_none() && auto_lyrics {
-            if let Some(online) = fetch_online_lyrics(
-                &trk_lyr.title,
-                &trk_lyr.artist,
-                &trk_lyr.album,
-                trk_lyr.duration_ms,
-            )
-            .await
-            {
+        // Emit fallback segera agar lirik cepat muncul, lalu upgrade ke word-synced jika belum punya timing kata
+        let mut need_word_upgrade = false;
+        if let Some((ref lines, ref plain, ref src)) = found {
+            need_word_upgrade = auto_lyrics && !banksal_core::lyrics::has_word_timing(lines);
+            let updated = {
+                let mut st = state_lyr.lock().unwrap();
+                if st.playback_gen.load(Ordering::SeqCst) == gen {
+                    st.lyrics = lines.clone();
+                    st.plain_lyrics = plain.clone();
+                    st.lyrics_source = src.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                emit_playback_state(&app_lyr, &state_lyr);
+            }
+        }
+
+        if (found.is_none() && auto_lyrics) || need_word_upgrade {
+            let online_opt = if need_word_upgrade {
+                banksal_core::lyrics::fetch_word_synced_lyrics(
+                    &trk_lyr.title,
+                    &trk_lyr.artist,
+                    &trk_lyr.album,
+                    trk_lyr.duration_ms,
+                )
+                .await
+            } else {
+                fetch_online_lyrics(
+                    &trk_lyr.title,
+                    &trk_lyr.artist,
+                    &trk_lyr.album,
+                    trk_lyr.duration_ms,
+                )
+                .await
+            };
+            if let Some(online) = online_opt {
                 let lines = clean_lyric_lines(online.lines);
                 let plain = clean_plain_lyrics(&online.text);
                 if !lines.is_empty() || !plain.is_empty() {
@@ -417,25 +491,21 @@ pub fn play_current_queue_track(
                         online.source
                     };
                     let _ = store_lyr.save_cached_lyrics(&trk_lyr.id, &src, &lines, &plain);
-                    found = Some((lines, plain, src));
+                    let updated = {
+                        let mut st = state_lyr.lock().unwrap();
+                        if st.playback_gen.load(Ordering::SeqCst) == gen {
+                            st.lyrics = lines;
+                            st.plain_lyrics = plain;
+                            st.lyrics_source = src;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if updated {
+                        emit_playback_state(&app_lyr, &state_lyr);
+                    }
                 }
-            }
-        }
-
-        if let Some((lines, plain, src)) = found {
-            let updated = {
-                let mut st = state_lyr.lock().unwrap();
-                if st.playback_gen.load(Ordering::SeqCst) == gen {
-                    st.lyrics = lines;
-                    st.plain_lyrics = plain;
-                    st.lyrics_source = src;
-                    true
-                } else {
-                    false
-                }
-            };
-            if updated {
-                emit_playback_state(&app_lyr, &state_lyr);
             }
         }
     });
@@ -694,12 +764,12 @@ pub fn handle_tray_cmd(app: &AppHandle, state: &Arc<Mutex<AppState>>, cmd: TrayC
     }
 }
 
-/// Loop background 150ms yang menyinkronkan progress playback, lirik aktif,
-/// gapless transition, auto-advance, sleep timer, OS media, dan system tray.
+/// Loop background 75ms yang menyinkronkan progress playback, live bass/VU meter,
+/// lirik aktif, gapless transition, auto-advance, sleep timer, OS media, dan system tray.
 pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
     let rt = { state.lock().unwrap().rt.clone() };
     rt.spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(150));
+        let mut interval = tokio::time::interval(Duration::from_millis(75));
         let mut save_counter: u32 = 0;
         let mut last_emitted_status = PlaybackStatus::Stopped;
 
@@ -708,8 +778,19 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
             save_counter = save_counter.wrapping_add(1);
 
             let mut should_advance = false;
+            let mut should_repeat_one = false;
             let mut should_emit_full = false;
             let mut sleep_triggered = false;
+            let mut gapless_new_track: Option<(
+                PlayerTrack,
+                u64,
+                Arc<banksal_core::LocalStore>,
+                Option<banksal_core::BanksalClient>,
+                Arc<tokio::runtime::Runtime>,
+                bool,
+                Option<PlayerTrack>,
+                Arc<banksal_core::AudioEngine>,
+            )> = None;
             let mut tick_payload: Option<PlaybackTickDto> = None;
 
             {
@@ -734,19 +815,74 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
                         st.audio.stop();
                         sleep_triggered = true;
                         should_emit_full = true;
-                    } else if let Some(cur) = st.queue_index {
-                        if st.shuffle_on && st.shuffle_order.len() != st.queue.len() && !st.queue.is_empty() {
-                            st.shuffle_order = build_shuffle_order(st.queue.len(), cur);
-                        }
-                        if let Some(ni) = resolve_next_queue_index(
-                            st.queue.len(),
-                            cur,
-                            1,
-                            st.repeat_on,
-                            st.shuffle_on,
-                            &st.shuffle_order,
-                        ) {
-                            st.queue_index = Some(ni);
+                    } else {
+                        let switched = if st.repeat_mode == "one" {
+                            true
+                        } else if let Some(cur) = st.queue_index {
+                            if st.shuffle_on
+                                && st.shuffle_order.len() != st.queue.len()
+                                && !st.queue.is_empty()
+                            {
+                                st.shuffle_order = build_shuffle_order(st.queue.len(), cur);
+                            }
+                            if let Some(ni) = resolve_next_queue_index(
+                                st.queue.len(),
+                                cur,
+                                1,
+                                st.repeat_on,
+                                st.shuffle_on,
+                                &st.shuffle_order,
+                            ) {
+                                st.queue_index = Some(ni);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if switched {
+                            let new_gen = st.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                            st.last_ended_gen = None;
+                            st.lyrics.clear();
+                            st.plain_lyrics.clear();
+                            st.lyrics_source.clear();
+                            st.last_active_lyric_idx = -1;
+                            if let Some(new_trk) = st.current_track().cloned() {
+                                st.lyric_offset_ms =
+                                    st.store.get_lyric_offset_ms(&new_trk.id).unwrap_or(0);
+                                st.save_playback_session();
+                                let upcoming = if st.settings.gapless_playback && !st.sleep_end_of_track {
+                                    st.queue_index.and_then(|c| {
+                                        if st.repeat_mode == "one" {
+                                            st.queue.get(c).cloned()
+                                        } else {
+                                            resolve_next_queue_index(
+                                                st.queue.len(),
+                                                c,
+                                                1,
+                                                st.repeat_on,
+                                                st.shuffle_on,
+                                                &st.shuffle_order,
+                                            )
+                                            .and_then(|ni| st.queue.get(ni).cloned())
+                                        }
+                                    })
+                                } else {
+                                    None
+                                };
+                                gapless_new_track = Some((
+                                    new_trk,
+                                    new_gen,
+                                    st.store.clone(),
+                                    st.client.clone(),
+                                    st.rt.clone(),
+                                    st.settings.auto_lyrics_enabled,
+                                    upcoming,
+                                    st.audio.clone(),
+                                ));
+                            }
                             should_emit_full = true;
                         }
                     }
@@ -777,13 +913,15 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
                         st.audio.stop();
                         sleep_triggered = true;
                         should_emit_full = true;
+                    } else if st.repeat_mode == "one" {
+                        should_repeat_one = true;
                     } else {
                         should_advance = true;
                     }
                 }
 
                 // Simpan progress track setiap ~5 detik saat memutar
-                if snap.status == PlaybackStatus::Playing && save_counter % 33 == 0 {
+                if snap.status == PlaybackStatus::Playing && save_counter % 66 == 0 {
                     if st.settings.remember_track_position && !st.account_id.is_empty() {
                         if let Some(trk) = st.current_track().cloned() {
                             let _ = st.store.set_track_progress(
@@ -814,9 +952,10 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
                     } else {
                         0.0
                     };
+                    let latency_comp_ms = (snap.buffer_ms.min(120) / 2) as i64;
                     let active_lyric = find_active_lyric_index(
                         &st.lyrics,
-                        pos_ms as i64 + st.lyric_offset_ms,
+                        (pos_ms as i64 - latency_comp_ms) + st.lyric_offset_ms,
                     );
                     st.last_active_lyric_idx = active_lyric;
 
@@ -831,6 +970,16 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
                         active_lyric_index: active_lyric,
                         bit_perfect_active: snap.bit_perfect_active,
                         sleep_timer_label: st.sleep_label.clone(),
+                        live_peak_l_db: snap.live_peak_l_db,
+                        live_peak_r_db: snap.live_peak_r_db,
+                        live_rms_db: snap.live_rms_db,
+                        live_peak_db: snap.live_peak_db,
+                        live_bass_db: snap.live_bass_db,
+                        buffer_fill_pct: snap.buffer_fill_pct,
+                        played_frames: snap.played_frames,
+                        stream_buffered_ahead_ms: snap.stream_buffered_ahead_ms,
+                        pcm_kbps: snap.pcm_data_rate_kbps,
+                        buffer_ms: snap.buffer_ms,
                     });
                 }
             }
@@ -838,7 +987,35 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
             if sleep_triggered {
                 emit_toast(&app, "Sleep timer selesai — pemutaran dijeda.");
             }
-            if should_advance {
+            if let Some((new_trk, new_gen, store_g, cli_g, rt_g, auto_lyr_g, upcoming_g, audio_g)) =
+                gapless_new_track
+            {
+                emit_playback_state(&app, &state);
+                spawn_lyrics_fetch_for_track(
+                    app.clone(),
+                    state.clone(),
+                    new_trk.clone(),
+                    new_gen,
+                    store_g.clone(),
+                    cli_g.clone(),
+                    rt_g.clone(),
+                    auto_lyr_g,
+                );
+                let state_h = state.clone();
+                rt_g.spawn(async move {
+                    if let Some(ref cli) = cli_g {
+                        if new_trk.scope != "local" {
+                            let _ = cli.record_history(&new_trk.id, 0).await;
+                        }
+                    }
+                    if let Some(next_t) = upcoming_g {
+                        preload_next_track_async(state_h, audio_g, store_g, cli_g, next_t, new_gen)
+                            .await;
+                    }
+                });
+            } else if should_repeat_one {
+                play_current_queue_track(&app, &state, 0);
+            } else if should_advance {
                 advance_queue(&app, &state, 1);
             } else if should_emit_full {
                 emit_playback_state(&app, &state);

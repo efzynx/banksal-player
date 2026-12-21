@@ -163,6 +163,11 @@ async fn sync_account_data(
                         st.shuffle_order.clear();
                     }
                     st.repeat_on = sess.repeat_on;
+                    st.repeat_mode = if sess.repeat_on {
+                        "all".to_string()
+                    } else {
+                        "off".to_string()
+                    };
                 }
             }
         }
@@ -456,6 +461,24 @@ pub fn remove_account(state: State<'_, SharedState>, account_id: String) -> Resu
         .remove_account(&account_id)
         .map_err(|e| e.to_string())?;
     Ok(st.build_account_dtos())
+}
+
+#[tauri::command]
+pub async fn refresh_account_data(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<(), String> {
+    let (cli, acct) = {
+        let st = state.lock().unwrap();
+        let c = st.client.clone();
+        let a = st.store.active_account().ok().flatten();
+        (c, a)
+    };
+    spawn_local_music_autoscan(app.clone(), state.inner().clone());
+    if let (Some(c), Some(a)) = (cli, acct) {
+        sync_account_data(&app, state.inner(), c, a).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -856,7 +879,14 @@ pub fn toggle_shuffle(app: AppHandle, state: State<'_, SharedState>) {
 pub fn cycle_repeat(app: AppHandle, state: State<'_, SharedState>) {
     {
         let mut st = state.lock().unwrap();
-        st.repeat_on = !st.repeat_on;
+        let next_mode = match st.repeat_mode.as_str() {
+            "off" => "all",
+            "all" => "one",
+            _ => "off",
+        };
+        st.repeat_mode = next_mode.to_string();
+        st.repeat_on = next_mode != "off";
+        st.audio.clear_next();
         st.save_playback_session();
     }
     emit_playback_state(&app, state.inner());
@@ -1203,6 +1233,53 @@ pub fn toggle_vault_select(
         let mut st = state.lock().unwrap();
         if !st.vault_selected.remove(&track_id) {
             st.vault_selected.insert(track_id);
+        }
+    }
+    get_vault_data(state, None, None)
+}
+
+#[tauri::command]
+pub fn toggle_vault_group_select(
+    state: State<'_, SharedState>,
+    kind: String,
+    key: String,
+) -> Result<VaultDataDto, String> {
+    {
+        let mut st = state.lock().unwrap();
+        let matching_ids: Vec<String> = st
+            .vault_tracks
+            .iter()
+            .filter(|t| {
+                let artist = if t.artist.trim().is_empty() {
+                    "Unknown Artist"
+                } else {
+                    t.artist.as_str()
+                };
+                let album = if t.album.trim().is_empty() {
+                    "Singles"
+                } else {
+                    t.album.as_str()
+                };
+                match kind.as_str() {
+                    "artist" => artist == key,
+                    "album" => format!("{artist}::{album}") == key,
+                    _ => false,
+                }
+            })
+            .map(|t| t.id.clone())
+            .collect();
+
+        if !matching_ids.is_empty() {
+            let all_selected = matching_ids.iter().all(|id| st.vault_selected.contains(id));
+            if all_selected {
+                for id in &matching_ids {
+                    st.vault_selected.remove(id);
+                }
+            } else {
+                for id in matching_ids {
+                    st.vault_selected.insert(id);
+                }
+            }
         }
     }
     get_vault_data(state, None, None)
@@ -1676,17 +1753,19 @@ fn ensure_download_worker(app: AppHandle, state: SharedState) {
 
 fn enqueue_download_tracks(app: &AppHandle, state: &SharedState, tracks: Vec<PlayerTrack>) -> usize {
     let mut added = 0usize;
+    let mut skipped_count = 0usize;
+    let mut last_blocked_msg = String::new();
+    let is_en = { state.lock().unwrap().is_english() };
     {
         let mut st = state.lock().unwrap();
         let can_dl = st.user_can_download;
-        let is_en = st.is_english();
         for track in tracks {
             if st.cached_ids.contains(&track.id) {
                 continue;
             }
             if !download_permitted(&track, can_dl) {
-                let msg = download_blocked_message(&track, is_en);
-                emit_toast(app, msg);
+                skipped_count += 1;
+                last_blocked_msg = download_blocked_message(&track, is_en);
                 continue;
             }
             st.download_tracks.insert(track.id.clone(), track.clone());
@@ -1719,6 +1798,16 @@ fn enqueue_download_tracks(app: &AppHandle, state: &SharedState, tracks: Vec<Pla
                 added += 1;
             }
         }
+    }
+    if skipped_count == 1 && !last_blocked_msg.is_empty() {
+        emit_toast(app, last_blocked_msg);
+    } else if skipped_count > 1 {
+        let msg = if is_en {
+            format!("{skipped_count} tracks skipped because downloads are not allowed.")
+        } else {
+            format!("{skipped_count} lagu dilewati karena unduhan tidak diizinkan.")
+        };
+        emit_toast(app, msg);
     }
     if added > 0 {
         emit_download_queue(app, state);
@@ -1980,16 +2069,62 @@ pub fn clear_offline_cache(
     get_offline_data(state, None, None)
 }
 
+/// Memindai folder musik lokal di latar belakang (non-blocking) saat startup atau refresh.
+pub fn spawn_local_music_autoscan(app: AppHandle, state: SharedState) {
+    let (rt, enabled, folder, store, min_dur, skip_banksal) = {
+        let st = state.lock().unwrap();
+        (
+            st.rt.clone(),
+            st.settings.local_music_enabled,
+            st.local_folder.clone(),
+            st.store.clone(),
+            if st.settings.local_skip_short_enabled {
+                st.settings.local_min_duration_secs
+            } else {
+                0
+            },
+            st.settings.local_skip_banksal_folder,
+        )
+    };
+    if !enabled || folder.trim().is_empty() {
+        return;
+    }
+    let expanded = expand_tilde(folder.trim());
+    let path = PathBuf::from(&expanded);
+    if !path.is_dir() {
+        return;
+    }
+    rt.spawn(async move {
+        let scan_res = tokio::task::spawn_blocking(move || {
+            let tracks =
+                scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
+            let albums = build_local_albums(&tracks);
+            (tracks, albums)
+        })
+        .await;
+        if let Ok((tracks, albums)) = scan_res {
+            {
+                let mut st = state.lock().unwrap();
+                st.local_tracks = tracks;
+                st.local_albums = albums;
+                st.recompute_home_hires();
+            }
+            let _ = app.emit("data:refreshed", ());
+        }
+    });
+}
+
 #[tauri::command]
-pub fn scan_local_music(
+pub async fn scan_local_music(
     app: AppHandle,
     state: State<'_, SharedState>,
     folder: String,
 ) -> Result<OfflineDataDto, String> {
-    let expanded = expand_tilde(folder.trim());
+    let trimmed = folder.trim().to_string();
+    let expanded = expand_tilde(&trimmed);
     let path = PathBuf::from(&expanded);
     if !path.is_dir() {
-        return Err(format!("Folder tidak ditemukan: {}", folder.trim()));
+        return Err(format!("Folder tidak ditemukan: {}", trimmed));
     }
     let (store, min_dur, skip_banksal) = {
         let st = state.lock().unwrap();
@@ -2003,12 +2138,18 @@ pub fn scan_local_music(
             st.settings.local_skip_banksal_folder,
         )
     };
-    let tracks = scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
-    let albums = build_local_albums(&tracks);
+    let (tracks, albums) = tokio::task::spawn_blocking(move || {
+        let tracks = scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
+        let albums = build_local_albums(&tracks);
+        (tracks, albums)
+    })
+    .await
+    .map_err(|e| format!("Gagal memindai musik lokal: {e}"))?;
+
     let count = tracks.len();
     {
         let mut st = state.lock().unwrap();
-        st.local_folder = folder.trim().to_string();
+        st.local_folder = trimmed;
         st.settings.local_music_folder = st.local_folder.clone();
         let _ = st.store.save_settings(&st.settings);
         st.local_tracks = tracks;

@@ -30,14 +30,37 @@ const DEFAULT_PIPELINE: AudioPipelineDto = {
 	app_volume_enabled: false,
 	active_output_label: 'Shared · Default Output',
 	src_rate: '—',
+	src_bit_depth: 0,
+	src_hz: 0,
 	pcm_rate: '—',
+	pcm_kbps: 0,
 	resampler: 'Passthrough',
+	resampling: false,
 	out_format: '—',
 	out_rate: '—',
+	out_hz: 0,
+	out_bit_depth: 0,
 	out_channels: '2 ch',
 	volume_mode: 'Software Mixer',
 	replay_gain: 'Album',
+	replay_gain_detail: '',
+	eq_status: 'Flat',
+	dsp_fx_status: '',
+	gapless_ready: false,
 	buffer: '64 ms',
+	buffer_ms: 64,
+	buffer_frames: 0,
+	buffer_fill_pct: 0,
+	played_frames: 0,
+	stream_buffered_ahead_ms: 0,
+	stream_from_cache: false,
+	uac_hw_volume: false,
+	uac_hw_vol_cur_db: 0,
+	live_peak_l_db: -96,
+	live_peak_r_db: -96,
+	live_rms_db: -96,
+	live_peak_db: -96,
+	live_bass_db: -96,
 	api: 'CPAL Shared',
 	os_mixer: 'Aktif (PipeWire / Mixer OS)'
 };
@@ -56,6 +79,7 @@ const DEFAULT_PLAYBACK: PlaybackStateDto = {
 	muted: false,
 	shuffle: false,
 	repeat_on: false,
+	repeat_mode: 'off',
 	sleep_timer_label: '',
 	queue: [],
 	queue_index: null,
@@ -124,6 +148,9 @@ class AppStore {
 	activeUsername = $state('');
 	activeDisplayName = $state('');
 	activeAvatarKey = $state('');
+	savedAccounts = $state<import('$lib/types/ipc').AccountDto[]>([]);
+	refreshing = $state(false);
+	private lastBgSyncAt = 0;
 
 	// Data snapshots
 	settings = $state<AppSettings | null>(null);
@@ -158,8 +185,10 @@ class AppStore {
 
 	// Modals & notifications
 	albumReturnRoute = $state<'home' | 'browse'>('browse');
+	playerReturnRoute = $state<RouteId>('home');
 	inspectModal = $state<TrackInspectDto | null>(null);
 	pipelineModalOpen = $state(false);
+	livePipelineOpen = $state(false);
 	downloadPopupOpen = $state(false);
 	toastText = $state('');
 	uploadProgress = $state<UploadProgressDto | null>(null);
@@ -196,6 +225,31 @@ class AppStore {
 		this.sidebarExpanded = !this.sidebarExpanded;
 		if (typeof window !== 'undefined') {
 			window.localStorage.setItem('banksal.sidebarExpanded', this.sidebarExpanded ? 'true' : 'false');
+		}
+	}
+
+	openNowPlaying() {
+		this.playerReturnRoute = this.activeRoute;
+		this.nowOpen = true;
+	}
+
+	closeNowPlaying() {
+		this.nowOpen = false;
+		this.activeRoute = this.playerReturnRoute;
+	}
+
+	async setColorScheme(scheme: string) {
+		this.colorScheme = scheme;
+		this.applyDocumentTheme();
+		if (isTauriRuntime()) {
+			try {
+				this.settingsData = await invoke<SettingsDataDto>('update_ui_settings', {
+					patch: { color_scheme: scheme }
+				});
+				this.settings = this.settingsData.settings;
+			} catch (err) {
+				this.showToast(String(err));
+			}
 		}
 	}
 
@@ -269,6 +323,9 @@ class AppStore {
 		this.activeUsername = data.user?.username || data.username || this.activeUsername;
 		this.activeDisplayName = data.username || data.user?.display || this.activeDisplayName;
 		this.activeAvatarKey = data.has_avatar ? data.avatar_cache_key : '';
+		if (data.accounts) {
+			this.savedAccounts = data.accounts;
+		}
 	}
 
 	applyBootstrap(boot: BootstrapDto) {
@@ -277,6 +334,7 @@ class AppStore {
 		this.activeUsername = boot.active_username || '';
 		this.activeDisplayName = boot.active_display_name || boot.active_username || '';
 		this.activeAvatarKey = boot.active_avatar_key || '';
+		this.savedAccounts = boot.saved_accounts ?? [];
 		this.isEnglish = boot.is_english;
 		this.isDark = boot.is_dark;
 		this.settings = boot.settings;
@@ -344,6 +402,21 @@ class AppStore {
 			this.playback.active_lyric_index = tick.active_lyric_index;
 			this.playback.sleep_timer_label = tick.sleep_timer_label;
 			this.pipeline.bit_perfect_active = tick.bit_perfect_active;
+			this.pipeline.live_peak_l_db = tick.live_peak_l_db;
+			this.pipeline.live_peak_r_db = tick.live_peak_r_db;
+			this.pipeline.live_rms_db = tick.live_rms_db;
+			this.pipeline.live_peak_db = tick.live_peak_db;
+			this.pipeline.live_bass_db = tick.live_bass_db;
+			this.pipeline.buffer_fill_pct = tick.buffer_fill_pct;
+			this.pipeline.played_frames = tick.played_frames;
+			this.pipeline.stream_buffered_ahead_ms = tick.stream_buffered_ahead_ms;
+			if (tick.pcm_kbps > 0) {
+				this.pipeline.pcm_kbps = tick.pcm_kbps;
+				this.pipeline.pcm_rate = `${tick.pcm_kbps} kbps`;
+			}
+			if (tick.buffer_ms > 0) {
+				this.pipeline.buffer_ms = tick.buffer_ms;
+			}
 		});
 
 		await listen<PlaybackStateDto>('playback:state', (pb) => {
@@ -378,11 +451,28 @@ class AppStore {
 		});
 	}
 
+	async softRefresh(showSpinner = true) {
+		if (!this.loggedIn || !isTauriRuntime() || this.refreshing) return;
+		this.lastBgSyncAt = Date.now();
+		if (showSpinner) this.refreshing = true;
+		try {
+			await invoke('refresh_account_data');
+			await this.refreshActiveRoute();
+		} catch (err) {
+			if (showSpinner) this.showToast(String(err));
+		} finally {
+			if (showSpinner) this.refreshing = false;
+		}
+	}
+
 	async navigate(route: RouteId) {
 		this.activeRoute = route;
 		this.nowOpen = false;
 		this.albumDetail = null;
 		await this.refreshActiveRoute();
+		if (this.loggedIn && Date.now() - this.lastBgSyncAt > 15_000) {
+			void this.softRefresh(false);
+		}
 	}
 
 	async openAlbumDirect(al: AlbumDto, fromRoute: 'home' | 'browse', fallbackScope = 'all') {

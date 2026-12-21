@@ -296,8 +296,9 @@
 				<div class="accounts-block">
 					<div class="chart-head">
 						<h2>{app.isEnglish ? 'Accounts' : 'Akun'}</h2>
-						<button class="mono-link" onclick={() => (app.showAddAccount = true)}>
-							+ {app.isEnglish ? 'Add' : 'Tambah'}
+						<button class="btn-secondary" style="height: 30px; padding: 0 12px; font-size: 11.5px;" onclick={() => (app.showAddAccount = true)}>
+							<Icon name="add" size={14} />
+							{app.isEnglish ? 'Add account' : 'Tambah akun'}
 						</button>
 					</div>
 

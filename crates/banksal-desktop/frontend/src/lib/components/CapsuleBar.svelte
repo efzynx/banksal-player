@@ -21,7 +21,7 @@
 	class:sidebar-expanded={app.sidebarExpanded}
 >
 	<div class="capsule">
-		<button class="track-info" onclick={() => (app.nowOpen = true)}>
+		<button class="track-info" onclick={() => app.openNowPlaying()}>
 			<div class="art">
 				{#if imgSrc}
 					<img src={imgSrc} alt={title} loading="lazy" />
@@ -133,8 +133,9 @@
 	}
 	:global([data-neumorphism="true"]) .capsule {
 		box-shadow:
-			12px 14px 32px var(--neu-raise-shadow),
-			-4px -4px 14px var(--neu-raise-hi),
+			0 4px 12px rgba(0, 0, 0, 0.2),
+			8px 12px 32px var(--neu-raise-shadow),
+			-4px -4px 16px var(--neu-raise-hi),
 			inset 0 1px 0 var(--neu-rim);
 	}
 	.track-info {
