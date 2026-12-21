@@ -58,6 +58,7 @@ fn main() -> anyhow::Result<()> {
             let tray_state = setup_state.clone();
             let bg_enabled = { setup_state.lock().unwrap().settings.background_playback };
             let tray = TrayController::spawn(
+                app_handle.clone(),
                 &rt,
                 TraySnapshot {
                     playing: false,
