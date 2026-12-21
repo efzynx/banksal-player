@@ -35,11 +35,23 @@ jobs:
             artifact: banksal-player-windows-x86_64.exe
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux audio & GUI dependencies
+      - name: Install Linux audio & Tauri WebKitGTK dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Build & verify SvelteKit desktop UI
+        run: |
+          pnpm --dir crates/banksal-desktop/frontend install --frozen-lockfile
+          pnpm --dir crates/banksal-desktop/frontend check
+          pnpm --dir crates/banksal-desktop/frontend test
+          pnpm --dir crates/banksal-desktop/frontend build
       - name: Build release binary
         run: cargo build --release -p banksal-desktop
       - name: Stage artifact

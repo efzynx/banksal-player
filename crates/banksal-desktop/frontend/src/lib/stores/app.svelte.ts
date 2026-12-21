@@ -1,0 +1,464 @@
+import { invoke, isTauriRuntime, listen } from '$lib/api/tauri';
+import type {
+	AlbumDetailDto,
+	AlbumDto,
+	AppSettings,
+	AudioPipelineDto,
+	BootstrapDto,
+	CacheInfoDto,
+	CollectionsDataDto,
+	DownloadQueueItemDto,
+	HomeDataDto,
+	OfflineDataDto,
+	PlaybackStateDto,
+	PlaybackTickDto,
+	ProfileDataDto,
+	SettingsDataDto,
+	TrackDto,
+	TrackInspectDto,
+	UploadProgressDto,
+	VaultDataDto,
+	VaultQuotaDto
+} from '$lib/types/ipc';
+
+export type RouteId = 'home' | 'browse' | 'collections' | 'vault' | 'offline' | 'settings' | 'profile';
+
+const DEFAULT_PIPELINE: AudioPipelineDto = {
+	audio_pipeline_text: 'Siap · Menunggu aliran audio',
+	bp_reason_text: 'Nonaktif — menggunakan mixer audio OS',
+	bit_perfect_active: false,
+	app_volume_enabled: false,
+	active_output_label: 'Shared · Default Output',
+	src_rate: '—',
+	pcm_rate: '—',
+	resampler: 'Passthrough',
+	out_format: '—',
+	out_rate: '—',
+	out_channels: '2 ch',
+	volume_mode: 'Software Mixer',
+	replay_gain: 'Album',
+	buffer: '64 ms',
+	api: 'CPAL Shared',
+	os_mixer: 'Aktif (PipeWire / Mixer OS)'
+};
+
+const DEFAULT_PLAYBACK: PlaybackStateDto = {
+	current_track: null,
+	track_pos_str: '01.',
+	playing: false,
+	buffering: false,
+	progress: 0,
+	position_ms: 0,
+	duration_ms: 0,
+	time_elapsed: '00:00',
+	time_total: '00:00',
+	volume: 0.85,
+	muted: false,
+	shuffle: false,
+	repeat_on: false,
+	sleep_timer_label: '',
+	queue: [],
+	queue_index: null,
+	lyrics: [],
+	plain_lyrics: '',
+	lyrics_source: '',
+	active_lyric_index: -1,
+	lyric_offset_ms: 0
+};
+
+class AppStore {
+	ready = $state(false);
+	loggedIn = $state(false);
+	showAddAccount = $state(false);
+	serverUrl = $state('https://api.banksal.my.id');
+	activeRoute = $state<RouteId>('home');
+	nowOpen = $state(false);
+
+	// Sub-tabs
+	settingsTab = $state<'overview' | 'dsp' | 'playback'>('overview');
+	profileTab = $state<'overview' | 'edit'>('overview');
+	collectionsTab = $state<'playlists' | 'favorites' | 'history'>('playlists');
+	libraryTab = $state<'albums' | 'tracks'>('albums');
+	browseSearchSeed = $state('');
+
+	// Theme & i18n
+	isDark = $state(true);
+	isEnglish = $state(false);
+	colorScheme = $state('amber');
+	uiScalePct = $state(100);
+	reduceMotion = $state(false);
+	spinDisc = $state(true);
+	depthAura = $state(true);
+	showInspector = $state(true);
+	neumorphism = $state(
+		typeof window !== 'undefined' ? window.localStorage.getItem('banksal.neumorphism') !== 'false' : true
+	);
+	sidebarExpanded = $state(
+		typeof window !== 'undefined' ? window.localStorage.getItem('banksal.sidebarExpanded') === 'true' : false
+	);
+	turntableScale = $state(
+		typeof window !== 'undefined'
+			? Number(window.localStorage.getItem('banksal.turntableScale') || 100) || 100
+			: 100
+	);
+	playerTextScale = $state(
+		typeof window !== 'undefined'
+			? Number(window.localStorage.getItem('banksal.playerTextScale') || 100) || 100
+			: 100
+	);
+
+	// Active profile summary (for sidebar & header across all routes)
+	activeUsername = $state('');
+	activeDisplayName = $state('');
+	activeAvatarKey = $state('');
+
+	// Data snapshots
+	settings = $state<AppSettings | null>(null);
+	playback = $state<PlaybackStateDto>(DEFAULT_PLAYBACK);
+	pipeline = $state<AudioPipelineDto>(DEFAULT_PIPELINE);
+	vaultQuota = $state<VaultQuotaDto>({
+		used_bytes: 0,
+		quota_bytes: 0,
+		text: '0 / 1 GB · 0%',
+		pct: '0%',
+		ratio: 0,
+		track_count: 0
+	});
+	cacheInfo = $state<CacheInfoDto>({
+		cache_path: '',
+		usage_text: '0 berkas · 0.0 MB',
+		offline_summary: '0 berkas · 0.0 MB',
+		ratio: 0,
+		file_count: 0,
+		stream_cache_usage: '0 MB'
+	});
+
+	homeData = $state<HomeDataDto | null>(null);
+	albums = $state<AlbumDto[]>([]);
+	libraryTracks = $state<TrackDto[]>([]);
+	albumDetail = $state<AlbumDetailDto | null>(null);
+	collectionsData = $state<CollectionsDataDto | null>(null);
+	vaultData = $state<VaultDataDto | null>(null);
+	offlineData = $state<OfflineDataDto | null>(null);
+	settingsData = $state<SettingsDataDto | null>(null);
+	profileData = $state<ProfileDataDto | null>(null);
+
+	// Modals & notifications
+	albumReturnRoute = $state<'home' | 'browse'>('browse');
+	inspectModal = $state<TrackInspectDto | null>(null);
+	pipelineModalOpen = $state(false);
+	downloadPopupOpen = $state(false);
+	toastText = $state('');
+	uploadProgress = $state<UploadProgressDto | null>(null);
+	downloadQueue = $state<DownloadQueueItemDto[]>([]);
+	downloadingTracks = $state<Record<string, number>>({});
+	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+	applyDocumentTheme() {
+		if (typeof document === 'undefined') return;
+		const root = document.documentElement;
+		root.dataset.theme = this.isDark ? 'dark' : 'light';
+		root.dataset.scheme = this.colorScheme || 'amber';
+		root.dataset.reduceMotion = this.reduceMotion ? 'true' : 'false';
+		root.dataset.neumorphism = this.neumorphism ? 'true' : 'false';
+		root.style.setProperty('--ui-scale', String((this.uiScalePct || 100) / 100));
+	}
+
+	setNeumorphism(enabled: boolean) {
+		this.neumorphism = enabled;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('banksal.neumorphism', enabled ? 'true' : 'false');
+		}
+		this.applyDocumentTheme();
+	}
+
+	toggleSidebar() {
+		this.sidebarExpanded = !this.sidebarExpanded;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('banksal.sidebarExpanded', this.sidebarExpanded ? 'true' : 'false');
+		}
+	}
+
+	setTurntableScale(pct: number) {
+		const clamped = Math.max(70, Math.min(160, Math.round(pct)));
+		this.turntableScale = clamped;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('banksal.turntableScale', String(clamped));
+		}
+	}
+
+	setPlayerTextScale(pct: number) {
+		const clamped = Math.max(75, Math.min(150, Math.round(pct)));
+		this.playerTextScale = clamped;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('banksal.playerTextScale', String(clamped));
+		}
+	}
+
+	isCurrentTrack(trackId: string): boolean {
+		return !!trackId && this.playback.current_track?.id === trackId;
+	}
+
+	isCurrentAlbum(albumName: string, artistName: string): boolean {
+		const cur = this.playback.current_track;
+		if (!cur || !albumName) return false;
+		const sameAlbum = cur.album.trim().toLowerCase() === albumName.trim().toLowerCase();
+		if (!sameAlbum) return false;
+		if (!artistName) return true;
+		return cur.artist.trim().toLowerCase() === artistName.trim().toLowerCase();
+	}
+
+	async openArtistInBrowse(artist: string) {
+		this.nowOpen = false;
+		this.albumDetail = null;
+		this.libraryTab = 'tracks';
+		this.browseSearchSeed = artist.trim();
+		this.activeRoute = 'browse';
+		if (this.loggedIn && isTauriRuntime()) {
+			try {
+				const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
+					scope: 'all',
+					query: artist.trim(),
+					sortMode: 'default',
+					hiResOnly: false
+				});
+				this.albums = al;
+				this.libraryTracks = tr;
+			} catch (err) {
+				this.showToast(String(err));
+			}
+		}
+	}
+
+	syncProfileMeta(data: ProfileDataDto | null) {
+		if (!data) return;
+		this.activeUsername = data.user?.username || data.username || this.activeUsername;
+		this.activeDisplayName = data.username || data.user?.display || this.activeDisplayName;
+		this.activeAvatarKey = data.has_avatar ? data.avatar_cache_key : '';
+	}
+
+	applyBootstrap(boot: BootstrapDto) {
+		this.loggedIn = boot.logged_in;
+		this.serverUrl = boot.server_url;
+		this.activeUsername = boot.active_username || '';
+		this.activeDisplayName = boot.active_display_name || boot.active_username || '';
+		this.activeAvatarKey = boot.active_avatar_key || '';
+		this.isEnglish = boot.is_english;
+		this.isDark = boot.is_dark;
+		this.settings = boot.settings;
+		this.colorScheme = boot.settings.color_scheme || 'amber';
+		this.uiScalePct = boot.settings.ui_scale_pct || 100;
+		this.reduceMotion = boot.settings.reduce_motion;
+		this.spinDisc = boot.settings.spin_disc;
+		this.depthAura = boot.settings.depth_aura;
+		this.showInspector = boot.settings.browse_queue_inspector;
+		this.playback = boot.playback;
+		this.pipeline = boot.pipeline;
+		this.vaultQuota = boot.vault_quota;
+		this.cacheInfo = boot.cache_info;
+		this.applyDocumentTheme();
+		this.ready = true;
+	}
+
+	showToast(msg: string) {
+		this.toastText = msg;
+		if (this.toastTimer) clearTimeout(this.toastTimer);
+		this.toastTimer = setTimeout(() => {
+			this.toastText = '';
+		}, 4200);
+	}
+
+	dismissToast() {
+		this.toastText = '';
+		if (this.toastTimer) clearTimeout(this.toastTimer);
+	}
+
+	async init() {
+		this.applyDocumentTheme();
+		if (!isTauriRuntime()) {
+			this.ready = true;
+			return;
+		}
+		try {
+			const boot = await invoke<BootstrapDto>('get_bootstrap');
+			this.applyBootstrap(boot);
+			if (boot.logged_in) {
+				await this.refreshActiveRoute();
+			}
+		} catch (err) {
+			this.ready = true;
+			this.showToast(String(err));
+		}
+
+		await listen<PlaybackTickDto>('playback:tick', (tick) => {
+			this.playback.playing = tick.playing;
+			this.playback.buffering = tick.buffering;
+			this.playback.progress = tick.progress;
+			this.playback.position_ms = tick.position_ms;
+			this.playback.duration_ms = tick.duration_ms;
+			this.playback.time_elapsed = tick.time_elapsed;
+			this.playback.time_total = tick.time_total;
+			this.playback.active_lyric_index = tick.active_lyric_index;
+			this.playback.sleep_timer_label = tick.sleep_timer_label;
+			this.pipeline.bit_perfect_active = tick.bit_perfect_active;
+		});
+
+		await listen<PlaybackStateDto>('playback:state', (pb) => {
+			this.playback = pb;
+		});
+
+		await listen<AudioPipelineDto>('pipeline:update', (pipe) => {
+			this.pipeline = pipe;
+		});
+
+		await listen<string>('status:toast', (msg) => {
+			this.showToast(msg);
+		});
+
+		await listen<UploadProgressDto>('vault:upload-progress', (prog) => {
+			this.uploadProgress = prog;
+			if (prog.done) {
+				setTimeout(() => {
+					if (this.uploadProgress?.file_name === prog.file_name && this.uploadProgress?.done) {
+						this.uploadProgress = null;
+					}
+				}, 2500);
+			}
+		});
+
+		await listen<DownloadQueueItemDto[]>('offline:download-queue', (jobs) => {
+			this.applyDownloadQueue(jobs);
+		});
+
+		await listen('data:refreshed', () => {
+			void this.refreshActiveRoute();
+		});
+	}
+
+	async navigate(route: RouteId) {
+		this.activeRoute = route;
+		this.nowOpen = false;
+		this.albumDetail = null;
+		await this.refreshActiveRoute();
+	}
+
+	async openAlbumDirect(al: AlbumDto, fromRoute: 'home' | 'browse', fallbackScope = 'all') {
+		this.albumReturnRoute = fromRoute;
+		this.nowOpen = false;
+		this.albumDetail = {
+			title: al.album,
+			artist: al.artist,
+			meta: '',
+			scope: al.scope || fallbackScope,
+			cover_hash: al.cover_hash,
+			tracks: []
+		};
+		this.activeRoute = 'browse';
+		try {
+			const detail = await invoke<AlbumDetailDto>('open_album_detail', {
+				albumName: al.album,
+				artistName: al.artist,
+				scope: al.scope || fallbackScope,
+				coverHash: al.cover_hash
+			});
+			if (this.albumDetail?.title === al.album && this.albumDetail?.artist === al.artist) {
+				this.albumDetail = detail;
+			}
+		} catch (err) {
+			this.showToast(String(err));
+		}
+	}
+
+	async closeAlbumDetail() {
+		this.albumDetail = null;
+		if (this.albumReturnRoute === 'home') {
+			this.activeRoute = 'home';
+		} else if (this.albums.length === 0 && this.libraryTracks.length === 0) {
+			await this.refreshActiveRoute();
+		}
+	}
+
+	async refreshActiveRoute() {
+		if (!this.loggedIn || !isTauriRuntime()) return;
+		try {
+			switch (this.activeRoute) {
+				case 'home':
+					this.homeData = await invoke<HomeDataDto>('get_home_data');
+					break;
+				case 'browse': {
+					const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
+						scope: 'all',
+						query: '',
+						sortMode: 'default',
+						hiResOnly: false
+					});
+					this.albums = al;
+					this.libraryTracks = tr;
+					break;
+				}
+				case 'collections':
+					this.collectionsData = await invoke<CollectionsDataDto>('get_collections_data');
+					break;
+				case 'vault':
+					this.vaultData = await invoke<VaultDataDto>('get_vault_data', {});
+					if (this.vaultData) this.vaultQuota = this.vaultData.quota;
+					break;
+				case 'offline':
+					this.offlineData = await invoke<OfflineDataDto>('get_offline_data', {});
+					if (this.offlineData) this.cacheInfo = this.offlineData.cache_info;
+					break;
+				case 'settings':
+					this.settingsData = await invoke<SettingsDataDto>('get_settings_data');
+					break;
+				case 'profile':
+					this.profileData = await invoke<ProfileDataDto>('get_profile_data');
+					if (this.profileData) {
+						this.vaultQuota = this.profileData.vault_quota;
+						this.syncProfileMeta(this.profileData);
+					}
+					break;
+			}
+		} catch (err) {
+			this.showToast(String(err));
+		}
+	}
+
+	async toggleTheme() {
+		const next = this.isDark ? 'light' : 'dark';
+		this.isDark = next === 'dark';
+		this.applyDocumentTheme();
+		if (isTauriRuntime()) {
+			this.settingsData = await invoke<SettingsDataDto>('update_ui_settings', {
+				patch: { theme: next }
+			});
+			this.settings = this.settingsData.settings;
+		}
+	}
+
+	applyDownloadQueue(jobs: DownloadQueueItemDto[]) {
+		this.downloadQueue = jobs;
+		const map: Record<string, number> = {};
+		for (const j of jobs) {
+			if (j.status === 'downloading' || j.status === 'queued') {
+				map[j.track_id] = j.ratio;
+			}
+		}
+		this.downloadingTracks = map;
+		if (jobs.length === 0) {
+			this.downloadPopupOpen = false;
+		}
+	}
+
+	async openTrackInspector(trackId?: string) {
+		if (!isTauriRuntime()) return;
+		try {
+			this.inspectModal = await invoke<TrackInspectDto>('inspect_track', {
+				trackId: trackId ?? null
+			});
+		} catch (err) {
+			this.showToast(String(err));
+		}
+	}
+}
+
+export const app = new AppStore();
