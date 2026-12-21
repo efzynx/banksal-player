@@ -88,6 +88,7 @@ struct PlaybackState {
     shuffle_on: bool,
     shuffle_order: Vec<usize>,
     repeat_on: bool,
+    repeat_mode: String,
     generation: u64,
     last_ended_gen: Option<u64>,
     released_resume_pos_ms: Option<u64>,
@@ -174,6 +175,7 @@ struct PlayerStatePayload {
     queue_index: i32,
     shuffle_on: bool,
     repeat_on: bool,
+    repeat_mode: String,
     volume: f32,
     muted: bool,
     current_cached: bool,
@@ -642,14 +644,18 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                     let mut pb = core.playback.lock().unwrap();
                     if !pb.queue.is_empty() && pb.preloaded_for_gen != Some(pb.generation) {
                         let cur = pb.queue_index.unwrap_or(0).min(pb.queue.len() - 1);
-                        let nxt = resolve_next_queue_index(
-                            pb.queue.len(),
-                            cur,
-                            1,
-                            pb.shuffle_on,
-                            pb.repeat_on,
-                            &pb.shuffle_order,
-                        );
+                        let nxt = if pb.repeat_mode == "one" {
+                            Some(cur)
+                        } else {
+                            resolve_next_queue_index(
+                                pb.queue.len(),
+                                cur,
+                                1,
+                                pb.shuffle_on,
+                                pb.repeat_on,
+                                &pb.shuffle_order,
+                            )
+                        };
                         pb.preloaded_for_gen = Some(pb.generation);
                         if let Some(idx) = nxt {
                             pb.preloaded_next_idx = Some(idx);
@@ -685,22 +691,26 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
             }
 
             // 3. Auto-advance standar bila lagu berakhir (mis. sample rate berubah atau gapless nonaktif)
-            let should_advance = {
+            let end_delta: Option<isize> = {
                 let mut pb = core.playback.lock().unwrap();
                 if pb.queue.is_empty() || pb.queue_index.is_none() {
-                    false
+                    None
                 } else {
                     let snap = core.audio.snapshot();
                     if snap.status == PlaybackStatus::Ended && pb.last_ended_gen != Some(pb.generation) {
                         pb.last_ended_gen = Some(pb.generation);
-                        true
+                        if pb.repeat_mode == "one" {
+                            Some(0)
+                        } else {
+                            Some(1)
+                        }
                     } else {
-                        false
+                        None
                     }
                 }
             };
-            if should_advance {
-                let _ = advance_queue(&core, 1, 0);
+            if let Some(d) = end_delta {
+                let _ = advance_queue(&core, d, 0);
             }
             }
         });
@@ -1036,6 +1046,11 @@ fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
         queue_index: pb.queue_index.map(|i| i as i32).unwrap_or(-1),
         shuffle_on: pb.shuffle_on,
         repeat_on: pb.repeat_on,
+        repeat_mode: if pb.repeat_mode.is_empty() {
+            if pb.repeat_on { "all".to_string() } else { "off".to_string() }
+        } else {
+            pb.repeat_mode.clone()
+        },
         volume: settings.volume,
         muted: settings.muted,
         current_cached,
@@ -1346,19 +1361,31 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
         track_id.to_string()
     };
 
+    let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
+
+    let expected_dur_ms = meta_track
+        .as_ref()
+        .map(|t| if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 })
+        .unwrap_or(0);
+
     // Jika mode Auto, cek cache SQLite terlebih dulu (menghormati sumber pilihan manual user sebelumnya).
+    let mut fallback_payload: Option<LyricsPayload> = None;
     if is_auto {
         if let Ok(Some((lines, text, source))) = core.store.get_cached_lyrics(&cache_key) {
             let lines = banksal_core::lyrics::clean_lyric_lines(lines);
             let text = banksal_core::lyrics::clean_plain_lyrics(&text);
-            if !lines.is_empty() || !text.is_empty() {
-                return ok_json(LyricsPayload { lines, text, source });
+            let plausible = banksal_core::lyrics::lyrics_duration_plausible(&lines, expected_dur_ms);
+            if plausible && (!lines.is_empty() || !text.is_empty()) {
+                if banksal_core::lyrics::has_word_timing(&lines) || !auto_enabled {
+                    return ok_json(LyricsPayload { lines, text, source });
+                }
+                fallback_payload = Some(LyricsPayload { lines, text, source });
             }
         }
     }
 
     // Mode Server eksplisit atau fallback Auto ke lirik lokal / server BANKSAL
-    if is_auto || prov == "server" {
+    if (is_auto && fallback_payload.is_none()) || prov == "server" {
         if let Some(raw_path) = track_id.strip_prefix("local::") {
             let p = PathBuf::from(raw_path);
             if let Some((lines, text)) = banksal_core::local_music::read_local_track_lyrics(&p) {
@@ -1367,8 +1394,20 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
                 if !lines.is_empty() || !text.is_empty() {
                     if prov == "server" {
                         let _ = core.store.save_cached_lyrics(&cache_key, "Lokal", &lines, &text);
+                        return ok_json(LyricsPayload {
+                            lines,
+                            text,
+                            source: "Lokal".to_string(),
+                        });
                     }
-                    return ok_json(LyricsPayload {
+                    if banksal_core::lyrics::has_word_timing(&lines) || !auto_enabled {
+                        return ok_json(LyricsPayload {
+                            lines,
+                            text,
+                            source: "Lokal".to_string(),
+                        });
+                    }
+                    fallback_payload = Some(LyricsPayload {
                         lines,
                         text,
                         source: "Lokal".to_string(),
@@ -1382,8 +1421,20 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
                 if !lines.is_empty() || !text.is_empty() {
                     if prov == "server" {
                         let _ = core.store.save_cached_lyrics(&cache_key, "Server", &lines, &text);
+                        return ok_json(LyricsPayload {
+                            lines,
+                            text,
+                            source: "Server".to_string(),
+                        });
                     }
-                    return ok_json(LyricsPayload {
+                    if banksal_core::lyrics::has_word_timing(&lines) || !auto_enabled {
+                        return ok_json(LyricsPayload {
+                            lines,
+                            text,
+                            source: "Server".to_string(),
+                        });
+                    }
+                    fallback_payload = Some(LyricsPayload {
                         lines,
                         text,
                         source: "Server".to_string(),
@@ -1401,15 +1452,19 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
     }
 
     // Pencarian daring (Auto jika aktif di setelan, atau provider manual yang diminta pengguna)
-    let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
     if !is_auto || auto_enabled {
         if let Some(t) = meta_track {
             let dur = if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 };
-            if let Some(fetched) = core.rt.block_on(
-                banksal_core::lyrics::fetch_lyrics_from_provider(
+            let online = if is_auto && fallback_payload.is_some() {
+                core.rt.block_on(banksal_core::lyrics::fetch_word_synced_lyrics(
+                    &t.title, &t.artist, &t.album, dur,
+                ))
+            } else {
+                core.rt.block_on(banksal_core::lyrics::fetch_lyrics_from_provider(
                     &prov, &t.title, &t.artist, &t.album, dur,
-                ),
-            ) {
+                ))
+            };
+            if let Some(fetched) = online {
                 let lines = banksal_core::lyrics::clean_lyric_lines(fetched.lines);
                 let text = banksal_core::lyrics::clean_plain_lyrics(&fetched.text);
                 if !lines.is_empty() || !text.is_empty() {
@@ -1427,6 +1482,10 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
                 }
             }
         }
+    }
+
+    if let Some(fb) = fallback_payload {
+        return ok_json(fb);
     }
 
     ok_json(LyricsPayload {
@@ -1761,19 +1820,29 @@ pub fn op_set_shuffle(on: bool) -> String {
 }
 
 pub fn op_set_repeat(on: bool) -> String {
+    op_set_repeat_mode(if on { "all" } else { "off" })
+}
+
+pub fn op_set_repeat_mode(mode: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let norm = match mode.trim().to_ascii_lowercase().as_str() {
+        "one" | "single" | "track" => "one",
+        "all" | "queue" | "true" => "all",
+        _ => "off",
+    };
     {
         let mut pb = core.playback.lock().unwrap();
-        pb.repeat_on = on;
+        pb.repeat_mode = norm.to_string();
+        pb.repeat_on = norm != "off";
         pb.preloaded_for_gen = None;
         pb.preloaded_next_idx = None;
     }
     core.audio.clear_next();
     save_session_now(&core, None);
-    ok_json(on)
+    ok_json(norm.to_string())
 }
 
 pub fn op_get_player_state() -> String {
@@ -3305,6 +3374,16 @@ mod android_jni {
         on: jboolean,
     ) -> jstring {
         ret_str(&env, op_set_repeat(on != 0))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetRepeatMode(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        mode: JString<'_>,
+    ) -> jstring {
+        let m = jstr(&mut env, mode);
+        ret_str(&env, op_set_repeat_mode(&m))
     }
 
     #[unsafe(no_mangle)]
