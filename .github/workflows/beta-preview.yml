@@ -400,10 +400,20 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - name: Build SvelteKit desktop frontend
+        run: |
+          pnpm --dir crates/banksal-desktop/frontend install --frozen-lockfile
+          pnpm --dir crates/banksal-desktop/frontend build
       - name: Stamp application version into Cargo.toml
         shell: python3 {0}
         run: |

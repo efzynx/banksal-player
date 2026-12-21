@@ -189,6 +189,11 @@ pub fn play_current_queue_track(
         st.audio.clear_next();
         st.save_playback_session();
 
+        if st.shuffle_on && !st.queue.is_empty() && st.shuffle_order.len() != st.queue.len() {
+            let cur = st.queue_index.unwrap_or(0);
+            st.shuffle_order = build_shuffle_order(st.queue.len(), cur);
+        }
+
         let next_trk = st.queue_index.and_then(|cur| {
             resolve_next_queue_index(
                 st.queue.len(),
@@ -219,7 +224,7 @@ pub fn play_current_queue_track(
             st.account_id.clone(),
             st.settings.remember_track_position,
             st.settings.auto_lyrics_enabled,
-            st.settings.gapless_playback,
+            st.settings.gapless_playback && !st.sleep_end_of_track,
             next_trk,
         )
     };
@@ -340,7 +345,7 @@ pub fn play_current_queue_track(
                         };
                         let still_same = {
                             let st = state_clone.lock().unwrap();
-                            st.playback_gen.load(Ordering::SeqCst) == gen
+                            st.playback_gen.load(Ordering::SeqCst) == gen && !st.sleep_end_of_track
                         };
                         if still_same {
                             if let Some(ni) = next_input {
@@ -521,10 +526,16 @@ pub fn toggle_play_or_resume(app: &AppHandle, state: &Arc<Mutex<AppState>>) {
         let st = state.lock().unwrap();
         let snap = st.audio.snapshot();
         match snap.status {
-            PlaybackStatus::Playing | PlaybackStatus::Loading => {
+            PlaybackStatus::Playing => {
                 st.audio.pause();
                 st.save_playback_session();
                 3 // paused
+            }
+            PlaybackStatus::Loading => {
+                st.playback_gen.fetch_add(1, Ordering::SeqCst);
+                st.audio.stop();
+                st.save_playback_session();
+                3 // cancelled pending load
             }
             PlaybackStatus::Paused => {
                 st.audio.resume();
@@ -565,6 +576,9 @@ pub fn advance_queue(app: &AppHandle, state: &Arc<Mutex<AppState>>, delta: isize
             return;
         }
         let cur = st.queue_index.unwrap_or(0);
+        if st.shuffle_on && st.shuffle_order.len() != st.queue.len() {
+            st.shuffle_order = build_shuffle_order(st.queue.len(), cur);
+        }
         let next = resolve_next_queue_index(
             st.queue.len(),
             cur,
@@ -604,7 +618,12 @@ pub fn handle_os_media_cmd(app: &AppHandle, state: &Arc<Mutex<AppState>>, cmd: O
         }
         OsMediaCmd::Pause => {
             let st = state.lock().unwrap();
-            st.audio.pause();
+            if st.audio.snapshot().status == PlaybackStatus::Loading {
+                st.playback_gen.fetch_add(1, Ordering::SeqCst);
+                st.audio.stop();
+            } else {
+                st.audio.pause();
+            }
             st.save_playback_session();
             drop(st);
             emit_playback_state_with_playing(app, state, Some(false));
@@ -614,6 +633,8 @@ pub fn handle_os_media_cmd(app: &AppHandle, state: &Arc<Mutex<AppState>>, cmd: O
         OsMediaCmd::Previous => advance_queue(app, state, -1),
         OsMediaCmd::Stop => {
             let st = state.lock().unwrap();
+            st.playback_gen.fetch_add(1, Ordering::SeqCst);
+            st.audio.clear_next();
             st.audio.stop();
             st.save_playback_session();
             drop(st);
@@ -705,7 +726,18 @@ pub fn spawn_playback_tick_loop(app: AppHandle, state: Arc<Mutex<AppState>>) {
                 let g_count = st.audio.gapless_transitions();
                 if g_count > st.last_gapless_transitions {
                     st.last_gapless_transitions = g_count;
-                    if let Some(cur) = st.queue_index {
+                    if st.sleep_end_of_track {
+                        st.sleep_end_of_track = false;
+                        st.sleep_label.clear();
+                        st.playback_gen.fetch_add(1, Ordering::SeqCst);
+                        st.audio.clear_next();
+                        st.audio.stop();
+                        sleep_triggered = true;
+                        should_emit_full = true;
+                    } else if let Some(cur) = st.queue_index {
+                        if st.shuffle_on && st.shuffle_order.len() != st.queue.len() && !st.queue.is_empty() {
+                            st.shuffle_order = build_shuffle_order(st.queue.len(), cur);
+                        }
                         if let Some(ni) = resolve_next_queue_index(
                             st.queue.len(),
                             cur,

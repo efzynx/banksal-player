@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use banksal_core::{
     eq::parse_autoeq_txt, local_music::scan_local_music_with_options, normalize_tier,
-    AudioEngine, BanksalClient, OutputDeviceProfile, PlayerTrack, SavedAccount, ThemeMode,
-    TrackMetaOverride,
+    AudioEngine, BanksalClient, OutputDeviceProfile, PlaybackStatus, PlayerTrack, SavedAccount,
+    ThemeMode, TrackMetaOverride,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
@@ -115,15 +115,29 @@ async fn sync_account_data(
             st.playlists = pls.playlists;
         }
         if let Ok(hist) = hist_res {
-            st.stats_capped = hist.history.len() >= 200;
             st.history_tracks = hist.history.iter().map(|i| i.track.clone()).collect();
             st.history_items = hist.history;
         }
-        if let Ok(Some(stats)) = stats_res {
-            st.top_song_tracks = stats.top_songs.iter().map(|s| s.track.clone()).collect();
-            st.top_song_counts = stats.top_songs.iter().map(|s| s.plays.max(0) as usize).collect();
-            st.stats_capped = stats.history_capped;
-            st.profile_stats = Some(stats);
+        match stats_res {
+            Ok(Some(stats)) => {
+                st.top_song_tracks = stats.top_songs.iter().map(|s| s.track.clone()).collect();
+                st.top_song_counts = stats.top_songs.iter().map(|s| s.plays.max(0) as usize).collect();
+                st.stats_from_history_fallback = false;
+                st.stats_capped = stats.history_capped;
+                st.profile_stats = Some(stats);
+            }
+            Ok(None) => {
+                // Endpoint /api/v1/me/stats returned HTTP 404/405: fall back to history with capped marker
+                st.profile_stats = None;
+                st.stats_from_history_fallback = true;
+                st.stats_capped = st.history_items.len() >= 200;
+                let computed = crate::state::compute_listening_stats(&st.history_items);
+                st.top_song_tracks = computed.top_songs.iter().map(|(t, _)| t.clone()).collect();
+                st.top_song_counts = computed.top_songs.iter().map(|(_, c)| *c).collect();
+            }
+            Err(err) => {
+                tracing::warn!("sync_account_data: /api/v1/me/stats failed: {err}");
+            }
         }
         if let Ok(q) = quota_res {
             st.vault_quota = q;
@@ -143,6 +157,11 @@ async fn sync_account_data(
                     st.queue = sess.queue;
                     st.queue_index = Some(idx);
                     st.shuffle_on = sess.shuffle_on;
+                    if sess.shuffle_on {
+                        st.shuffle_order = build_shuffle_order(st.queue.len(), idx);
+                    } else {
+                        st.shuffle_order.clear();
+                    }
                     st.repeat_on = sess.repeat_on;
                 }
             }
@@ -300,6 +319,7 @@ pub async fn login_credentials(
     {
         let mut st = state.lock().unwrap();
         st.reset_playback_state();
+        st.clear_account_data();
         st.store
             .upsert_account(acct.clone(), true)
             .map_err(|e| e.to_string())?;
@@ -347,6 +367,7 @@ pub async fn login_token(
     {
         let mut st = state.lock().unwrap();
         st.reset_playback_state();
+        st.clear_account_data();
         st.store
             .upsert_account(acct.clone(), true)
             .map_err(|e| e.to_string())?;
@@ -380,21 +401,7 @@ pub async fn logout(
             let _ = st.store.remove_account(&aid);
         }
         let c = st.client.take();
-        st.profile = None;
-        st.avatar_bytes = None;
-        st.avatar_cache_key.clear();
-        st.vault_tracks.clear();
-        st.vault_selected.clear();
-        st.albums.clear();
-        st.library_tracks.clear();
-        st.detail_tracks.clear();
-        st.collection_tracks.clear();
-        st.favorite_tracks.clear();
-        st.history_tracks.clear();
-        st.history_items.clear();
-        st.home_hires_tracks.clear();
-        st.playlists.clear();
-        st.profile_stats = None;
+        st.clear_account_data();
         st.account_id.clear();
         (c, aid)
     };
@@ -427,9 +434,7 @@ pub async fn switch_account(
         st.download_cancels.clear();
         st.download_jobs.clear();
         st.download_tracks.clear();
-        st.vault_tracks.clear();
-        st.vault_selected.clear();
-        st.profile_stats = None;
+        st.clear_account_data();
         st.store
             .switch_active_account(&account_id)
             .map_err(|e| e.to_string())?
@@ -508,8 +513,7 @@ pub async fn load_library(
         }
     }
 
-    let st = state.lock().unwrap();
-    let cur_id = st.current_track().map(|t| t.id.as_str()).unwrap_or("");
+    let mut st = state.lock().unwrap();
     let q_low = query.trim().to_ascii_lowercase();
 
     let mut albums = if scope == "local" {
@@ -560,7 +564,14 @@ pub async fn load_library(
         _ => {}
     }
 
-    Ok((st.build_album_dtos(&albums), st.build_track_dtos(&tracks, cur_id)))
+    st.displayed_library_tracks = tracks.clone();
+    let cur_id = st
+        .current_track()
+        .map(|t| t.id.clone())
+        .unwrap_or_default();
+    let album_dtos = st.build_album_dtos(&albums);
+    let track_dtos = st.build_track_dtos(&tracks, &cur_id);
+    Ok((album_dtos, track_dtos))
 }
 
 #[tauri::command]
@@ -701,7 +712,9 @@ pub fn play_track_in_list(
                 return play_queue_index(app, state, index);
             }
             _ => {
-                if st.active_scope == "local" {
+                if !st.displayed_library_tracks.is_empty() {
+                    st.displayed_library_tracks.clone()
+                } else if st.active_scope == "local" {
                     st.local_tracks.clone()
                 } else {
                     st.library_tracks.clone()
@@ -971,6 +984,7 @@ pub fn set_sleep_timer(
         if end_of_track {
             st.sleep_deadline = None;
             st.sleep_end_of_track = true;
+            st.audio.clear_next();
             st.sleep_label = if st.is_english() {
                 "End of track".to_string()
             } else {
@@ -2052,7 +2066,7 @@ pub fn select_device(
     state: State<'_, SharedState>,
     device: String,
 ) -> Result<SettingsDataDto, String> {
-    {
+    let reopen_pos = {
         let mut st = state.lock().unwrap();
         let pref = if device == "Default Output" || device.trim().is_empty() {
             st.settings.output_device.clear();
@@ -2061,10 +2075,24 @@ pub fn select_device(
             st.settings.output_device = device.clone();
             Some(device)
         };
-        st.audio.set_preferred_device(pref);
+        st.audio.set_preferred_device(pref.clone());
+        st.audio
+            .reconfigure_output(pref, st.settings.exclusive_bit_perfect);
         let _ = st.store.save_settings(&st.settings);
+        let snap = st.audio.snapshot();
+        if matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
+            && st.current_track().is_some()
+        {
+            Some(snap.position_ms)
+        } else {
+            None
+        }
+    };
+    if let Some(pos_ms) = reopen_pos {
+        play_current_queue_track(&app, state.inner(), pos_ms);
+    } else {
+        emit_playback_state(&app, state.inner());
     }
-    emit_playback_state(&app, state.inner());
     get_settings_data(state)
 }
 
@@ -2074,13 +2102,32 @@ pub fn select_dac(
     state: State<'_, SharedState>,
     hw_id: String,
 ) -> Result<SettingsDataDto, String> {
-    {
+    let reopen_pos = {
         let mut st = state.lock().unwrap();
         st.settings.direct_dac_device = hw_id.clone();
         st.audio.set_direct_dac_device(&hw_id);
+        let pref = if st.settings.output_device.trim().is_empty() {
+            None
+        } else {
+            Some(st.settings.output_device.clone())
+        };
+        st.audio
+            .reconfigure_output(pref, st.settings.exclusive_bit_perfect);
         let _ = st.store.save_settings(&st.settings);
+        let snap = st.audio.snapshot();
+        if matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
+            && st.current_track().is_some()
+        {
+            Some(snap.position_ms)
+        } else {
+            None
+        }
+    };
+    if let Some(pos_ms) = reopen_pos {
+        play_current_queue_track(&app, state.inner(), pos_ms);
+    } else {
+        emit_playback_state(&app, state.inner());
     }
-    emit_playback_state(&app, state.inner());
     get_settings_data(state)
 }
 
@@ -2406,6 +2453,7 @@ pub async fn refresh_stats(
         cli.list_history(200),
         cli.vault_quota(),
     );
+    let mut stats_err: Option<String> = None;
     {
         let mut st = state.lock().unwrap();
         if let Ok(u) = prof_res {
@@ -2413,19 +2461,36 @@ pub async fn refresh_stats(
             st.profile = Some(u);
         }
         if let Ok(hist) = hist_res {
-            st.stats_capped = hist.history.len() >= 200;
             st.history_tracks = hist.history.iter().map(|i| i.track.clone()).collect();
             st.history_items = hist.history;
         }
-        if let Ok(Some(stats)) = stats_res {
-            st.top_song_tracks = stats.top_songs.iter().map(|s| s.track.clone()).collect();
-            st.top_song_counts = stats.top_songs.iter().map(|s| s.plays.max(0) as usize).collect();
-            st.stats_capped = stats.history_capped;
-            st.profile_stats = Some(stats);
+        match stats_res {
+            Ok(Some(stats)) => {
+                st.top_song_tracks = stats.top_songs.iter().map(|s| s.track.clone()).collect();
+                st.top_song_counts = stats.top_songs.iter().map(|s| s.plays.max(0) as usize).collect();
+                st.stats_from_history_fallback = false;
+                st.stats_capped = stats.history_capped;
+                st.profile_stats = Some(stats);
+            }
+            Ok(None) => {
+                st.profile_stats = None;
+                st.stats_from_history_fallback = true;
+                st.stats_capped = st.history_items.len() >= 200;
+                let computed = crate::state::compute_listening_stats(&st.history_items);
+                st.top_song_tracks = computed.top_songs.iter().map(|(t, _)| t.clone()).collect();
+                st.top_song_counts = computed.top_songs.iter().map(|(_, c)| *c).collect();
+            }
+            Err(err) => {
+                tracing::warn!("refresh_stats: /api/v1/me/stats failed: {err}");
+                stats_err = Some(format!("Gagal memuat statistik server: {err}"));
+            }
         }
         if let Ok(q) = quota_res {
             st.vault_quota = q;
         }
+    }
+    if let Some(msg) = stats_err {
+        emit_toast(&app, msg);
     }
     let _ = app.emit("data:refreshed", ());
     get_profile_data(state)

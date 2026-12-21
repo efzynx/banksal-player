@@ -823,14 +823,14 @@
 								<button
 									class="hard-key"
 									class:active={app.playback.sleep_timer_label.includes('15')}
-									onclick={() => invoke('start_sleep_timer', { minutes: 15, endOfTrack: false })}
+									onclick={() => invoke('set_sleep_timer', { minutes: 15, endOfTrack: false })}
 								>
 									15
 								</button>
 								<button
 									class="hard-key"
 									class:active={app.playback.sleep_timer_label.includes('30')}
-									onclick={() => invoke('start_sleep_timer', { minutes: 30, endOfTrack: false })}
+									onclick={() => invoke('set_sleep_timer', { minutes: 30, endOfTrack: false })}
 								>
 									30
 								</button>
@@ -838,14 +838,14 @@
 									class="hard-key"
 									class:active={app.playback.sleep_timer_label.toLowerCase().includes('akhir') ||
 										app.playback.sleep_timer_label.toLowerCase().includes('end')}
-									onclick={() => invoke('start_sleep_timer', { minutes: 0, endOfTrack: true })}
+									onclick={() => invoke('set_sleep_timer', { minutes: null, endOfTrack: true })}
 								>
 									{app.isEnglish ? 'End' : 'Akhir'}
 								</button>
 								<button
 									class="hard-key"
 									class:active={!app.playback.sleep_timer_label}
-									onclick={() => invoke('cancel_sleep_timer')}
+									onclick={() => invoke('set_sleep_timer', { minutes: 0, endOfTrack: false })}
 								>
 									{t('off', app.isEnglish)}
 								</button>

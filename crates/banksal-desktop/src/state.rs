@@ -72,6 +72,7 @@ pub struct AppState {
 
     pub albums: Vec<AlbumSummary>,
     pub library_tracks: Vec<PlayerTrack>,
+    pub displayed_library_tracks: Vec<PlayerTrack>,
     pub local_tracks: Vec<PlayerTrack>,
     pub local_albums: Vec<AlbumSummary>,
     pub local_folder: String,
@@ -96,6 +97,7 @@ pub struct AppState {
     pub offline_expanded_artists: HashSet<String>,
     pub offline_expanded_albums: HashSet<String>,
     pub profile_stats: Option<ProfileStatsResponse>,
+    pub stats_from_history_fallback: bool,
     pub stats_capped: bool,
     pub top_song_tracks: Vec<PlayerTrack>,
     pub top_song_counts: Vec<usize>,
@@ -207,6 +209,7 @@ impl AppState {
             sleep_label: String::new(),
             albums: Vec::new(),
             library_tracks: Vec::new(),
+            displayed_library_tracks: Vec::new(),
             local_tracks: Vec::new(),
             local_albums: Vec::new(),
             local_folder: default_local,
@@ -231,6 +234,7 @@ impl AppState {
             offline_expanded_artists: HashSet::new(),
             offline_expanded_albums: HashSet::new(),
             profile_stats: None,
+            stats_from_history_fallback: false,
             stats_capped: false,
             top_song_tracks: Vec::new(),
             top_song_counts: Vec::new(),
@@ -304,6 +308,10 @@ impl AppState {
     }
 
     pub fn reset_playback_state(&mut self) {
+        self.playback_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.last_ended_gen = None;
+        self.audio.clear_next();
         self.audio.stop_and_release_sync();
         self.queue.clear();
         self.queue_index = None;
@@ -319,6 +327,33 @@ impl AppState {
         if let Some(ref mut media) = self.media {
             media.set_playback(PlaybackStatus::Stopped, 0);
         }
+    }
+
+    pub fn clear_account_data(&mut self) {
+        self.profile = None;
+        self.avatar_bytes = None;
+        self.avatar_cache_key.clear();
+        self.user_can_download = true;
+        self.vault_tracks.clear();
+        self.vault_quota = VaultQuota::default();
+        self.vault_selected.clear();
+        self.albums.clear();
+        self.library_tracks.clear();
+        self.displayed_library_tracks.clear();
+        self.detail_tracks.clear();
+        self.collection_tracks.clear();
+        self.favorite_tracks.clear();
+        self.history_tracks.clear();
+        self.history_items.clear();
+        self.home_hires_tracks.clear();
+        self.playlists.clear();
+        self.selected_playlist_id.clear();
+        self.selected_playlist_name.clear();
+        self.profile_stats = None;
+        self.stats_from_history_fallback = false;
+        self.stats_capped = false;
+        self.top_song_tracks.clear();
+        self.top_song_counts.clear();
     }
 
     pub fn recompute_home_hires(&mut self) {
@@ -681,7 +716,35 @@ impl AppState {
             };
         }
 
-        // Fallback dari history lokal bila endpoint /me/stats tidak tersedia
+        // Fallback dari history lokal HANYA jika server mengembalikan HTTP 404/405 untuk /api/v1/me/stats
+        if !self.stats_from_history_fallback {
+            return ListeningStatsDto {
+                total_plays: "0x".to_string(),
+                total_sub: if is_en {
+                    "0 unique tracks".to_string()
+                } else {
+                    "0 lagu unik".to_string()
+                },
+                listen_time: "0m".to_string(),
+                listen_sub: if is_en {
+                    "0 unique artists".to_string()
+                } else {
+                    "0 artis unik".to_string()
+                },
+                hires_pct: "0%".to_string(),
+                hires_sub: "Lossless".to_string(),
+                top_album: "—".to_string(),
+                top_album_sub: if is_en {
+                    "No data yet".to_string()
+                } else {
+                    "Belum ada data".to_string()
+                },
+                history_capped: false,
+                top_artists: Vec::new(),
+                top_songs: Vec::new(),
+            };
+        }
+
         let computed = compute_listening_stats(&self.history_items);
         let max_artist_plays = computed
             .top_artists

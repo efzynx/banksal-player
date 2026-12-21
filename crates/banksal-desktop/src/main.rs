@@ -36,9 +36,12 @@ fn main() -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(shared_state)
-        .register_uri_scheme_protocol("banksal-cover", move |_ctx, req| {
-            protocol::handle_cover_protocol(proto_state.clone(), req)
-        })
+        .register_asynchronous_uri_scheme_protocol(
+            "banksal-cover",
+            move |_ctx, req, responder| {
+                protocol::handle_cover_protocol_async(proto_state.clone(), req, responder);
+            },
+        )
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let win = app.get_webview_window("main");

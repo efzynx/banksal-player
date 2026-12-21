@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use tauri::http::{header, Response, StatusCode};
+use tauri::UriSchemeResponder;
 
 use crate::state::AppState;
 
@@ -17,52 +18,72 @@ fn detect_mime(bytes: &[u8]) -> &'static str {
 }
 
 /// Menangani custom protocol `banksal-cover://localhost/cover/{hash}` dan
-/// `banksal-cover://localhost/avatar/{key}` langsung dari cache disk/memori Rust.
-pub fn handle_cover_protocol(
+/// `banksal-cover://localhost/avatar/{key}` secara asinkron tanpa memblokir thread WebView.
+pub fn handle_cover_protocol_async(
     state: Arc<Mutex<AppState>>,
     request: tauri::http::Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
+    responder: UriSchemeResponder,
+) {
     let path = request.uri().path().trim_start_matches('/');
     let mut parts = path.splitn(2, '/');
-    let kind = parts.next().unwrap_or_default();
+    let kind = parts.next().unwrap_or_default().to_string();
     let raw_key = parts.next().unwrap_or_default();
-    let key = raw_key.split('?').next().unwrap_or(raw_key).trim();
+    let key = raw_key.split('?').next().unwrap_or(raw_key).trim().to_string();
 
     if key.is_empty() {
-        return empty_not_found();
+        responder.respond(empty_not_found());
+        return;
     }
 
-    match kind {
+    match kind.as_str() {
         "cover" => {
-            // 1. Cek cache disk SQLite/filesystem terlebih dahulu
             let (store, client, rt) = {
                 let st = state.lock().unwrap();
                 (st.store.clone(), st.client.clone(), st.rt.clone())
             };
 
-            if let Ok(Some(cached_path)) = store.read_or_write_cover(key, None) {
-                if let Ok(bytes) = std::fs::read(&cached_path) {
-                    if !bytes.is_empty() {
-                        return image_response(bytes);
-                    }
-                }
-            }
+            rt.spawn(async move {
+                // 1. Cek cache disk lokal di thread blocking pool agar tidak menahan thread UI/async
+                let store_read = store.clone();
+                let key_read = key.clone();
+                let cached = tokio::task::spawn_blocking(move || {
+                    store_read
+                        .read_or_write_cover(&key_read, None)
+                        .ok()
+                        .flatten()
+                        .and_then(|p| std::fs::read(&p).ok())
+                        .filter(|b| !b.is_empty())
+                })
+                .await
+                .ok()
+                .flatten();
 
-            // 2. Jika belum ada di cache lokal, unduh dari server BANKSAL lalu cache ke disk
-            if let Some(cli) = client {
-                let hash_owned = key.to_string();
-                let fetched = rt.block_on(async move { cli.fetch_cover_bytes(&hash_owned).await });
-                if let Ok(bytes) = fetched {
-                    if !bytes.is_empty() {
-                        let _ = store.read_or_write_cover(key, Some(&bytes));
-                        return image_response(bytes);
+                if let Some(bytes) = cached {
+                    responder.respond(image_response(bytes));
+                    return;
+                }
+
+                // 2. Jika belum ada di cache lokal, unduh secara paralel tanpa memblokir WebView
+                if let Some(cli) = client {
+                    if let Ok(bytes) = cli.fetch_cover_bytes(&key).await {
+                        if !bytes.is_empty() {
+                            let bytes_save = bytes.clone();
+                            let store_save = store.clone();
+                            let key_save = key.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = store_save.read_or_write_cover(&key_save, Some(&bytes_save));
+                            })
+                            .await;
+                            responder.respond(image_response(bytes));
+                            return;
+                        }
                     }
                 }
-            }
-            empty_not_found()
+                responder.respond(empty_not_found());
+            });
         }
         "avatar" => {
-            let (mem_bytes, store) = {
+            let (mem_bytes, store, rt) = {
                 let st = state.lock().unwrap();
                 let by_acct = st
                     .account_avatar_keys
@@ -77,23 +98,34 @@ pub fn handle_cover_protocol(
                 } else {
                     None
                 };
-                (direct, st.store.clone())
+                (direct, st.store.clone(), st.rt.clone())
             };
             if let Some(bytes) = mem_bytes {
                 if !bytes.is_empty() {
-                    return image_response(bytes);
+                    responder.respond(image_response(bytes));
+                    return;
                 }
             }
-            if let Ok(Some(cached_path)) = store.read_or_write_cover(key, None) {
-                if let Ok(bytes) = std::fs::read(&cached_path) {
-                    if !bytes.is_empty() {
-                        return image_response(bytes);
-                    }
+            rt.spawn(async move {
+                let cached = tokio::task::spawn_blocking(move || {
+                    store
+                        .read_or_write_cover(&key, None)
+                        .ok()
+                        .flatten()
+                        .and_then(|p| std::fs::read(&p).ok())
+                        .filter(|b| !b.is_empty())
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(bytes) = cached {
+                    responder.respond(image_response(bytes));
+                } else {
+                    responder.respond(empty_not_found());
                 }
-            }
-            empty_not_found()
+            });
         }
-        _ => empty_not_found(),
+        _ => responder.respond(empty_not_found()),
     }
 }
 

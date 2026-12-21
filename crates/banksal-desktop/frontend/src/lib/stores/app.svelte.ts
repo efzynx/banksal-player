@@ -79,7 +79,12 @@ class AppStore {
 	profileTab = $state<'overview' | 'edit'>('overview');
 	collectionsTab = $state<'playlists' | 'favorites' | 'history'>('playlists');
 	libraryTab = $state<'albums' | 'tracks'>('albums');
+	browseScope = $state<string>('all');
+	browseQuery = $state<string>('');
+	browseSort = $state<'default' | 'title' | 'artist' | 'quality'>('default');
+	browseHiResOnly = $state<boolean>(false);
 	browseSearchSeed = $state('');
+	private browseReqSeq = 0;
 
 	// Theme & i18n
 	isDark = $state(true);
@@ -223,26 +228,40 @@ class AppStore {
 		return cur.artist.trim().toLowerCase() === artistName.trim().toLowerCase();
 	}
 
+	async loadBrowseLibrary() {
+		if (!this.loggedIn || !isTauriRuntime()) return;
+		const reqId = ++this.browseReqSeq;
+		const scope = this.browseScope;
+		const query = this.browseQuery;
+		const sortMode = this.browseSort;
+		const hiResOnly = this.browseHiResOnly;
+		try {
+			const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
+				scope,
+				query,
+				sortMode,
+				hiResOnly
+			});
+			if (reqId !== this.browseReqSeq) return;
+			this.albums = al;
+			this.libraryTracks = tr;
+		} catch (err) {
+			if (reqId === this.browseReqSeq) {
+				this.showToast(String(err));
+			}
+		}
+	}
+
 	async openArtistInBrowse(artist: string) {
 		this.nowOpen = false;
 		this.albumDetail = null;
 		this.libraryTab = 'tracks';
-		this.browseSearchSeed = artist.trim();
+		this.browseScope = 'all';
+		this.browseQuery = artist.trim();
+		this.browseSort = 'default';
+		this.browseHiResOnly = false;
 		this.activeRoute = 'browse';
-		if (this.loggedIn && isTauriRuntime()) {
-			try {
-				const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
-					scope: 'all',
-					query: artist.trim(),
-					sortMode: 'default',
-					hiResOnly: false
-				});
-				this.albums = al;
-				this.libraryTracks = tr;
-			} catch (err) {
-				this.showToast(String(err));
-			}
-		}
+		await this.loadBrowseLibrary();
 	}
 
 	syncProfileMeta(data: ProfileDataDto | null) {
@@ -300,6 +319,12 @@ class AppStore {
 		try {
 			const boot = await invoke<BootstrapDto>('get_bootstrap');
 			this.applyBootstrap(boot);
+			try {
+				const existingDownloads = await invoke<DownloadQueueItemDto[]>('get_download_queue');
+				this.applyDownloadQueue(existingDownloads);
+			} catch {
+				// Ignore if download queue is unavailable
+			}
 			if (boot.logged_in) {
 				await this.refreshActiveRoute();
 			}
@@ -403,17 +428,9 @@ class AppStore {
 				case 'home':
 					this.homeData = await invoke<HomeDataDto>('get_home_data');
 					break;
-				case 'browse': {
-					const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
-						scope: 'all',
-						query: '',
-						sortMode: 'default',
-						hiResOnly: false
-					});
-					this.albums = al;
-					this.libraryTracks = tr;
+				case 'browse':
+					await this.loadBrowseLibrary();
 					break;
-				}
 				case 'collections':
 					this.collectionsData = await invoke<CollectionsDataDto>('get_collections_data');
 					break;

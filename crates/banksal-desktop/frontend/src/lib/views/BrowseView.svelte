@@ -8,15 +8,13 @@
 	import { t } from '$lib/i18n/strings';
 	import type { AlbumDto, TrackDto } from '$lib/types/ipc';
 
-	let scope = $state('all');
-	let searchQuery = $state('');
-	let sortMode = $state<'default' | 'title' | 'artist' | 'quality'>('default');
-	let hiResOnly = $state(false);
+	let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	$effect(() => {
 		if (app.browseSearchSeed) {
-			searchQuery = app.browseSearchSeed;
+			app.browseQuery = app.browseSearchSeed;
 			app.browseSearchSeed = '';
+			void app.loadBrowseLibrary();
 		}
 	});
 
@@ -28,31 +26,32 @@
 	]);
 
 	let activeSortLabel = $derived(
-		`${t('sort', app.isEnglish)}: ${sortOptions.find((o) => o.value === sortMode)?.label ?? sortMode}`
+		`${t('sort', app.isEnglish)}: ${sortOptions.find((o) => o.value === app.browseSort)?.label ?? app.browseSort}`
 	);
 
-	async function reloadLibrary() {
-		try {
-			const [al, tr] = await invoke<[AlbumDto[], TrackDto[]]>('load_library', {
-				scope,
-				query: searchQuery,
-				sortMode,
-				hiResOnly
-			});
-			app.albums = al;
-			app.libraryTracks = tr;
-		} catch (err) {
-			app.showToast(String(err));
+	function reloadLibraryImmediate() {
+		if (searchTimer) {
+			clearTimeout(searchTimer);
+			searchTimer = null;
 		}
+		void app.loadBrowseLibrary();
+	}
+
+	function scheduleSearchReload() {
+		if (searchTimer) clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => {
+			searchTimer = null;
+			void app.loadBrowseLibrary();
+		}, 160);
 	}
 
 	function openAlbum(al: AlbumDto) {
-		void app.openAlbumDirect(al, 'browse', scope);
+		void app.openAlbumDirect(al, 'browse', app.browseScope);
 	}
 
 	function selectSort(next: string) {
-		sortMode = next as 'default' | 'title' | 'artist' | 'quality';
-		void reloadLibrary();
+		app.browseSort = next as 'default' | 'title' | 'artist' | 'quality';
+		reloadLibraryImmediate();
 	}
 </script>
 
@@ -67,10 +66,10 @@
 						<Icon name="search" size={15} color="var(--soft)" />
 						<input
 							type="text"
-							bind:value={searchQuery}
+							bind:value={app.browseQuery}
 							placeholder={t('search_tracks_ph', app.isEnglish)}
-							onkeydown={(e) => e.key === 'Enter' && reloadLibrary()}
-							oninput={() => reloadLibrary()}
+							onkeydown={(e) => e.key === 'Enter' && reloadLibraryImmediate()}
+							oninput={scheduleSearchReload}
 						/>
 					</div>
 					<button class="btn-secondary" onclick={() => app.navigate('offline')}>
@@ -94,10 +93,10 @@
 					{#each [['all', t('all', app.isEnglish)], ['local', t('local', app.isEnglish)], ['global', 'Global'], ['personal', 'Vault']] as [sc, lbl]}
 						<button
 							class="chip"
-							class:active={scope === sc}
+							class:active={app.browseScope === sc}
 							onclick={() => {
-								scope = sc;
-								void reloadLibrary();
+								app.browseScope = sc;
+								reloadLibraryImmediate();
 							}}
 						>
 							{lbl}
@@ -127,7 +126,7 @@
 						variant="chip"
 						align="right"
 						options={sortOptions}
-						value={sortMode}
+						value={app.browseSort}
 						displayLabel={activeSortLabel}
 						minMenuWidth={210}
 						onchange={selectSort}
@@ -135,10 +134,10 @@
 					/>
 					<button
 						class="chip"
-						class:active={hiResOnly}
+						class:active={app.browseHiResOnly}
 						onclick={() => {
-							hiResOnly = !hiResOnly;
-							void reloadLibrary();
+							app.browseHiResOnly = !app.browseHiResOnly;
+							reloadLibraryImmediate();
 						}}
 					>
 						<Icon name="graphic_eq" size={13} />

@@ -13,6 +13,7 @@
 	let avatarPath = $state('');
 	let currentPassword = $state('');
 	let newPassword = $state('');
+	let syncedUserKey = $state('');
 
 	let data = $derived(app.profileData);
 	let avSrc = $derived(data?.has_avatar ? avatarUrl(data.avatar_cache_key) : null);
@@ -24,10 +25,16 @@
 	let vaultPct = $derived(data?.vault_quota.pct ?? app.vaultQuota.pct ?? '0%');
 
 	$effect(() => {
-		if (data?.user) {
-			if (!displayName) displayName = data.user.display || data.user.username;
-			if (!email) email = data.user.email || '';
-			if (!bio) bio = data.user.bio || '';
+		const u = data?.user;
+		const key = u ? `${u.id}:${u.username}` : '';
+		if (key !== syncedUserKey) {
+			syncedUserKey = key;
+			displayName = u ? u.display || u.username : '';
+			email = u?.email || '';
+			bio = u?.bio || '';
+			avatarPath = '';
+			currentPassword = '';
+			newPassword = '';
 		}
 	});
 
