@@ -525,6 +525,14 @@ pub struct TokenCreatedResponse {
     pub plain: String,
 }
 
+fn default_ui_style() -> String {
+    if cfg!(target_os = "android") {
+        "default".to_string()
+    } else {
+        "neumorphism".to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -568,6 +576,8 @@ pub struct AppSettings {
     pub language: String,
     pub auto_lyrics_enabled: bool,
     pub color_scheme: String,
+    #[serde(default = "default_ui_style")]
+    pub ui_style: String,
     pub cover_glow_enabled: bool,
     pub eq_enabled: bool,
     pub eq_preset: String,
@@ -629,6 +639,7 @@ impl Default for AppSettings {
             language: "system".to_string(),
             auto_lyrics_enabled: true,
             color_scheme: "amber".to_string(),
+            ui_style: default_ui_style(),
             cover_glow_enabled: true,
             eq_enabled: false,
             eq_preset: "flat".to_string(),

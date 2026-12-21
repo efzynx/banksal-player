@@ -2318,6 +2318,14 @@ pub fn update_ui_settings(
         if let Some(cs) = patch.color_scheme {
             st.settings.color_scheme = cs;
         }
+        if let Some(style) = patch.ui_style {
+            let norm = style.trim().to_ascii_lowercase();
+            st.settings.ui_style = if norm.is_empty() {
+                "default".to_string()
+            } else {
+                norm
+            };
+        }
         if let Some(lang) = patch.language {
             st.settings.language = lang;
         }

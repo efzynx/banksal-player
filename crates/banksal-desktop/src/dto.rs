@@ -384,6 +384,7 @@ pub struct DspSettingsPatch {
 pub struct UiSettingsPatch {
     pub theme: Option<String>,
     pub color_scheme: Option<String>,
+    pub ui_style: Option<String>,
     pub language: Option<String>,
     pub ui_scale_pct: Option<u32>,
     pub spin_disc: Option<bool>,

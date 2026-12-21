@@ -221,6 +221,8 @@ interface BanksalStrings {
     val depthAuraTitle: String
     val depthAuraSub: String
     val colorSchemeLabel: String
+    val uiStyleLabel: String
+    val uiStyleHint: String
     val coverGlowTitle: String
     val coverGlowSub: String
     val reduceMotionTitle: String
@@ -557,6 +559,8 @@ val IndonesianStrings = object : BanksalStrings {
     override val depthAuraTitle: String = "Latar aura adaptif"
     override val depthAuraSub: String = "Kilau warna lembut di bagian atas pemutar layar penuh."
     override val colorSchemeLabel: String = "Skema Warna"
+    override val uiStyleLabel: String = "Gaya Tampilan"
+    override val uiStyleHint: String = "Pilih gaya permukaan antarmuka aplikasi. Gaya lainnya dapat ditambahkan di pembaruan berikutnya."
     override val coverGlowTitle: String = "Cahaya warna sampul album"
     override val coverGlowSub: String = "Gradasi lembut di bawah sampul lagu mengikuti warna dominan sampul album."
     override val reduceMotionTitle: String = "Kurangi animasi"
@@ -889,6 +893,8 @@ val EnglishStrings = object : BanksalStrings {
     override val depthAuraTitle: String = "Adaptive aura backdrop"
     override val depthAuraSub: String = "Subtle tinted glow at the top of the full-screen player."
     override val colorSchemeLabel: String = "Color Scheme"
+    override val uiStyleLabel: String = "UI Style"
+    override val uiStyleHint: String = "Choose the app surface style. Additional visual styles will be added here in future updates."
     override val coverGlowTitle: String = "Dynamic album cover glow"
     override val coverGlowSub: String = "Soft ambient gradient beneath the album artwork matching the cover's dominant color."
     override val reduceMotionTitle: String = "Reduce motion"

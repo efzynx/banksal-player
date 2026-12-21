@@ -124,6 +124,7 @@ data class AppSettings(
     val language: String = "system",
     @SerialName("auto_lyrics_enabled") val autoLyricsEnabled: Boolean = true,
     @SerialName("color_scheme") val colorScheme: String = "amber",
+    @SerialName("ui_style") val uiStyle: String = "default",
     @SerialName("cover_glow_enabled") val coverGlowEnabled: Boolean = true,
     @SerialName("eq_enabled") val eqEnabled: Boolean = false,
     @SerialName("eq_preset") val eqPreset: String = "flat",

@@ -23,7 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Eject
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -85,7 +89,9 @@ import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.SettingSwitchRow
 import id.banksal.player.ui.components.SettingsCategoryRow
 import id.banksal.player.ui.theme.AvailableColorSchemes
+import id.banksal.player.ui.theme.AvailableUiStyles
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.neuRecessed
 
 @Composable
 fun SettingsScreen(
@@ -1466,6 +1472,111 @@ private fun SettingsAppearancePage(
                 color = c.soft,
                 fontSize = 11.5.sp,
             )
+            HorizontalDivider(color = c.border)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(str.uiStyleLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                var styleMenuOpen by remember { mutableStateOf(false) }
+                val activeStyleMeta = AvailableUiStyles.firstOrNull {
+                    it.id.equals(s.uiStyle, ignoreCase = true)
+                } ?: AvailableUiStyles.first()
+                val triggerMod = if (BanksalTheme.isNeumorphism) {
+                    Modifier
+                        .fillMaxWidth()
+                        .neuRecessed(
+                            cornerRadius = 13.dp,
+                            backgroundColor = c.lowest,
+                            shadowColor = c.neuRecessShadow,
+                            highlightColor = c.neuRecessHighlight,
+                            borderColor = c.accentBorder,
+                        )
+                        .clip(RoundedCornerShape(13.dp))
+                        .clickable { styleMenuOpen = true }
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.lowest)
+                        .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
+                        .clickable { styleMenuOpen = true }
+                }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = triggerMod.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = if (str.isIndonesian) activeStyleMeta.labelId else activeStyleMeta.labelEn,
+                                color = c.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (str.isIndonesian) activeStyleMeta.descId else activeStyleMeta.descEn,
+                                color = c.soft,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = styleMenuOpen,
+                        onDismissRequest = { styleMenuOpen = false },
+                        containerColor = c.high,
+                    ) {
+                        AvailableUiStyles.forEach { style ->
+                            val isSelected = style.id.equals(activeStyleMeta.id, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (str.isIndonesian) style.labelId else style.labelEn,
+                                            color = if (isSelected) c.accent else c.ink,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (str.isIndonesian) style.descId else style.descEn,
+                                            color = c.soft,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    styleMenuOpen = false
+                                    onUpdateSettings { it.copy(uiStyle = style.id) }
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = str.uiStyleHint,
+                    color = c.soft,
+                    fontSize = 11.5.sp,
+                )
+            }
             HorizontalDivider(color = c.border)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(str.colorSchemeLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

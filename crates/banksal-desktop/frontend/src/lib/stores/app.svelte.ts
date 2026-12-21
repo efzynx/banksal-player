@@ -90,9 +90,17 @@ class AppStore {
 	spinDisc = $state(true);
 	depthAura = $state(true);
 	showInspector = $state(true);
-	neumorphism = $state(
-		typeof window !== 'undefined' ? window.localStorage.getItem('banksal.neumorphism') !== 'false' : true
+	uiStyle = $state<string>(
+		typeof window !== 'undefined'
+			? window.localStorage.getItem('banksal.uiStyle') ||
+					(window.localStorage.getItem('banksal.neumorphism') === 'false'
+						? 'default'
+						: 'neumorphism')
+			: 'neumorphism'
 	);
+	get neumorphism(): boolean {
+		return this.uiStyle === 'neumorphism';
+	}
 	sidebarExpanded = $state(
 		typeof window !== 'undefined' ? window.localStorage.getItem('banksal.sidebarExpanded') === 'true' : false
 	);
@@ -160,16 +168,23 @@ class AppStore {
 		root.dataset.theme = this.isDark ? 'dark' : 'light';
 		root.dataset.scheme = this.colorScheme || 'amber';
 		root.dataset.reduceMotion = this.reduceMotion ? 'true' : 'false';
-		root.dataset.neumorphism = this.neumorphism ? 'true' : 'false';
+		root.dataset.uiStyle = this.uiStyle || 'default';
+		root.dataset.neumorphism = this.uiStyle === 'neumorphism' ? 'true' : 'false';
 		root.style.setProperty('--ui-scale', String((this.uiScalePct || 100) / 100));
 	}
 
-	setNeumorphism(enabled: boolean) {
-		this.neumorphism = enabled;
+	setUiStyle(style: string) {
+		const norm = (style || 'default').trim().toLowerCase();
+		this.uiStyle = norm;
 		if (typeof window !== 'undefined') {
-			window.localStorage.setItem('banksal.neumorphism', enabled ? 'true' : 'false');
+			window.localStorage.setItem('banksal.uiStyle', norm);
+			window.localStorage.setItem('banksal.neumorphism', norm === 'neumorphism' ? 'true' : 'false');
 		}
 		this.applyDocumentTheme();
+	}
+
+	setNeumorphism(enabled: boolean) {
+		this.setUiStyle(enabled ? 'neumorphism' : 'default');
 	}
 
 	toggleSidebar() {
@@ -247,6 +262,9 @@ class AppStore {
 		this.isDark = boot.is_dark;
 		this.settings = boot.settings;
 		this.colorScheme = boot.settings.color_scheme || 'amber';
+		if (boot.settings.ui_style) {
+			this.setUiStyle(boot.settings.ui_style);
+		}
 		this.uiScalePct = boot.settings.ui_scale_pct || 100;
 		this.reduceMotion = boot.settings.reduce_motion;
 		this.spinDisc = boot.settings.spin_disc;

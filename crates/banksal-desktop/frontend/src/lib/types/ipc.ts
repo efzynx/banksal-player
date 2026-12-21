@@ -30,6 +30,7 @@ export interface AppSettings {
 	language: string;
 	auto_lyrics_enabled: boolean;
 	color_scheme: 'amber' | 'emerald' | 'cobalt' | 'rose' | 'monochrome' | string;
+	ui_style?: 'default' | 'neumorphism' | string;
 	eq_enabled: boolean;
 	eq_preset: string;
 	eq_preamp_db: number;

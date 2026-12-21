@@ -11,18 +11,18 @@
 
 	let activeSec = $state<ConsoleSection>('01');
 	let autoeqPath = $state('');
+	let scrollEl = $state<HTMLDivElement | null>(null);
+	let sec01El = $state<HTMLDivElement | null>(null);
+	let sec02El = $state<HTMLDivElement | null>(null);
+	let sec03El = $state<HTMLDivElement | null>(null);
+	let sec04El = $state<HTMLDivElement | null>(null);
+	let lockSpyUntil = 0;
 
 	const EQ_LABELS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
 
 	let sd = $derived(app.settingsData);
 	let s = $derived(sd?.settings ?? app.settings);
 	let bands = $derived(s?.eq_bands?.length === 10 ? s.eq_bands : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-
-	// Keep console section synced if user navigated via Pipeline pill
-	$effect(() => {
-		if (app.settingsTab === 'dsp') activeSec = '03';
-		else if (app.settingsTab === 'playback') activeSec = '03';
-	});
 
 	const navSections = $derived<{ id: ConsoleSection; label: string; angle: number }[]>([
 		{ id: '01', label: 'Audio', angle: 0 },
@@ -55,6 +55,20 @@
 
 	let vaultRatio = $derived(Math.max(0, Math.min(1, app.vaultQuota.ratio || 0)));
 	let vaultPct = $derived(Math.round(vaultRatio * 100));
+
+	let uiStyleOptions = $derived<DropdownOption[]>([
+		{
+			value: 'default',
+			label: t('style_default', app.isEnglish),
+			subtitle: t('style_default_sub', app.isEnglish)
+		},
+		{
+			value: 'neumorphism',
+			label: t('style_neumorphism', app.isEnglish),
+			subtitle: t('style_neumorphism_sub', app.isEnglish),
+			badge: 'HI-FI'
+		}
+	]);
 
 	let outputOptions = $derived.by<DropdownOption[]>(() => {
 		const opts: DropdownOption[] = [
@@ -156,12 +170,69 @@
 		s?.channel_mode === 'mono' ? 2 : s?.channel_mode === 'stereo' ? 1 : 0
 	);
 
+	function getSectionElement(id: ConsoleSection): HTMLDivElement | null {
+		if (id === '01') return sec01El;
+		if (id === '02') return sec02El;
+		if (id === '03') return sec03El;
+		return sec04El;
+	}
+
+	function scrollToSection(id: ConsoleSection) {
+		activeSec = id;
+		app.settingsTab = 'overview';
+		const target = getSectionElement(id);
+		if (!scrollEl || !target) return;
+		lockSpyUntil = Date.now() + 520;
+		const containerTop = scrollEl.getBoundingClientRect().top;
+		const targetTop = target.getBoundingClientRect().top;
+		const nextTop = Math.max(0, scrollEl.scrollTop + (targetTop - containerTop) - 24);
+		scrollEl.scrollTo({ top: nextTop, behavior: app.reduceMotion ? 'auto' : 'smooth' });
+	}
+
+	function handleScroll() {
+		if (!scrollEl || Date.now() < lockSpyUntil) return;
+		const { scrollTop, scrollHeight, clientHeight } = scrollEl;
+		// Snap to last section when near the bottom
+		if (scrollTop + clientHeight >= scrollHeight - 36) {
+			activeSec = '04';
+			return;
+		}
+		const containerTop = scrollEl.getBoundingClientRect().top;
+		const threshold = containerTop + Math.min(180, clientHeight * 0.28);
+		const pairs: [ConsoleSection, HTMLDivElement | null][] = [
+			['01', sec01El],
+			['02', sec02El],
+			['03', sec03El],
+			['04', sec04El]
+		];
+		let best: ConsoleSection = '01';
+		for (const [id, el] of pairs) {
+			if (!el) continue;
+			if (el.getBoundingClientRect().top <= threshold) {
+				best = id;
+			}
+		}
+		if (best !== activeSec) {
+			activeSec = best;
+		}
+	}
+
+	// Auto-scroll when deep-linked from Pipeline/DSP shortcut
+	$effect(() => {
+		if (app.settingsTab === 'dsp' || app.settingsTab === 'playback') {
+			requestAnimationFrame(() => scrollToSection('03'));
+		}
+	});
+
 	function applySettingsDto(next: SettingsDataDto) {
 		app.settingsData = next;
 		app.settings = next.settings;
 		app.pipeline = next.pipeline;
 		app.cacheInfo = next.cache_info;
 		app.colorScheme = next.settings.color_scheme || 'amber';
+		if (next.settings.ui_style) {
+			app.setUiStyle(next.settings.ui_style);
+		}
 		app.uiScalePct = next.settings.ui_scale_pct || 100;
 		app.reduceMotion = next.settings.reduce_motion;
 		app.spinDisc = next.settings.spin_disc;
@@ -180,6 +251,11 @@
 		} else if (val.startsWith('dev:')) {
 			applySettingsDto(await invoke<SettingsDataDto>('select_device', { device: val.slice(4) }));
 		}
+	}
+
+	async function handleSelectUiStyle(style: string) {
+		app.setUiStyle(style);
+		await patchUi({ ui_style: style });
 	}
 
 	async function patchAudio(patch: Record<string, unknown>) {
@@ -224,12 +300,12 @@
 
 	function cycleDial() {
 		const order: ConsoleSection[] = ['01', '02', '03', '04'];
-		activeSec = order[(order.indexOf(activeSec) + 1) % order.length];
-		app.settingsTab = 'overview';
+		const next = order[(order.indexOf(activeSec) + 1) % order.length];
+		scrollToSection(next);
 	}
 </script>
 
-<div class="console-page page-enter">
+<div class="console-page page-enter" bind:this={scrollEl} onscroll={handleScroll}>
 	<!-- Top Console Header (L01 / L02) -->
 	<header class="console-header">
 		<div class="title-group">
@@ -246,10 +322,10 @@
 	</header>
 
 	{#if s}
-		<!-- 3-Column Old-School Hi-Fi Console Body -->
+		<!-- 3-Column Old-School Hi-Fi Console Body with Sticky Floating Overlay Sub-Sidebar -->
 		<div class="console-grid">
-			<!-- Left Column: Rotary Selector Panel with Corner Screws -->
-			<aside class="selector-panel surface-card">
+			<!-- Left Column: Fixed-Size Adaptive Overlay Rotary Selector -->
+			<aside class="selector-panel surface-card" aria-label="Settings sections">
 				<span class="screw tl" aria-hidden="true"></span>
 				<span class="screw tr" aria-hidden="true"></span>
 				<span class="screw bl" aria-hidden="true"></span>
@@ -259,7 +335,7 @@
 					type="button"
 					class="rotary-dial"
 					onclick={cycleDial}
-					title={app.isEnglish ? 'Switch section' : 'Ganti bagian'}
+					title={app.isEnglish ? 'Cycle section' : 'Pindah bagian'}
 					aria-label="Rotary section selector"
 				>
 					{#each dialTicks as tk}
@@ -283,15 +359,12 @@
 					{#each navSections as sec, idx}
 						{@const isAct = activeSec === sec.id}
 						{#if idx > 0}
-							<div class="hairline"></div>
+							<div class="hairline nav-sep"></div>
 						{/if}
 						<button
 							class="index-row"
 							class:active={isAct}
-							onclick={() => {
-								activeSec = sec.id;
-								app.settingsTab = 'overview';
-							}}
+							onclick={() => scrollToSection(sec.id)}
 						>
 							<span class="idx-left">
 								<span class="idx-num">{sec.id}</span>
@@ -303,10 +376,10 @@
 				</nav>
 			</aside>
 
-			<!-- Center Column: Open Tactile Ledger -->
+			<!-- Center Column: Unified Continuous Scrollable Tactile Ledger -->
 			<section class="ledger-col">
-				{#if activeSec === '01'}
-					<!-- 01 · AUDIO & CONSOLE OVERVIEW (Exact L01 / L02 Hero Layout) -->
+				<!-- 01 · AUDIO & NADA -->
+				<div class="sec-anchor" id="settings-sec-01" bind:this={sec01El}>
 					<div class="sec-block">
 						<div class="sec-head">
 							<span class="sec-num">01</span>
@@ -357,16 +430,6 @@
 								ariaLabel="App volume"
 								onchange={(v) => patchAudio({ bit_perfect_app_volume: v })}
 							/>
-						</div>
-					</div>
-
-					<div class="hairline strong"></div>
-
-					<!-- 02 · NADA (3 Detent Control Boxes) -->
-					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">02</span>
-							<h2>{app.isEnglish ? 'Tone' : 'Nada'}</h2>
 						</div>
 
 						<div class="detents-grid">
@@ -437,137 +500,36 @@
 							</div>
 						</div>
 					</div>
+				</div>
 
-					<div class="hairline strong"></div>
+				<div class="hairline strong"></div>
 
-					<!-- 03 · PEMUTARAN (2-col Toggle Grid + Sleep Timer Hard Keys) -->
-					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">03</span>
-							<h2>{app.isEnglish ? 'Playback' : 'Pemutaran'}</h2>
-						</div>
-
-						<div class="toggle-2col">
-							<div class="toggle-col">
-								<div class="ledger-row">
-									<span class="row-lbl">{app.isEnglish ? 'Auto lyrics' : 'Lirik otomatis'}</span>
-									<ConsoleToggle
-										checked={s.auto_lyrics_enabled}
-										color="accent"
-										ariaLabel="Auto lyrics"
-										onchange={(v) => patchAudio({ auto_lyrics_enabled: v })}
-									/>
-								</div>
-								<div class="hairline"></div>
-								<div class="ledger-row">
-									<span class="row-lbl">Background</span>
-									<ConsoleToggle
-										checked={s.background_playback}
-										color="vault"
-										ariaLabel="Background playback"
-										onchange={(v) => patchAudio({ background_playback: v })}
-									/>
-								</div>
-							</div>
-
-							<div class="toggle-col">
-								<div class="ledger-row">
-									<span class="row-lbl">Crossfeed</span>
-									<ConsoleToggle
-										checked={s.crossfeed_enabled}
-										color="accent"
-										ariaLabel="Crossfeed"
-										onchange={(v) => patchDsp({ crossfeed_enabled: v })}
-									/>
-								</div>
-								<div class="hairline"></div>
-								<div class="ledger-row">
-									<span class="row-lbl">{app.isEnglish ? 'Reduce motion' : 'Kurangi gerak'}</span>
-									<ConsoleToggle
-										checked={s.reduce_motion}
-										color="accent"
-										ariaLabel="Reduce motion"
-										onchange={(v) => patchUi({ reduce_motion: v })}
-									/>
-								</div>
-							</div>
-						</div>
-
-						<div class="hairline"></div>
-
-						<div class="ledger-row">
-							<span class="row-lbl">Sleep timer</span>
-							<div class="hard-keys">
-								<button
-									class="hard-key"
-									class:active={app.playback.sleep_timer_label === '15m'}
-									onclick={() => invoke('set_sleep_timer', { minutes: 15, endOfTrack: false })}
-								>
-									15
-								</button>
-								<button
-									class="hard-key"
-									class:active={app.playback.sleep_timer_label === '30m'}
-									onclick={() => invoke('set_sleep_timer', { minutes: 30, endOfTrack: false })}
-								>
-									30
-								</button>
-								<button
-									class="hard-key"
-									class:active={app.playback.sleep_timer_label.toLowerCase().includes('end') ||
-										app.playback.sleep_timer_label.toLowerCase().includes('akhir')}
-									onclick={() => invoke('set_sleep_timer', { minutes: null, endOfTrack: true })}
-								>
-									{app.isEnglish ? 'End' : 'Akhir'}
-								</button>
-								<button
-									class="hard-key"
-									class:active={!app.playback.sleep_timer_label}
-									onclick={() => invoke('set_sleep_timer', { minutes: 0, endOfTrack: false })}
-								>
-									{t('off', app.isEnglish)}
-								</button>
-							</div>
-						</div>
-					</div>
-
-					<div class="hairline strong"></div>
-
-					<!-- 04 · PENYIMPANAN (Compact Action Ledger) -->
-					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">04</span>
-							<h2>{app.isEnglish ? 'Storage' : 'Penyimpanan'}</h2>
-						</div>
-
-						<div class="ledger-row">
-							<div class="storage-meta">
-								<span class="row-lbl">{t('local_cache', app.isEnglish)}</span>
-								<span class="mono-val">{app.cacheInfo.usage_text}</span>
-							</div>
-							<div class="hard-keys">
-								<button
-									class="hard-key destructive"
-									onclick={async () => {
-										await invoke('clear_offline_cache');
-										applySettingsDto(await invoke<SettingsDataDto>('get_settings_data'));
-									}}
-								>
-									{app.isEnglish ? 'Clear' : 'Hapus'}
-								</button>
-								<button class="hard-key" onclick={handleLogout}>
-									{t('sign_out', app.isEnglish)}
-								</button>
-							</div>
-						</div>
-					</div>
-				{:else if activeSec === '02'}
-					<!-- 02 · TAMPILAN / DISPLAY & LAYOUT -->
+				<!-- 02 · TAMPILAN, UI STYLE & MAIN PLAYER SIZING -->
+				<div class="sec-anchor" id="settings-sec-02" bind:this={sec02El}>
 					<div class="sec-block">
 						<div class="sec-head">
 							<span class="sec-num">02</span>
-							<h2>{t('theme_display', app.isEnglish)}</h2>
+							<h2>{app.isEnglish ? 'Display' : 'Tampilan'}</h2>
 						</div>
+
+						<div class="ledger-row">
+							<div class="row-stack">
+								<span class="row-lbl">{t('ui_style', app.isEnglish)}</span>
+								<span class="mono-lbl">{t('ui_style_sub', app.isEnglish)}</span>
+							</div>
+							<div class="style-dd-wrap">
+								<DropdownSelect
+									options={uiStyleOptions}
+									value={app.uiStyle}
+									leadingIcon="tune"
+									align="right"
+									minMenuWidth={260}
+									onchange={(v) => void handleSelectUiStyle(v)}
+									ariaLabel={t('ui_style', app.isEnglish)}
+								/>
+							</div>
+						</div>
+						<div class="hairline"></div>
 
 						<div class="ledger-row">
 							<span class="row-lbl">{t('theme', app.isEnglish)}</span>
@@ -648,22 +610,22 @@
 						<div class="toggle-2col">
 							<div class="toggle-col">
 								<div class="ledger-row">
-									<span class="row-lbl">{t('neumorphism', app.isEnglish)}</span>
-									<ConsoleToggle
-										checked={app.neumorphism}
-										color="accent"
-										ariaLabel="Neumorphism"
-										onchange={(v) => app.setNeumorphism(v)}
-									/>
-								</div>
-								<div class="hairline"></div>
-								<div class="ledger-row">
 									<span class="row-lbl">{t('vinyl_rotation', app.isEnglish)}</span>
 									<ConsoleToggle
 										checked={s.spin_disc}
 										color="accent"
 										ariaLabel="Vinyl rotation"
 										onchange={(v) => patchUi({ spin_disc: v })}
+									/>
+								</div>
+								<div class="hairline"></div>
+								<div class="ledger-row">
+									<span class="row-lbl">{app.isEnglish ? 'Reduce motion' : 'Kurangi gerak'}</span>
+									<ConsoleToggle
+										checked={s.reduce_motion}
+										color="accent"
+										ariaLabel="Reduce motion"
+										onchange={(v) => patchUi({ reduce_motion: v })}
 									/>
 								</div>
 							</div>
@@ -689,17 +651,8 @@
 								</div>
 							</div>
 						</div>
-					</div>
 
-					<div class="hairline strong"></div>
-
-					<!-- Turntable & Main Player Custom Sizing -->
-					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">02B</span>
-							<h2>Main Player</h2>
-						</div>
-
+						<!-- Main Player Custom Sizing -->
 						<div class="scale-box">
 							<div class="scale-top">
 								<span class="row-lbl">{t('turntable_size', app.isEnglish)}</span>
@@ -780,13 +733,17 @@
 							</div>
 						</div>
 					</div>
-				{:else if activeSec === '03'}
-					<!-- 03 · PEMUTARAN, DSP & EQUALIZER -->
+				</div>
+
+				<div class="hairline strong"></div>
+
+				<!-- 03 · PEMUTARAN, SLEEP TIMER & EQUALIZER / DSP -->
+				<div class="sec-anchor" id="settings-sec-03" bind:this={sec03El}>
 					<div class="sec-block">
 						<div class="sec-head-between">
 							<div class="sec-head">
 								<span class="sec-num">03</span>
-								<h2>Equalizer / PEQ</h2>
+								<h2>{app.isEnglish ? 'Playback & DSP' : 'Pemutaran & DSP'}</h2>
 							</div>
 							<div class="hard-keys">
 								<button
@@ -809,6 +766,89 @@
 									ariaLabel="Equalizer enabled"
 									onchange={(v) => patchDsp({ eq_enabled: v })}
 								/>
+							</div>
+						</div>
+
+						<div class="toggle-2col">
+							<div class="toggle-col">
+								<div class="ledger-row">
+									<span class="row-lbl">{app.isEnglish ? 'Auto lyrics' : 'Lirik otomatis'}</span>
+									<ConsoleToggle
+										checked={s.auto_lyrics_enabled}
+										color="accent"
+										ariaLabel="Auto lyrics"
+										onchange={(v) => patchAudio({ auto_lyrics_enabled: v })}
+									/>
+								</div>
+								<div class="hairline"></div>
+								<div class="ledger-row">
+									<span class="row-lbl">Background</span>
+									<ConsoleToggle
+										checked={s.background_playback}
+										color="vault"
+										ariaLabel="Background playback"
+										onchange={(v) => patchAudio({ background_playback: v })}
+									/>
+								</div>
+							</div>
+
+							<div class="toggle-col">
+								<div class="ledger-row">
+									<span class="row-lbl">Crossfeed</span>
+									<ConsoleToggle
+										checked={s.crossfeed_enabled}
+										color="accent"
+										ariaLabel="Crossfeed"
+										onchange={(v) => patchDsp({ crossfeed_enabled: v })}
+									/>
+								</div>
+								<div class="hairline"></div>
+								<div class="ledger-row">
+									<span class="row-lbl">{t('resume_pos', app.isEnglish)}</span>
+									<ConsoleToggle
+										checked={s.remember_track_position}
+										color="accent"
+										ariaLabel="Resume position"
+										onchange={(v) => patchAudio({ remember_track_position: v })}
+									/>
+								</div>
+							</div>
+						</div>
+
+						<div class="hairline"></div>
+
+						<div class="ledger-row">
+							<span class="row-lbl">Sleep timer</span>
+							<div class="hard-keys">
+								<button
+									class="hard-key"
+									class:active={app.playback.sleep_timer_label.includes('15')}
+									onclick={() => invoke('start_sleep_timer', { minutes: 15, endOfTrack: false })}
+								>
+									15
+								</button>
+								<button
+									class="hard-key"
+									class:active={app.playback.sleep_timer_label.includes('30')}
+									onclick={() => invoke('start_sleep_timer', { minutes: 30, endOfTrack: false })}
+								>
+									30
+								</button>
+								<button
+									class="hard-key"
+									class:active={app.playback.sleep_timer_label.toLowerCase().includes('akhir') ||
+										app.playback.sleep_timer_label.toLowerCase().includes('end')}
+									onclick={() => invoke('start_sleep_timer', { minutes: 0, endOfTrack: true })}
+								>
+									{app.isEnglish ? 'End' : 'Akhir'}
+								</button>
+								<button
+									class="hard-key"
+									class:active={!app.playback.sleep_timer_label}
+									onclick={() => invoke('cancel_sleep_timer')}
+								>
+									{t('off', app.isEnglish)}
+								</button>
 							</div>
 						</div>
 
@@ -868,11 +908,9 @@
 								Reset
 							</button>
 						</div>
-					</div>
 
-					<div class="hairline strong"></div>
+						<div class="hairline"></div>
 
-					<div class="sec-block">
 						<div class="ledger-row">
 							<span class="row-lbl">Balance L/R</span>
 							<span class="mono-accent">
@@ -924,25 +962,7 @@
 										{lbl}
 									</button>
 								{/each}
-								<ConsoleToggle
-									checked={s.crossfeed_enabled}
-									color="accent"
-									ariaLabel="Crossfeed"
-									onchange={(v) => patchDsp({ crossfeed_enabled: v })}
-								/>
 							</div>
-						</div>
-
-						<div class="hairline"></div>
-
-						<div class="ledger-row">
-							<span class="row-lbl">{t('resume_pos', app.isEnglish)}</span>
-							<ConsoleToggle
-								checked={s.remember_track_position}
-								color="accent"
-								ariaLabel="Resume position"
-								onchange={(v) => patchAudio({ remember_track_position: v })}
-							/>
 						</div>
 
 						<div class="hairline"></div>
@@ -971,12 +991,16 @@
 							</button>
 						</div>
 					</div>
-				{:else}
-					<!-- 04 · PENYIMPANAN, STREAM CACHE & PIPELINE -->
+				</div>
+
+				<div class="hairline strong"></div>
+
+				<!-- 04 · PENYIMPANAN, STREAM CACHE & PIPELINE -->
+				<div class="sec-anchor" id="settings-sec-04" bind:this={sec04El}>
 					<div class="sec-block">
 						<div class="sec-head">
 							<span class="sec-num">04</span>
-							<h2>{t('stream_cache_title', app.isEnglish)}</h2>
+							<h2>{app.isEnglish ? 'Storage' : 'Penyimpanan'}</h2>
 						</div>
 
 						<div class="ledger-row">
@@ -1056,15 +1080,8 @@
 								{t('clear_stream_cache', app.isEnglish)}
 							</button>
 						</div>
-					</div>
 
-					<div class="hairline strong"></div>
-
-					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">04B</span>
-							<h2>{t('account_cache', app.isEnglish)}</h2>
-						</div>
+						<div class="hairline"></div>
 
 						<div class="input-box mono" style="height: 36px;">
 							<Icon name="folder_open" size={14} color="var(--soft)" />
@@ -1104,10 +1121,10 @@
 							</button>
 						</div>
 					</div>
-				{/if}
+				</div>
 			</section>
 
-			<!-- Right Column: Analog Vault Instrument Panel + Perforated Speaker Grille -->
+			<!-- Right Column: Sticky Analog Vault Instrument Panel + Perforated Speaker Grille -->
 			<aside class="right-col">
 				<div class="instrument-panel surface-card">
 					<div class="inst-head">
@@ -1164,7 +1181,7 @@
 		flex: 1;
 		height: 100%;
 		overflow-y: auto;
-		padding: 24px 36px 108px;
+		padding: 24px 36px 128px;
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
@@ -1194,6 +1211,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		transition: color 180ms, border-color 180ms;
 	}
 	h1 {
 		font-size: 32px;
@@ -1236,31 +1254,36 @@
 		color: var(--vault);
 	}
 
-	/* 3-Column Console Layout */
+	/* 3-Column Console Layout — Sticky fixed-height overlay sidebar & gauge */
 	.console-grid {
 		display: grid;
-		grid-template-columns: 224px minmax(0, 1fr) 282px;
+		grid-template-columns: 224px minmax(0, 1fr) 276px;
 		gap: 24px;
-		align-items: stretch;
-		min-height: 620px;
+		align-items: start;
 	}
 	@media (max-width: 1220px) {
 		.console-grid {
-			grid-template-columns: 200px minmax(0, 1fr) 244px;
+			grid-template-columns: 204px minmax(0, 1fr) 236px;
 			gap: 18px;
 		}
 	}
 
-	/* Left Rotary Selector Panel */
+	/* Left Floating Sticky Overlay Rotary Selector (fixed adaptive height) */
 	.selector-panel {
-		position: relative;
+		position: sticky;
+		top: 16px;
+		align-self: start;
+		z-index: 25;
 		border-radius: 20px;
-		padding: 30px 18px 22px;
+		padding: 26px 16px 18px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		justify-content: center;
-		gap: 24px;
+		justify-content: flex-start;
+		gap: 20px;
+		height: auto;
+		backdrop-filter: blur(18px);
+		box-shadow: var(--shadow-float);
 	}
 	.screw {
 		position: absolute;
@@ -1352,9 +1375,9 @@
 	}
 	.index-row {
 		width: 100%;
-		height: 66px;
+		height: 54px;
 		padding: 0 10px;
-		border-radius: 8px;
+		border-radius: 10px;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -1367,6 +1390,11 @@
 	.index-row.active {
 		background: var(--low);
 		color: var(--ink);
+	}
+	:global([data-neumorphism="true"]) .index-row.active {
+		box-shadow:
+			inset 3px 3px 7px var(--neu-recess-shadow),
+			inset -2px -2px 5px var(--neu-recess-hi);
 	}
 	.idx-left {
 		display: flex;
@@ -1385,7 +1413,7 @@
 		color: var(--accent);
 	}
 	.idx-lbl {
-		font-size: 14px;
+		font-size: 13.5px;
 		font-weight: 600;
 		white-space: nowrap;
 		overflow: hidden;
@@ -1402,17 +1430,57 @@
 		background: var(--accent);
 	}
 
-	/* Center Ledger */
+	/* Adaptive compact overlay bar on narrower desktop windows */
+	@media (max-width: 980px) {
+		.console-grid {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 18px;
+		}
+		.selector-panel {
+			top: 8px;
+			padding: 10px 14px;
+			flex-direction: row;
+			justify-content: space-between;
+			gap: 12px;
+			border-radius: 16px;
+			background: var(--glass-strong);
+		}
+		.screw,
+		.rotary-dial,
+		.nav-sep {
+			display: none;
+		}
+		.index-list {
+			flex-direction: row;
+			gap: 6px;
+		}
+		.index-row {
+			height: 38px;
+			justify-content: center;
+			padding: 0 12px;
+		}
+		.idx-bar {
+			display: none;
+		}
+		.right-col {
+			position: static;
+		}
+	}
+
+	/* Center Unified Continuous Scroll Ledger */
 	.ledger-col {
 		display: flex;
 		flex-direction: column;
-		gap: 18px;
+		gap: 22px;
 		min-width: 0;
+	}
+	.sec-anchor {
+		scroll-margin-top: 24px;
 	}
 	.sec-block {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 11px;
 	}
 	.sec-head {
 		display: flex;
@@ -1439,12 +1507,22 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	.style-dd-wrap {
+		width: 230px;
+		flex-shrink: 0;
+	}
 	.ledger-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		min-height: 36px;
+		min-height: 38px;
+	}
+	.row-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
 	}
 	.row-lbl {
 		font-size: 14px;
@@ -1483,11 +1561,12 @@
 		opacity: 0.7;
 	}
 
-	/* Detent Boxes (02 Nada) */
+	/* Detent Boxes (ReplayGain, Buffer, Channel) */
 	.detents-grid {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 10px;
+		margin-top: 4px;
 	}
 	.detent-box {
 		padding: 10px 12px;
@@ -1555,7 +1634,7 @@
 		gap: 8px;
 	}
 
-	/* Hard Keys (Sleep Timer, Hapus, Keluar, Theme, etc.) */
+	/* Hard Keys */
 	.hard-keys {
 		display: flex;
 		align-items: center;
@@ -1608,20 +1687,22 @@
 		filter: brightness(1.08);
 	}
 
-	/* Right Column: Instrument Gauge + Grille */
+	/* Right Column: Sticky Instrument Gauge + Grille (constant compact size) */
 	.right-col {
+		position: sticky;
+		top: 16px;
+		align-self: start;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
 	}
 	.instrument-panel {
 		border-radius: 20px;
-		padding: 20px 18px;
+		padding: 18px 18px;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
-		gap: 16px;
-		min-height: 360px;
+		gap: 14px;
 	}
 	.inst-head {
 		display: flex;
@@ -1629,11 +1710,11 @@
 		justify-content: space-between;
 	}
 	.vault-gauge {
-		height: 160px;
+		height: 146px;
 		border-radius: 12px;
 		background: var(--lowest);
 		border: 1px solid var(--border-soft);
-		padding: 18px 18px 16px;
+		padding: 16px 16px 14px;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
@@ -1659,7 +1740,7 @@
 	}
 	.gauge-track-area {
 		position: relative;
-		height: 54px;
+		height: 50px;
 		display: flex;
 		align-items: flex-end;
 	}
@@ -1689,7 +1770,7 @@
 	}
 	.needle-stem {
 		width: 2px;
-		height: 46px;
+		height: 42px;
 		background: var(--accent);
 		border-radius: 1px;
 	}
@@ -1715,17 +1796,16 @@
 	}
 
 	.grille-panel {
-		flex: 1;
-		min-height: 230px;
+		height: 204px;
 		border-radius: 20px;
 		background: var(--lowest);
 		border: 1px solid var(--border-soft);
-		padding: 22px 18px;
+		padding: 18px 16px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 16px;
+		gap: 14px;
 		transition: border-color 160ms;
 	}
 	:global([data-neumorphism="true"]) .grille-panel {
@@ -1739,7 +1819,7 @@
 	.grille-grid {
 		display: grid;
 		grid-template-columns: repeat(9, 1fr);
-		gap: 14px 18px;
+		gap: 13px 16px;
 	}
 	.g-dot {
 		width: 5px;
@@ -1763,6 +1843,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+	:global([data-neumorphism="true"]) .scale-box {
+		box-shadow:
+			inset 3px 3px 8px var(--neu-recess-shadow),
+			inset -2px -2px 5px var(--neu-recess-hi);
 	}
 	.scale-top {
 		display: flex;

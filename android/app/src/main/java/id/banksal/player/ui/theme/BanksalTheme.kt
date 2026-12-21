@@ -44,6 +44,43 @@ data class BanksalColors(
     val error: Color,
     val errorBg: Color,
     val onError: Color,
+) {
+    val neuRaiseShadow: Color
+        get() = if (isDark) Color(0xA6000000) else Color(0x7284928C)
+    val neuRaiseHighlight: Color
+        get() = if (isDark) Color(0x16FFF8EC) else Color(0xE0FFFFFF)
+    val neuRecessShadow: Color
+        get() = if (isDark) Color(0xBA000000) else Color(0x8284928C)
+    val neuRecessHighlight: Color
+        get() = if (isDark) Color(0x12FFF8EC) else Color(0xD4FFFFFF)
+    val neuRim: Color
+        get() = if (isDark) Color(0x16FFF8EC) else Color(0xD6FFFFFF)
+}
+
+@Immutable
+data class UiStyleMeta(
+    val id: String,
+    val labelId: String,
+    val labelEn: String,
+    val descId: String,
+    val descEn: String,
+)
+
+val AvailableUiStyles = listOf(
+    UiStyleMeta(
+        id = "default",
+        labelId = "Default",
+        labelEn = "Default",
+        descId = "Permukaan datar modern dengan garis halus",
+        descEn = "Clean modern flat surfaces with crisp hairlines",
+    ),
+    UiStyleMeta(
+        id = "neumorphism",
+        labelId = "Neumorphism",
+        labelEn = "Neumorphism",
+        descId = "Efek timbul & cekung taktil ala konsol Hi-Fi",
+        descEn = "Tactile raised & recessed Hi-Fi console surfaces",
+    ),
 )
 
 @Immutable
@@ -327,12 +364,17 @@ fun resolveBanksalPalette(useDark: Boolean, scheme: String): BanksalColors {
 }
 
 val LocalBanksalColors = staticCompositionLocalOf { HiFiDarkColors }
+val LocalBanksalUiStyle = staticCompositionLocalOf { "default" }
 
 object BanksalTheme {
     val colors: BanksalColors
         @Composable get() = LocalBanksalColors.current
     val strings: BanksalStrings
         @Composable get() = LocalBanksalStrings.current
+    val uiStyle: String
+        @Composable get() = LocalBanksalUiStyle.current
+    val isNeumorphism: Boolean
+        @Composable get() = LocalBanksalUiStyle.current.equals("neumorphism", ignoreCase = true)
 }
 
 @Composable
@@ -340,6 +382,7 @@ fun BanksalPlayerTheme(
     themeMode: String,
     colorScheme: String = "amber",
     languageMode: String = "system",
+    uiStyle: String = "default",
     content: @Composable () -> Unit,
 ) {
     val useDark = when (themeMode) {
@@ -381,9 +424,11 @@ fun BanksalPlayerTheme(
     }
 
     val strings = resolveBanksalStrings(languageMode)
+    val resolvedUiStyle = uiStyle.trim().lowercase().ifEmpty { "default" }
     CompositionLocalProvider(
         LocalBanksalColors provides palette,
         LocalBanksalStrings provides strings,
+        LocalBanksalUiStyle provides resolvedUiStyle,
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,
