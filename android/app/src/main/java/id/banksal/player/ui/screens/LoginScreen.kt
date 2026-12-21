@@ -1,5 +1,6 @@
 package id.banksal.player.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,7 +24,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -40,7 +40,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,6 +71,7 @@ fun LoginScreen(
     val str = BanksalTheme.strings
     var authMode by rememberSaveable { mutableStateOf("password") }
     var serverUrl by rememberSaveable { mutableStateOf("https://api.banksal.my.id") }
+    var showCustomServer by rememberSaveable { mutableStateOf(false) }
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var token by rememberSaveable { mutableStateOf("") }
@@ -103,20 +109,10 @@ fun LoginScreen(
                             size = 34.dp,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(c.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = c.onPrimary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+                    BanksalDynamicLogo(
+                        accent = c.accent,
+                        modifier = Modifier.size(48.dp),
+                    )
                     Column {
                         Text(
                             text = "BANKSAL",
@@ -148,13 +144,15 @@ fun LoginScreen(
                     )
                 }
 
-                LoginField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = str.loginServerUrl,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (showCustomServer) {
+                    LoginField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = str.loginServerUrl,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 if (authMode == "password") {
                     LoginField(
@@ -255,6 +253,21 @@ fun LoginScreen(
                     }
                 }
 
+                Text(
+                    text = if (showCustomServer) {
+                        if (str.isIndonesian) "Sembunyikan server kustom" else "Hide custom server"
+                    } else {
+                        if (str.isIndonesian) "Gunakan server kustom (self-hosted)" else "Use custom self-hosted server"
+                    },
+                    color = c.placeholder,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clickable { showCustomServer = !showCustomServer }
+                        .padding(vertical = 2.dp),
+                )
+
                 if (!statusMessage.isNullOrBlank()) {
                     Text(
                         text = statusMessage,
@@ -272,6 +285,50 @@ fun LoginScreen(
             color = c.placeholder,
             fontSize = 11.sp,
         )
+    }
+}
+
+@Composable
+private fun BanksalDynamicLogo(
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val bg = Color(0xFF1B1410)
+    Canvas(modifier = modifier) {
+        val sx = size.width / 200f
+        val sy = size.height / 200f
+        drawRoundRect(
+            color = bg,
+            cornerRadius = CornerRadius(46f * sx, 46f * sy),
+        )
+        fun mx(x: Float) = (17f + x * 0.72f) * sx
+        fun my(y: Float) = (5f + y * 0.72f) * sy
+        fun mr(r: Float) = r * 0.72f * sx
+
+        // Tonearm stem
+        drawRoundRect(
+            color = accent,
+            topLeft = Offset(mx(44f), my(26f)),
+            size = Size(26f * 0.72f * sx, 208f * 0.72f * sy),
+            cornerRadius = CornerRadius(mr(13f), mr(13f)),
+        )
+        drawCircle(color = bg, radius = mr(5f), center = Offset(mx(57f), my(40f)))
+
+        // Upper vinyl disc
+        val c1 = Offset(mx(124f), my(82f))
+        drawCircle(color = accent, radius = mr(46f), center = c1)
+        drawCircle(color = bg.copy(alpha = 0.30f), radius = mr(37f), center = c1, style = Stroke(width = mr(2f)))
+        drawCircle(color = bg.copy(alpha = 0.30f), radius = mr(28f), center = c1, style = Stroke(width = mr(2f)))
+        drawCircle(color = bg, radius = mr(16f), center = c1)
+        drawCircle(color = accent, radius = mr(3f), center = c1)
+
+        // Lower vinyl disc
+        val c2 = Offset(mx(132f), my(180f))
+        drawCircle(color = accent, radius = mr(54f), center = c2)
+        drawCircle(color = bg.copy(alpha = 0.30f), radius = mr(45f), center = c2, style = Stroke(width = mr(2f)))
+        drawCircle(color = bg.copy(alpha = 0.30f), radius = mr(36f), center = c2, style = Stroke(width = mr(2f)))
+        drawCircle(color = bg, radius = mr(20f), center = c2)
+        drawCircle(color = accent, radius = mr(3f), center = c2)
     }
 }
 

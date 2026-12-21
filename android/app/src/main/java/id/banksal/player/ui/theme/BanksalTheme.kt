@@ -46,15 +46,17 @@ data class BanksalColors(
     val onError: Color,
 ) {
     val neuRaiseShadow: Color
-        get() = if (isDark) Color(0xA6000000) else Color(0x7284928C)
+        get() = if (isDark) Color(0xCC000000) else Color(0x9E5E7068)
     val neuRaiseHighlight: Color
-        get() = if (isDark) Color(0x16FFF8EC) else Color(0xE0FFFFFF)
+        get() = if (isDark) Color(0x2AFFF8EC) else Color(0xF7FFFFFF)
     val neuRecessShadow: Color
-        get() = if (isDark) Color(0xBA000000) else Color(0x8284928C)
+        get() = if (isDark) Color(0xDE000000) else Color(0xB5556860)
     val neuRecessHighlight: Color
-        get() = if (isDark) Color(0x12FFF8EC) else Color(0xD4FFFFFF)
+        get() = if (isDark) Color(0x26FFF8EC) else Color(0xF2FFFFFF)
     val neuRim: Color
-        get() = if (isDark) Color(0x16FFF8EC) else Color(0xD6FFFFFF)
+        get() = if (isDark) Color(0x32FFF8EC) else Color(0xF0FFFFFF)
+    val neuInnerDark: Color
+        get() = if (isDark) Color(0x6E000000) else Color(0x4D556860)
 }
 
 @Immutable

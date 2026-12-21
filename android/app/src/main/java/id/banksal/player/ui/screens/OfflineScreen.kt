@@ -50,6 +50,7 @@ import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatBytesPrecise
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
+import id.banksal.player.ui.components.BanksalActionButton
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
 import id.banksal.player.ui.components.CoverThumb
@@ -119,37 +120,22 @@ fun OfflineScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (canCacheCurrent) {
-                        Button(
+                        BanksalActionButton(
+                            text = if (curCached) str.removeThisTrack else str.saveThisTrack,
                             onClick = { curTrack?.let(onToggleCacheCurrent) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (curCached) c.base else c.primary,
-                                contentColor = if (curCached) c.ink else c.onPrimary,
-                            ),
-                        ) {
-                            Text(
-                                text = if (curCached) str.removeThisTrack else str.saveThisTrack,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                        }
+                            primary = !curCached,
+                            modifier = Modifier.weight(1f),
+                            height = 40.dp,
+                        )
                     }
-                    OutlinedButton(
+                    BanksalActionButton(
+                        text = str.clearAllBtn,
                         onClick = { if (state.offlineEntries.isNotEmpty()) confirmClear = true },
                         enabled = state.offlineEntries.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(if (canCacheCurrent) 0.8f else 1f)
-                            .height(40.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, c.borderSolid),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-                    ) {
-                        Text(str.clearAllBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                        danger = true,
+                        modifier = Modifier.weight(if (canCacheCurrent) 0.8f else 1f),
+                        height = 40.dp,
+                    )
                 }
             }
         }

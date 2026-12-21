@@ -2,24 +2,65 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+    <!-- Dark rounded squircle -->
     <path
-        android:fillColor="#0C0C0E"
-        android:pathData="M0,24 a24,24 0 0 1 24,-24 h60 a24,24 0 0 1 24,24 v60 a24,24 0 0 1 -24,24 h-60 a24,24 0 0 1 -24,-24 z" />
-    <path
-        android:fillColor="#E0A75E"
-        android:pathData="M30,62 h6 v16 h-6 z" />
-    <path
-        android:fillColor="#E0A75E"
-        android:pathData="M42,44 h6 v34 h-6 z" />
-    <path
-        android:fillColor="#E0A75E"
-        android:pathData="M54,30 h6 v48 h-6 z" />
-    <path
-        android:fillColor="#7CD4B7"
-        android:pathData="M66,50 h6 v28 h-6 z" />
-    <path
-        android:fillColor="#7CD4B7"
-        android:pathData="M78,58 h6 v20 h-6 z" />
+        android:fillColor="#1B1410"
+        android:pathData="M46,0 H154 A46,46 0 0,1 200,46 V154 A46,46 0 0,1 154,200 H46 A46,46 0 0,1 0,154 V46 A46,46 0 0,1 46,0 Z" />
+    <group
+        android:translateX="17"
+        android:translateY="5"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+        <!-- Tonearm stem -->
+        <path
+            android:fillColor="#F5A524"
+            android:pathData="M57,26 A13,13 0 0,1 70,39 V221 A13,13 0 0,1 57,234 A13,13 0 0,1 44,221 V39 A13,13 0 0,1 57,26 Z" />
+        <path
+            android:fillColor="#1B1410"
+            android:pathData="M57,35 A5,5 0 1,0 57,45 A5,5 0 1,0 57,35 Z" />
+
+        <!-- Upper vinyl disc -->
+        <path
+            android:fillColor="#F5A524"
+            android:pathData="M124,36 A46,46 0 1,0 124,128 A46,46 0 1,0 124,36 Z" />
+        <path
+            android:strokeColor="#1B1410"
+            android:strokeAlpha="0.3"
+            android:strokeWidth="2"
+            android:pathData="M124,45 A37,37 0 1,0 124,119 A37,37 0 1,0 124,45 Z" />
+        <path
+            android:strokeColor="#1B1410"
+            android:strokeAlpha="0.3"
+            android:strokeWidth="2"
+            android:pathData="M124,54 A28,28 0 1,0 124,110 A28,28 0 1,0 124,54 Z" />
+        <path
+            android:fillColor="#1B1410"
+            android:pathData="M124,66 A16,16 0 1,0 124,98 A16,16 0 1,0 124,66 Z" />
+        <path
+            android:fillColor="#F5A524"
+            android:pathData="M124,79 A3,3 0 1,0 124,85 A3,3 0 1,0 124,79 Z" />
+
+        <!-- Lower vinyl disc -->
+        <path
+            android:fillColor="#F5A524"
+            android:pathData="M132,126 A54,54 0 1,0 132,234 A54,54 0 1,0 132,126 Z" />
+        <path
+            android:strokeColor="#1B1410"
+            android:strokeAlpha="0.3"
+            android:strokeWidth="2"
+            android:pathData="M132,135 A45,45 0 1,0 132,225 A45,45 0 1,0 132,135 Z" />
+        <path
+            android:strokeColor="#1B1410"
+            android:strokeAlpha="0.3"
+            android:strokeWidth="2"
+            android:pathData="M132,144 A36,36 0 1,0 132,216 A36,36 0 1,0 132,144 Z" />
+        <path
+            android:fillColor="#1B1410"
+            android:pathData="M132,160 A20,20 0 1,0 132,200 A20,20 0 1,0 132,160 Z" />
+        <path
+            android:fillColor="#F5A524"
+            android:pathData="M132,177 A3,3 0 1,0 132,183 A3,3 0 1,0 132,177 Z" />
+    </group>
 </vector>

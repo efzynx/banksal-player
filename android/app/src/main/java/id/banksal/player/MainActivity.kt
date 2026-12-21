@@ -1364,8 +1364,8 @@ private fun FloatingMiniPlayer(
                 .fillMaxWidth()
                 .neuRaised(
                     cornerRadius = 18.dp,
-                    elevation = 7.dp,
-                    topColor = c.surface,
+                    elevation = 9.dp,
+                    topColor = c.highest,
                     bottomColor = c.low,
                     shadowColor = c.neuRaiseShadow,
                     highlightColor = c.neuRaiseHighlight,
@@ -1445,8 +1445,8 @@ private fun FloatingBottomDock(
                 .fillMaxWidth()
                 .neuRaised(
                     cornerRadius = 22.dp,
-                    elevation = 8.dp,
-                    topColor = c.surface,
+                    elevation = 10.dp,
+                    topColor = c.highest,
                     bottomColor = c.low,
                     shadowColor = c.neuRaiseShadow,
                     highlightColor = c.neuRaiseHighlight,
@@ -1483,19 +1483,21 @@ private fun DockKeycapItem(
     val neu = BanksalTheme.isNeumorphism
     val itemMod = if (neu && active) {
         modifier
-            .height(42.dp)
+            .height(44.dp)
             .neuRecessed(
                 cornerRadius = 15.dp,
-                backgroundColor = c.low,
+                depth = 5.5.dp,
+                backgroundColor = c.lowest,
                 shadowColor = c.neuRecessShadow,
                 highlightColor = c.neuRecessHighlight,
                 borderColor = c.accentBorder,
+                borderWidth = 1.4.dp,
             )
             .clip(RoundedCornerShape(15.dp))
             .clickable(onClick = onClick)
     } else {
         modifier
-            .height(42.dp)
+            .height(if (neu) 44.dp else 42.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(if (active) c.accentSoft else Color.Transparent)
             .border(

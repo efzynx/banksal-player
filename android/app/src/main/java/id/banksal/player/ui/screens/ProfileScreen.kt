@@ -328,14 +328,6 @@ fun ProfileScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        text = acct?.serverUrl ?: "—",
-                                        color = c.soft,
-                                        fontSize = 12.sp,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -778,7 +770,7 @@ fun ProfileScreen(
                                                     maxLines = 1,
                                                 )
                                                 Text(
-                                                    text = "${tierDisplayLabel(saved.tier, str)} · ${saved.serverUrl}",
+                                                    text = tierDisplayLabel(saved.tier, str),
                                                     color = c.soft,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
