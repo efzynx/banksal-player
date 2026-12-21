@@ -231,6 +231,7 @@ mod platform {
 
     impl TrayController {
         pub fn spawn(
+            _app: tauri::AppHandle,
             _rt: &tokio::runtime::Runtime,
             initial: TraySnapshot,
             on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
@@ -277,10 +278,11 @@ mod platform {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod platform {
     use super::*;
+    use std::cell::RefCell;
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    pub struct TrayController {
+    struct WinTrayInner {
         _tray: Option<TrayIcon>,
         status_item: MenuItem,
         play_item: MenuItem,
@@ -288,9 +290,8 @@ mod platform {
         bg_item: CheckMenuItem,
     }
 
-    impl TrayController {
-        pub fn spawn(
-            _rt: &tokio::runtime::Runtime,
+    impl WinTrayInner {
+        fn build(
             initial: TraySnapshot,
             on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
         ) -> Self {
@@ -385,7 +386,7 @@ mod platform {
             }
         }
 
-        pub fn update(&self, _rt: &tokio::runtime::Runtime, snap: TraySnapshot) {
+        fn apply(&self, snap: TraySnapshot) {
             self.status_item
                 .set_text(format!("{} — {}", snap.title, snap.artist));
             self.play_item
@@ -404,6 +405,43 @@ mod platform {
             }
         }
     }
+
+    thread_local! {
+        // TrayIcon & muda MenuItem contain Rc<RefCell<...>> and must stay on the UI main thread.
+        static MAIN_THREAD_TRAY: RefCell<Option<WinTrayInner>> = const { RefCell::new(None) };
+    }
+
+    pub struct TrayController {
+        app: tauri::AppHandle,
+    }
+
+    impl TrayController {
+        pub fn spawn(
+            app: tauri::AppHandle,
+            _rt: &tokio::runtime::Runtime,
+            initial: TraySnapshot,
+            on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
+        ) -> Self {
+            let init_app = app.clone();
+            let _ = init_app.run_on_main_thread(move || {
+                let inner = WinTrayInner::build(initial, on_cmd);
+                MAIN_THREAD_TRAY.with(|slot| {
+                    *slot.borrow_mut() = Some(inner);
+                });
+            });
+            Self { app }
+        }
+
+        pub fn update(&self, _rt: &tokio::runtime::Runtime, snap: TraySnapshot) {
+            let _ = self.app.run_on_main_thread(move || {
+                MAIN_THREAD_TRAY.with(|slot| {
+                    if let Some(ref inner) = *slot.borrow() {
+                        inner.apply(snap);
+                    }
+                });
+            });
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -412,6 +450,7 @@ mod platform {
     pub struct TrayController;
     impl TrayController {
         pub fn spawn(
+            _app: tauri::AppHandle,
             _rt: &tokio::runtime::Runtime,
             _initial: TraySnapshot,
             _on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,

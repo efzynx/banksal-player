@@ -24,22 +24,19 @@ pub struct OsMediaController {
 
 impl OsMediaController {
     pub fn start(
-        window: &slint::Window,
+        window: Option<&tauri::WebviewWindow>,
         on_cmd: impl Fn(OsMediaCmd) + Send + Sync + 'static,
     ) -> Self {
         #[cfg(target_os = "windows")]
-        let hwnd: Option<*mut std::ffi::c_void> = {
+        let hwnd: Option<*mut std::ffi::c_void> = window.and_then(|w| {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            slint::Window::window_handle(window)
-                .window_handle()
+            w.window_handle()
                 .ok()
                 .and_then(|h| match h.as_raw() {
-                    RawWindowHandle::Win32(w32) => {
-                        Some(w32.hwnd.get() as *mut std::ffi::c_void)
-                    }
+                    RawWindowHandle::Win32(w32) => Some(w32.hwnd.get() as *mut std::ffi::c_void),
                     _ => None,
                 })
-        };
+        });
         #[cfg(not(target_os = "windows"))]
         let hwnd: Option<*mut std::ffi::c_void> = {
             let _ = window;

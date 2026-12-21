@@ -135,6 +135,8 @@ import id.banksal.player.ui.screens.SettingsScreen
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalPlayerTheme
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.neuRaised
+import id.banksal.player.ui.theme.neuRecessed
 import java.io.File
 import kotlinx.coroutines.delay
 
@@ -175,6 +177,7 @@ class MainActivity : ComponentActivity() {
                 themeMode = state.settings.theme,
                 colorScheme = state.settings.colorScheme,
                 languageMode = state.settings.language,
+                uiStyle = state.settings.uiStyle,
             ) {
                 SystemBarsSync()
                 BanksalRootApp(state = state, vm = vm)
@@ -1278,15 +1281,8 @@ private fun FloatingMiniPlayer(
     val ratio = (snap.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
     val coverPath = state.coverPaths[track.coverHash] ?: player.currentCoverPath
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenNowPlaying),
-        shape = RoundedCornerShape(18.dp),
-        color = c.floatingGlass,
-        border = BorderStroke(1.dp, if (snap.bitPerfectActive) c.vaultBorder else c.borderSolid),
-        shadowElevation = 10.dp,
-    ) {
+    val neu = BanksalTheme.isNeumorphism
+    val miniContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -1361,6 +1357,39 @@ private fun FloatingMiniPlayer(
             }
         }
     }
+
+    if (neu) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .neuRaised(
+                    cornerRadius = 18.dp,
+                    elevation = 7.dp,
+                    topColor = c.surface,
+                    bottomColor = c.low,
+                    shadowColor = c.neuRaiseShadow,
+                    highlightColor = c.neuRaiseHighlight,
+                    rimColor = c.neuRim,
+                    borderColor = if (snap.bitPerfectActive) c.vaultBorder else c.borderSolid,
+                )
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onOpenNowPlaying),
+        ) {
+            miniContent()
+        }
+    } else {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenNowPlaying),
+            shape = RoundedCornerShape(18.dp),
+            color = c.floatingGlass,
+            border = BorderStroke(1.dp, if (snap.bitPerfectActive) c.vaultBorder else c.borderSolid),
+            shadowElevation = 10.dp,
+        ) {
+            miniContent()
+        }
+    }
 }
 
 @Composable
@@ -1371,13 +1400,8 @@ private fun FloatingBottomDock(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = c.floatingGlass,
-        border = BorderStroke(1.dp, c.borderSolid),
-        shadowElevation = 12.dp,
-    ) {
+    val neu = BanksalTheme.isNeumorphism
+    val dockContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1415,6 +1439,35 @@ private fun FloatingBottomDock(
             )
         }
     }
+    if (neu) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .neuRaised(
+                    cornerRadius = 22.dp,
+                    elevation = 8.dp,
+                    topColor = c.surface,
+                    bottomColor = c.low,
+                    shadowColor = c.neuRaiseShadow,
+                    highlightColor = c.neuRaiseHighlight,
+                    rimColor = c.neuRim,
+                    borderColor = c.borderSolid,
+                )
+                .clip(RoundedCornerShape(22.dp)),
+        ) {
+            dockContent()
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = c.floatingGlass,
+            border = BorderStroke(1.dp, c.borderSolid),
+            shadowElevation = 12.dp,
+        ) {
+            dockContent()
+        }
+    }
 }
 
 @Composable
@@ -1427,14 +1480,34 @@ private fun DockKeycapItem(
     modifier: Modifier = Modifier,
 ) {
     val c = BanksalTheme.colors
-    Surface(
-        modifier = modifier
+    val neu = BanksalTheme.isNeumorphism
+    val itemMod = if (neu && active) {
+        modifier
+            .height(42.dp)
+            .neuRecessed(
+                cornerRadius = 15.dp,
+                backgroundColor = c.low,
+                shadowColor = c.neuRecessShadow,
+                highlightColor = c.neuRecessHighlight,
+                borderColor = c.accentBorder,
+            )
+            .clip(RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick)
+    } else {
+        modifier
             .height(42.dp)
             .clip(RoundedCornerShape(15.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(15.dp),
-        color = if (active) c.accentSoft else Color.Transparent,
-        border = if (active) BorderStroke(1.dp, c.accentBorder) else null,
+            .background(if (active) c.accentSoft else Color.Transparent)
+            .border(
+                width = if (active) 1.dp else 0.dp,
+                color = if (active) c.accentBorder else Color.Transparent,
+                shape = RoundedCornerShape(15.dp),
+            )
+            .clickable(onClick = onClick)
+    }
+    Box(
+        modifier = itemMod,
+        contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),

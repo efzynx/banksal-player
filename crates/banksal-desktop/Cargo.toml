@@ -11,7 +11,7 @@ maintainer = "efzynx <noreply@banksal.my.id>"
 copyright = "2026 BANKSAL Contributors"
 section = "sound"
 priority = "optional"
-depends = "$auto"
+depends = "$auto, libwebkit2gtk-4.1-0, libgtk-3-0"
 assets = [
     ["target/release/banksal-player", "usr/bin/", "755"],
     ["../../packaging/linux/banksal-player.desktop", "usr/share/applications/", "644"],
@@ -29,18 +29,29 @@ assets = [
 name = "banksal-player"
 path = "src/main.rs"
 
+[features]
+# Embed built SvelteKit SPA by default so `cargo run -p banksal-desktop` and
+# `cargo build --release -p banksal-desktop` work standalone without a dev server.
+# Use `--no-default-features` to connect to Vite HMR (`pnpm dev` on localhost:1420).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 anyhow.workspace = true
 banksal-core = { path = "../banksal-core" }
 image.workspace = true
-slint = { workspace = true, features = ["raw-window-handle-06"] }
+serde.workspace = true
+serde_json.workspace = true
 souvlaki = "0.8"
+tauri = { version = "2", features = ["image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3", default-features = false, features = ["blocking"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
@@ -49,4 +60,4 @@ raw-window-handle = "0.6"
 tray-icon = "0.19"
 
 [build-dependencies]
-slint-build.workspace = true
+tauri-build = { version = "2", features = [] }

@@ -2,6 +2,7 @@ package id.banksal.player.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.neuPrimary
+import id.banksal.player.ui.theme.neuRaised
+import id.banksal.player.ui.theme.neuRecessed
 import java.io.File
 
 @Composable
@@ -61,14 +66,37 @@ fun BanksalCard(
     backgroundColor: Color = BanksalTheme.colors.surface,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(radius),
-        color = backgroundColor,
-        border = BorderStroke(borderWidth, borderColor),
-        shadowElevation = elevation,
-    ) {
-        content()
+    val c = BanksalTheme.colors
+    if (BanksalTheme.isNeumorphism) {
+        val topBg = if (backgroundColor == c.surface) c.surface else backgroundColor
+        val bottomBg = if (backgroundColor == c.surface) c.low else backgroundColor
+        Box(
+            modifier = modifier
+                .neuRaised(
+                    cornerRadius = radius,
+                    elevation = (elevation + 4.dp).coerceIn(5.dp, 10.dp),
+                    topColor = topBg,
+                    bottomColor = bottomBg,
+                    shadowColor = c.neuRaiseShadow,
+                    highlightColor = c.neuRaiseHighlight,
+                    rimColor = c.neuRim,
+                    borderColor = borderColor,
+                    borderWidth = borderWidth,
+                )
+                .clip(RoundedCornerShape(radius)),
+        ) {
+            content()
+        }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(radius),
+            color = backgroundColor,
+            border = BorderStroke(borderWidth, borderColor),
+            shadowElevation = elevation,
+        ) {
+            content()
+        }
     }
 }
 
@@ -81,15 +109,46 @@ fun PillChip(
     activeColor: Color = BanksalTheme.colors.accent,
 ) {
     val c = BanksalTheme.colors
-    val bg = if (active) activeColor.copy(alpha = 0.18f) else c.base
+    val neu = BanksalTheme.isNeumorphism
+    val bg = if (active) {
+        if (neu) c.low else activeColor.copy(alpha = 0.18f)
+    } else {
+        c.base
+    }
     val border = if (active) activeColor.copy(alpha = 0.65f) else c.border
     val txt = if (active) activeColor else c.soft
+    val shape = RoundedCornerShape(11.dp)
+    val surfaceMod = if (neu) {
+        if (active) {
+            Modifier.neuRecessed(
+                cornerRadius = 11.dp,
+                backgroundColor = bg,
+                shadowColor = c.neuRecessShadow,
+                highlightColor = c.neuRecessHighlight,
+                borderColor = border,
+            )
+        } else {
+            Modifier.neuRaised(
+                cornerRadius = 11.dp,
+                elevation = 3.5.dp,
+                topColor = c.high,
+                bottomColor = c.base,
+                shadowColor = c.neuRaiseShadow,
+                highlightColor = c.neuRaiseHighlight,
+                rimColor = c.neuRim,
+                borderColor = border,
+            )
+        }
+    } else {
+        Modifier
+            .background(bg, shape)
+            .border(1.dp, border, shape)
+    }
     Box(
         modifier = modifier
             .height(34.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(11.dp))
+            .then(surfaceMod)
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
@@ -119,9 +178,10 @@ fun RoundIconButton(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
     val bg = when {
         primary -> c.primary
-        active -> c.accentSoft
+        active -> if (neu) c.low else c.accentSoft
         else -> c.base
     }
     val fg = when {
@@ -140,12 +200,42 @@ fun RoundIconButton(
     } else {
         Modifier.clickable(enabled = enabled, onClick = onClick)
     }
+    val surfaceMod = if (neu) {
+        when {
+            primary -> Modifier.neuPrimary(
+                accentColor = c.accent,
+                primaryColor = c.primary,
+                shadowColor = c.neuRaiseShadow,
+                isCircle = true,
+            )
+            active -> Modifier.neuRecessed(
+                backgroundColor = bg,
+                shadowColor = c.neuRecessShadow,
+                highlightColor = c.neuRecessHighlight,
+                borderColor = border,
+                isCircle = true,
+            )
+            else -> Modifier.neuRaised(
+                elevation = 4.dp,
+                topColor = c.high,
+                bottomColor = c.base,
+                shadowColor = c.neuRaiseShadow,
+                highlightColor = c.neuRaiseHighlight,
+                rimColor = c.neuRim,
+                borderColor = border,
+                isCircle = true,
+            )
+        }
+    } else {
+        Modifier
+            .background(bg, CircleShape)
+            .border(1.dp, border, CircleShape)
+    }
     Box(
         modifier = modifier
             .size(size)
+            .then(surfaceMod)
             .clip(CircleShape)
-            .background(bg)
-            .border(1.dp, border, CircleShape)
             .then(interactionModifier),
         contentAlignment = Alignment.Center,
     ) {
@@ -306,6 +396,27 @@ fun BanksalMeterBar(
     modifier: Modifier = Modifier,
 ) {
     val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
+    val trackMod = if (neu) {
+        Modifier
+            .fillMaxWidth()
+            .height(7.dp)
+            .neuRecessed(
+                cornerRadius = 4.dp,
+                backgroundColor = c.lowest,
+                shadowColor = c.neuRecessShadow,
+                highlightColor = c.neuRecessHighlight,
+                borderColor = c.border,
+                borderWidth = 0.5.dp,
+            )
+            .clip(RoundedCornerShape(4.dp))
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(c.lowest)
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -315,18 +426,12 @@ fun BanksalMeterBar(
             Text(label, color = c.soft, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             Text(valueText, color = c.ink, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(c.lowest),
-        ) {
+        Box(modifier = trackMod) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(ratio.coerceIn(0f, 1f))
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .height(if (neu) 7.dp else 6.dp)
+                    .clip(RoundedCornerShape(4.dp))
                     .background(fillColor),
             )
         }
@@ -343,6 +448,7 @@ fun SettingsCategoryRow(
     onClick: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
     BanksalCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -356,11 +462,25 @@ fun SettingsCategoryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
+            val iconTileMod = if (neu) {
+                Modifier
+                    .size(38.dp)
+                    .neuRecessed(
+                        cornerRadius = 12.dp,
+                        backgroundColor = if (badgeActive) c.vaultSoft else c.lowest,
+                        shadowColor = c.neuRecessShadow,
+                        highlightColor = c.neuRecessHighlight,
+                        borderColor = if (badgeActive) c.vaultBorder else c.border,
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+            } else {
+                Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (badgeActive) c.vaultSoft else c.base),
+                    .background(if (badgeActive) c.vaultSoft else c.base)
+            }
+            Box(
+                modifier = iconTileMod,
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -422,6 +542,7 @@ fun SettingSwitchRow(
     accentVault: Boolean = false,
 ) {
     val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
     val activeTrack = if (accentVault) c.vault else c.primary
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -434,17 +555,75 @@ fun SettingSwitchRow(
                 Text(subtitle, color = c.soft, fontSize = 10.5.sp, lineHeight = 14.sp)
             }
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = c.onPrimary,
-                checkedTrackColor = activeTrack,
-                uncheckedThumbColor = c.soft,
-                uncheckedTrackColor = c.base,
-                uncheckedBorderColor = c.borderSolid,
-            ),
-        )
+        if (neu) {
+            val thumbOffset by animateDpAsState(
+                targetValue = if (checked) 28.dp else 4.dp,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "neuSwitch",
+            )
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(28.dp)
+                    .neuRecessed(
+                        cornerRadius = 8.dp,
+                        backgroundColor = c.lowest,
+                        shadowColor = c.neuRecessShadow,
+                        highlightColor = c.neuRecessHighlight,
+                        borderColor = c.border,
+                    )
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onCheckedChange(!checked) },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(c.borderSolid),
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = thumbOffset)
+                        .width(24.dp)
+                        .height(20.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (checked) activeTrack else c.soft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(c.lowest.copy(alpha = 0.45f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(c.lowest.copy(alpha = 0.45f)),
+                        )
+                    }
+                }
+            }
+        } else {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = c.onPrimary,
+                    checkedTrackColor = activeTrack,
+                    uncheckedThumbColor = c.soft,
+                    uncheckedTrackColor = c.base,
+                    uncheckedBorderColor = c.borderSolid,
+                ),
+            )
+        }
     }
 }
 
