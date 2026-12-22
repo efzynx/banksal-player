@@ -2303,27 +2303,47 @@ impl BanksalApp {
         let mut tracks: Vec<PlayerTrack> = if album.scope == "local" {
             self.local_tracks
                 .iter()
-                .filter(|t| t.album == album.album && t.artist == album.artist)
+                .filter(|t| track_matches_album(t, &album))
+                .cloned()
+                .collect()
+        } else if self.route == Route::Browse && self.browse_scope == "personal" {
+            self.vault_tracks
+                .iter()
+                .filter(|t| track_matches_album(t, &album))
+                .cloned()
+                .collect()
+        } else if self.route == Route::Browse && self.browse_scope == "global" {
+            self.library_tracks
+                .iter()
+                .filter(|t| {
+                    (t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
+                        && track_matches_album(t, &album)
+                })
                 .cloned()
                 .collect()
         } else {
             let mut list: Vec<PlayerTrack> = self
                 .library_tracks
                 .iter()
-                .filter(|t| t.album == album.album && t.artist == album.artist)
+                .filter(|t| track_matches_album(t, &album))
                 .cloned()
                 .collect();
             if list.is_empty() && album.scope == "personal" {
                 list = self
                     .vault_tracks
                     .iter()
-                    .filter(|t| t.album == album.album && t.artist == album.artist)
+                    .filter(|t| track_matches_album(t, &album))
                     .cloned()
                     .collect();
             }
             list
         };
-        tracks.sort_by_key(|t| (t.disc_no, t.track_no));
+        tracks.sort_by(|a, b| {
+            a.disc_no
+                .cmp(&b.disc_no)
+                .then_with(|| a.track_no.cmp(&b.track_no))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
         if !tracks.is_empty() {
             self.play_queue(tracks, 0);
         } else {
@@ -2344,24 +2364,65 @@ impl BanksalApp {
         self.navigate(Route::AlbumDetail);
 
         if album.scope == "local" {
-            self.detail_tracks = self
+            let mut trks: Vec<PlayerTrack> = self
                 .local_tracks
                 .iter()
-                .filter(|t| t.album == album.album && t.artist == album.artist)
+                .filter(|t| track_matches_album(t, &album))
                 .cloned()
                 .collect();
+            trks.sort_by(|a, b| {
+                a.disc_no
+                    .cmp(&b.disc_no)
+                    .then_with(|| a.track_no.cmp(&b.track_no))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            self.detail_tracks = trks;
             self.detail_loading = false;
             return;
         }
 
-        // Tampilkan hasil lokal dari library_tracks segera, lalu segarkan dari server
-        let mut quick: Vec<PlayerTrack> = self
-            .library_tracks
-            .iter()
-            .filter(|t| t.album == album.album && t.artist == album.artist)
-            .cloned()
-            .collect();
-        quick.sort_by_key(|t| (t.disc_no, t.track_no));
+        // Gunakan scope tampilan pengguna (bukan album.scope!) agar album Vault Publik milik akun lain
+        // tetap dapat diambil lewat scope=all/global dan tidak terfilter oleh scope=personal pemilik aktif.
+        let scope_arg: String = if self.album_return_route == Route::Browse {
+            match self.browse_scope.as_str() {
+                "global" => "global".to_string(),
+                "personal" => "personal".to_string(),
+                _ => "all".to_string(),
+            }
+        } else {
+            "all".to_string()
+        };
+
+        // Tampilkan hasil lokal segera dari daftar track tersinkron, lalu segarkan dari server
+        let mut quick: Vec<PlayerTrack> = match scope_arg.as_str() {
+            "personal" => self
+                .vault_tracks
+                .iter()
+                .filter(|t| track_matches_album(t, &album))
+                .cloned()
+                .collect(),
+            "global" => self
+                .library_tracks
+                .iter()
+                .filter(|t| {
+                    (t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
+                        && track_matches_album(t, &album)
+                })
+                .cloned()
+                .collect(),
+            _ => self
+                .library_tracks
+                .iter()
+                .filter(|t| track_matches_album(t, &album))
+                .cloned()
+                .collect(),
+        };
+        quick.sort_by(|a, b| {
+            a.disc_no
+                .cmp(&b.disc_no)
+                .then_with(|| a.track_no.cmp(&b.track_no))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
         if !quick.is_empty() {
             self.detail_tracks = quick;
         }
@@ -2376,17 +2437,18 @@ impl BanksalApp {
         let agen_ref = self.account_gen.clone();
         let artist = album.artist.clone();
         let title = album.album.clone();
-        let scope_arg = if album.scope.is_empty() {
-            "all".to_string()
-        } else {
-            album.scope.clone()
-        };
         self.rt.spawn(async move {
             if let Ok(resp) = cli.album_detail(&artist, &title, &scope_arg).await {
                 if agen_ref.load(Ordering::SeqCst) != gen {
                     return;
                 }
                 let mut trks = resp.tracks;
+                trks.sort_by(|a, b| {
+                    a.disc_no
+                        .cmp(&b.disc_no)
+                        .then_with(|| a.track_no.cmp(&b.track_no))
+                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
                 store.apply_track_meta_overrides(&mut trks);
                 let _ = tx.send(BgEvent::AlbumDetailLoaded {
                     gen,
@@ -4961,19 +5023,27 @@ impl BanksalApp {
     // ─── Filtered Views Helpers ──────────────────────────────────────────────────
 
     pub fn filtered_albums(&self) -> Vec<AlbumSummary> {
-        let q = self.browse_search.trim().to_ascii_lowercase();
+        let q = self.browse_search.trim().to_lowercase();
         let mut out: Vec<AlbumSummary> = match self.browse_scope.as_str() {
             "local" => self.local_albums.clone(),
             "global" => self
                 .albums
                 .iter()
-                .filter(|a| a.scope == "global" || a.scope.is_empty())
+                .filter(|a| {
+                    a.scope == "global"
+                        || a.scope.is_empty()
+                        || a.scope == "mixed"
+                        || self
+                            .library_tracks
+                            .iter()
+                            .any(|t| t.is_public_vault() && track_matches_album(t, a))
+                })
                 .cloned()
                 .collect(),
             "personal" => self
                 .albums
                 .iter()
-                .filter(|a| a.scope == "personal")
+                .filter(|a| self.vault_tracks.iter().any(|t| track_matches_album(t, a)))
                 .cloned()
                 .collect(),
             _ => {
@@ -4984,8 +5054,7 @@ impl BanksalApp {
         };
         if !q.is_empty() {
             out.retain(|a| {
-                a.album.to_ascii_lowercase().contains(&q)
-                    || a.artist.to_ascii_lowercase().contains(&q)
+                a.album.to_lowercase().contains(&q) || a.artist.to_lowercase().contains(&q)
             });
         }
         match self.browse_sort.as_str() {
@@ -5001,10 +5070,24 @@ impl BanksalApp {
                     } else {
                         0u8
                     };
-                    let key = (t.artist.trim().to_lowercase(), t.album.trim().to_lowercase());
-                    let entry = rank_map.entry(key).or_insert(0);
-                    if r > *entry {
-                        *entry = r;
+                    let alb_key = if t.album.trim().is_empty() {
+                        "single / tanpa album".to_string()
+                    } else {
+                        t.album.trim().to_lowercase()
+                    };
+                    let art_key = if !t.album_artist.trim().is_empty() {
+                        t.album_artist.trim().to_lowercase()
+                    } else {
+                        t.artist.trim().to_lowercase()
+                    };
+                    for k in [
+                        (art_key, alb_key.clone()),
+                        (t.artist.trim().to_lowercase(), alb_key),
+                    ] {
+                        let entry = rank_map.entry(k).or_insert(0);
+                        if r > *entry {
+                            *entry = r;
+                        }
                     }
                 }
                 out.sort_by(|a, b| {
@@ -5026,21 +5109,16 @@ impl BanksalApp {
     }
 
     pub fn filtered_tracks(&self) -> Vec<PlayerTrack> {
-        let q = self.browse_search.trim().to_ascii_lowercase();
+        let q = self.browse_search.trim().to_lowercase();
         let mut out: Vec<PlayerTrack> = match self.browse_scope.as_str() {
             "local" => self.local_tracks.clone(),
             "global" => self
                 .library_tracks
                 .iter()
-                .filter(|t| t.scope == "global" || t.scope.is_empty())
+                .filter(|t| t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
                 .cloned()
                 .collect(),
-            "personal" => self
-                .library_tracks
-                .iter()
-                .filter(|t| t.scope == "personal")
-                .cloned()
-                .collect(),
+            "personal" => self.vault_tracks.clone(),
             _ => {
                 let mut all = self.library_tracks.clone();
                 all.extend(self.local_tracks.iter().cloned());
@@ -5052,18 +5130,18 @@ impl BanksalApp {
         }
         if !q.is_empty() {
             out.retain(|t| {
-                t.title.to_ascii_lowercase().contains(&q)
-                    || t.artist.to_ascii_lowercase().contains(&q)
-                    || t.album.to_ascii_lowercase().contains(&q)
+                t.title.to_lowercase().contains(&q)
+                    || t.artist.to_lowercase().contains(&q)
+                    || t.album.to_lowercase().contains(&q)
             });
         }
         match self.browse_sort.as_str() {
             "title" => out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
             "artist" => out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
             "quality" => out.sort_by(|a, b| {
-                b.bit_depth
-                    .cmp(&a.bit_depth)
-                    .then_with(|| b.sample_rate.cmp(&a.sample_rate))
+                (b.is_hi_res(), b.is_lossless(), b.bit_depth, b.sample_rate)
+                    .cmp(&(a.is_hi_res(), a.is_lossless(), a.bit_depth, a.sample_rate))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             }),
             _ => {}
         }
@@ -5072,6 +5150,23 @@ impl BanksalApp {
 }
 
 // ─── Utility Functions ───────────────────────────────────────────────────────────
+
+/// Mencocokkan track terhadap ringkasan album (mendukung album_artist kompilasi, beda kapitalisasi,
+/// serta track tanpa tag album yang dikelompokkan sebagai `"Single / Tanpa Album"`).
+pub fn track_matches_album(t: &PlayerTrack, album: &AlbumSummary) -> bool {
+    let want_alb = album.album.trim();
+    let alb_ok = if want_alb.eq_ignore_ascii_case("Single / Tanpa Album") {
+        t.album.trim().is_empty() || t.album.trim().eq_ignore_ascii_case(want_alb)
+    } else {
+        t.album.trim().to_lowercase() == want_alb.to_lowercase()
+    };
+    if !alb_ok {
+        return false;
+    }
+    let want_art = album.artist.trim().to_lowercase();
+    t.artist.trim().to_lowercase() == want_art
+        || (!t.album_artist.trim().is_empty() && t.album_artist.trim().to_lowercase() == want_art)
+}
 
 pub fn avatar_disk_key(account_id: &str) -> String {
     let clean: String = account_id

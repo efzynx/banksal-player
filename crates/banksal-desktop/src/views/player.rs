@@ -495,7 +495,22 @@ pub fn render_player(
                             cx.notify();
                         }))
                         .child(quality_badge(&track, false, p)),
-                ),
+                )
+                .when(track.is_public_vault(), |el| {
+                    let credit = track.public_vault_credit();
+                    let lbl = if credit.is_empty() {
+                        if en {
+                            "Public Vault".to_string()
+                        } else {
+                            "Vault Publik".to_string()
+                        }
+                    } else if en {
+                        format!("Public Vault · {credit}")
+                    } else {
+                        format!("Vault Publik · {credit}")
+                    };
+                    el.child(badge_pill(lbl, "vault", p))
+                }),
         );
 
     let is_queue_tab = app.player_tab == "queue";

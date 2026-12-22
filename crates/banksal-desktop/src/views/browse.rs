@@ -13,7 +13,7 @@ use crate::components::{
 };
 use crate::i18n::tr;
 use crate::icons::icon;
-use crate::state::{format_ms, ActiveInput, BanksalApp, Route};
+use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp, Route};
 use crate::theme::Palette;
 
 pub fn render_browse(
@@ -329,6 +329,9 @@ pub fn render_browse(
                 .grid_cols(cols)
                 .gap(px(14.0));
             for (i, alb) in albums.iter().enumerate() {
+                let is_own_vault = alb.scope == "personal"
+                    && app.vault_tracks.iter().any(|t| track_matches_album(t, alb));
+                let is_pub_vault = alb.scope == "personal" && !is_own_vault;
                 let sub_col = if alb.scope == "personal" {
                     p.vault
                 } else if alb.scope == "local" {
@@ -336,7 +339,13 @@ pub fn render_browse(
                 } else {
                     p.soft
                 };
-                let spec_tail = if alb.scope == "personal" {
+                let spec_tail = if is_pub_vault {
+                    if en {
+                        "Public Vault".to_string()
+                    } else {
+                        "Vault Publik".to_string()
+                    }
+                } else if alb.scope == "personal" {
                     "Vault".to_string()
                 } else if alb.scope == "local" {
                     "Local".to_string()
@@ -846,24 +855,50 @@ pub fn render_album_detail(
                             .text_color(p.soft)
                             .child(alb.artist.clone()),
                     )
-                    .child(
+                    .child({
+                        let pub_track = tracks
+                            .iter()
+                            .find(|t| t.is_public_vault())
+                            .or_else(|| {
+                                app.library_tracks
+                                    .iter()
+                                    .find(|t| t.is_public_vault() && track_matches_album(t, &alb))
+                            });
+                        let (scope_label, scope_variant) = if alb.scope == "local" {
+                            (tr("local_music", en).to_string(), "accent")
+                        } else if let Some(pt) = pub_track {
+                            let credit = pt.public_vault_credit();
+                            let lbl = if credit.is_empty() {
+                                if en {
+                                    "Public Vault".to_string()
+                                } else {
+                                    "Vault Publik".to_string()
+                                }
+                            } else if en {
+                                format!("Public Vault · {credit}")
+                            } else {
+                                format!("Vault Publik · {credit}")
+                            };
+                            (lbl, "vault")
+                        } else if alb.scope == "personal" {
+                            (tr("personal_vault", en).to_string(), "accent")
+                        } else {
+                            (tr("global_catalog", en).to_string(), "accent")
+                        };
+                        let quality_opt = if tracks.iter().any(|t| t.is_hi_res()) {
+                            Some("Hi-Res Lossless".to_string())
+                        } else if tracks.iter().any(|t| t.is_lossless()) {
+                            Some("Lossless".to_string())
+                        } else {
+                            tracks.first().map(|t| t.quality_label())
+                        };
                         div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(badge_pill(
-                                if alb.scope == "personal" {
-                                    tr("personal_vault", en)
-                                } else if alb.scope == "local" {
-                                    tr("local_music", en)
-                                } else {
-                                    tr("global_catalog", en)
-                                },
-                                "accent",
-                                p,
-                            ))
-                            .child(badge_pill("Lossless", "default", p)),
-                    )
+                            .child(badge_pill(scope_label, scope_variant, p))
+                            .when_some(quality_opt, |el, ql| el.child(badge_pill(ql, "default", p)))
+                    })
                     .child(
                         div()
                             .pt(px(6.0))
@@ -877,21 +912,27 @@ pub fn render_album_detail(
                                     p,
                                     neu,
                                 )
+                                .when(tracks.is_empty(), |b| b.opacity(0.45))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.shuffle_on = false;
-                                    this.play_queue(trks_play.clone(), 0);
-                                    cx.notify();
+                                    if !trks_play.is_empty() {
+                                        this.shuffle_on = false;
+                                        this.play_queue(trks_play.clone(), 0);
+                                        cx.notify();
+                                    }
                                 })),
                             )
                             .child(
                                 secondary_btn("alb-shuffle-all", tr("shuffle", en), false, p, neu)
+                                    .when(tracks.is_empty(), |b| b.opacity(0.45))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shuffle_on = true;
-                                        this.play_queue(trks_shuf.clone(), 0);
-                                        cx.notify();
+                                        if !trks_shuf.is_empty() {
+                                            this.shuffle_on = true;
+                                            this.play_queue(trks_shuf.clone(), 0);
+                                            cx.notify();
+                                        }
                                     })),
                             )
-                            .when(alb.scope != "local", |el| {
+                            .when(alb.scope != "local" && !tracks.is_empty(), |el| {
                                 el.child(
                                     secondary_btn(
                                         "alb-dl-all",

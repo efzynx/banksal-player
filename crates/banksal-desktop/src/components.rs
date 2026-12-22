@@ -4806,14 +4806,29 @@ pub fn render_overlays(
         } else {
             "—".into()
         };
-        let scope_str = match trk.scope.as_str() {
-            "personal" => tr("personal_vault", en).to_string(),
-            "local" => tr("local_music", en).to_string(),
-            _ => {
+        let scope_str = if trk.is_public_vault() {
+            let credit = trk.public_vault_credit();
+            if credit.is_empty() {
                 if en {
-                    "Global catalog".into()
+                    "Public Vault".into()
                 } else {
-                    "Katalog Global".into()
+                    "Vault Publik".into()
+                }
+            } else if en {
+                format!("Public Vault · {credit}")
+            } else {
+                format!("Vault Publik · {credit}")
+            }
+        } else {
+            match trk.scope.as_str() {
+                "personal" => tr("personal_vault", en).to_string(),
+                "local" => tr("local_music", en).to_string(),
+                _ => {
+                    if en {
+                        "Global catalog".into()
+                    } else {
+                        "Katalog Global".into()
+                    }
                 }
             }
         };

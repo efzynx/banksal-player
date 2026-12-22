@@ -276,6 +276,33 @@ impl PlayerTrack {
         parts.join(" · ")
     }
 
+    /// `true` bila track berasal dari Vault Pribadi yang dibagikan ke katalog publik.
+    pub fn is_public_vault(&self) -> bool {
+        self.scope == "personal"
+            && matches!(
+                self.visibility.trim().to_ascii_lowercase().as_str(),
+                "public_stream" | "public_download"
+            )
+    }
+
+    /// Kredit pemilik untuk track Vault publik (mis. `"ADMIN (@owner)"` atau `"@owner"`).
+    pub fn public_vault_credit(&self) -> String {
+        if !self.is_public_vault() {
+            return String::new();
+        }
+        let display = self.owner_display.trim();
+        let username = self.owner_username.trim();
+        if !display.is_empty() && !username.is_empty() && !display.eq_ignore_ascii_case(username) {
+            format!("{display} (@{username})")
+        } else if !username.is_empty() {
+            format!("@{username}")
+        } else if !display.is_empty() {
+            display.to_string()
+        } else {
+            String::new()
+        }
+    }
+
     /// Mengembalikan `true` hanya untuk codec lossless terverifikasi.
     /// Jika `codec` kosong pada kontainer `m4a`/`mp4` (yang bisa berisi AAC lossy maupun ALAC
     /// lossless), hanya anggap lossless bila metadata `quality` secara eksplisit menyatakan
@@ -1054,5 +1081,25 @@ mod tests {
         assert!(!explicit_aac.is_lossless());
         assert!(!explicit_aac.is_hi_res());
         assert_eq!(explicit_aac.quality_label(), "AAC");
+
+        // Klasifikasi dan kredit Vault Publik.
+        let pub_vault = PlayerTrack {
+            scope: "personal".into(),
+            visibility: "public_stream".into(),
+            owner_display: "ADMIN".into(),
+            owner_username: "owner".into(),
+            ..Default::default()
+        };
+        assert!(pub_vault.is_public_vault());
+        assert_eq!(pub_vault.public_vault_credit(), "ADMIN (@owner)");
+
+        let priv_vault = PlayerTrack {
+            scope: "personal".into(),
+            visibility: "private".into(),
+            owner_username: "owner".into(),
+            ..Default::default()
+        };
+        assert!(!priv_vault.is_public_vault());
+        assert!(priv_vault.public_vault_credit().is_empty());
     }
 }
