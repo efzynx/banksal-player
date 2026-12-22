@@ -82,8 +82,10 @@ import id.banksal.player.core.formatMs
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.SettingsSubpage
 import id.banksal.player.ui.SleepTimerMode
+import id.banksal.player.ui.components.BanksalActionButton
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
+import id.banksal.player.ui.components.BanksalSelectableTile
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.SettingSwitchRow
@@ -91,6 +93,7 @@ import id.banksal.player.ui.components.SettingsCategoryRow
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.AvailableUiStyles
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
 
 @Composable
@@ -133,8 +136,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 172.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 172.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when (state.settingsSubpage) {
@@ -381,15 +383,14 @@ private fun SettingsAudioPage(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(str.outputDevicesHeading, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                OutlinedButton(
+                BanksalActionButton(
+                    text = str.scanBtn,
+                    icon = Icons.Rounded.Refresh,
                     onClick = onRefreshDac,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, c.borderSolid),
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(str.scanBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
+                    height = 36.dp,
+                    cornerRadius = 11.dp,
+                    horizontalPadding = 12.dp,
+                )
             }
 
             if (state.dacDevices.isEmpty()) {
@@ -399,30 +400,59 @@ private fun SettingsAudioPage(
                     fontSize = 12.sp,
                 )
             } else {
+                val neu = BanksalTheme.isNeumorphism
                 state.dacDevices.forEach { dev ->
                     val selected = s.directDacDevice == dev.hwId
-                    BanksalCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectDac(dev.hwId) },
-                        radius = 14.dp,
-                        borderColor = if (selected) c.vault else c.border,
-                        borderWidth = if (selected) 1.6.dp else 1.dp,
-                        elevation = 0.dp,
-                        backgroundColor = if (selected) c.surface else c.lowest,
+                    BanksalSelectableTile(
+                        selected = selected,
+                        onClick = { onSelectDac(dev.hwId) },
+                        modifier = Modifier.fillMaxWidth(),
+                        activeBorderColor = c.vault,
+                        cornerRadius = 15.dp,
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
+                            val iconWellMod = if (neu) {
+                                if (selected) {
+                                    Modifier
+                                        .size(38.dp)
+                                        .neuRaised(
+                                            cornerRadius = 11.dp,
+                                            elevation = 4.dp,
+                                            topColor = c.highest,
+                                            bottomColor = c.base,
+                                            shadowColor = c.neuRaiseShadow,
+                                            highlightColor = c.neuRaiseHighlight,
+                                            rimColor = c.neuRim,
+                                            borderColor = c.vaultBorder,
+                                        )
+                                        .clip(RoundedCornerShape(11.dp))
+                                } else {
+                                    Modifier
+                                        .size(38.dp)
+                                        .neuRecessed(
+                                            cornerRadius = 11.dp,
+                                            depth = 4.5.dp,
+                                            backgroundColor = c.lowest,
+                                            shadowColor = c.neuRecessShadow,
+                                            highlightColor = c.neuRecessHighlight,
+                                            borderColor = c.border,
+                                        )
+                                        .clip(RoundedCornerShape(11.dp))
+                                }
+                            } else {
+                                Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) c.vaultSoft else c.base),
+                                    .background(if (selected) c.vaultSoft else c.base)
+                            }
+                            Box(
+                                modifier = iconWellMod,
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -458,13 +488,26 @@ private fun SettingsAudioPage(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = if (str.isIndonesian) "Terpilih" else "Selected",
                                     tint = c.vault,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(21.dp),
                                 )
                             } else {
                                 Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .border(1.5.dp, c.borderSolid, CircleShape),
+                                    modifier = if (neu) {
+                                        Modifier
+                                            .size(20.dp)
+                                            .neuRecessed(
+                                                depth = 3.5.dp,
+                                                backgroundColor = c.lowest,
+                                                shadowColor = c.neuRecessShadow,
+                                                highlightColor = c.neuRecessHighlight,
+                                                borderColor = c.borderSolid,
+                                                isCircle = true,
+                                            )
+                                    } else {
+                                        Modifier
+                                            .size(18.dp)
+                                            .border(1.5.dp, c.borderSolid, CircleShape)
+                                    },
                                 )
                             }
                         }
@@ -611,23 +654,13 @@ private fun SettingsAudioPage(
                 accentVault = true,
             )
 
-            OutlinedButton(
+            BanksalActionButton(
+                text = if (isId) "Eject / Lepas USB DAC Sekarang" else "Eject / Release USB DAC Now",
+                icon = Icons.Rounded.Eject,
                 onClick = onEjectUsbDac,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, c.borderSolid),
-            ) {
-                Icon(Icons.Rounded.Eject, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (isId) "Eject / Lepas USB DAC Sekarang" else "Eject / Release USB DAC Now",
-                    color = c.ink,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp,
+            )
 
             if (state.outputProfiles.isNotEmpty()) {
                 HorizontalDivider(color = c.border)
@@ -653,15 +686,12 @@ private fun SettingsAudioPage(
                         }
                     }.joinToString(" · ")
 
-                    BanksalCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onActivateOutputProfile(prof) },
-                        radius = 14.dp,
-                        borderColor = if (isActive) c.vault else c.border,
-                        borderWidth = if (isActive) 1.5.dp else 1.dp,
-                        elevation = 0.dp,
-                        backgroundColor = if (isActive) c.surface else c.lowest,
+                    BanksalSelectableTile(
+                        selected = isActive,
+                        onClick = { onActivateOutputProfile(prof) },
+                        modifier = Modifier.fillMaxWidth(),
+                        activeBorderColor = c.vault,
+                        cornerRadius = 15.dp,
                     ) {
                         Row(
                             modifier = Modifier
@@ -1336,19 +1366,14 @@ private fun SettingsLocalMusicPage(
             )
 
             if (s.localMusicMode == "custom") {
-                Button(
+                BanksalActionButton(
+                    text = str.pickFolderAndroidBtn,
+                    icon = Icons.Rounded.FolderOpen,
                     onClick = onPickLocalFolder,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.base, contentColor = c.ink),
-                    border = BorderStroke(1.dp, c.accentBorder),
-                ) {
-                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(str.pickFolderAndroidBtn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                    cornerRadius = 13.dp,
+                )
 
                 OutlinedTextField(
                     value = folderDraft,
@@ -1428,19 +1453,16 @@ private fun SettingsLocalMusicPage(
                 fontWeight = FontWeight.Medium,
             )
 
-            Button(
+            BanksalActionButton(
+                text = str.scanLocalNowBtn,
+                icon = Icons.Rounded.Refresh,
                 onClick = onScanLocalMusic,
                 enabled = s.localMusicEnabled,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(str.scanLocalNowBtn, fontWeight = FontWeight.Bold)
-            }
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+                height = 46.dp,
+                cornerRadius = 14.dp,
+            )
         }
     }
 }
@@ -1482,14 +1504,18 @@ private fun SettingsAppearancePage(
                 val triggerMod = if (BanksalTheme.isNeumorphism) {
                     Modifier
                         .fillMaxWidth()
-                        .neuRecessed(
-                            cornerRadius = 13.dp,
-                            backgroundColor = c.lowest,
-                            shadowColor = c.neuRecessShadow,
-                            highlightColor = c.neuRecessHighlight,
+                        .neuRaised(
+                            cornerRadius = 14.dp,
+                            elevation = 5.5.dp,
+                            topColor = c.highest,
+                            bottomColor = c.base,
+                            shadowColor = c.neuRaiseShadow,
+                            highlightColor = c.neuRaiseHighlight,
+                            rimColor = c.neuRim,
                             borderColor = c.accentBorder,
+                            borderWidth = 1.2.dp,
                         )
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { styleMenuOpen = true }
                 } else {
                     Modifier
@@ -1582,14 +1608,44 @@ private fun SettingsAppearancePage(
                 Text(str.colorSchemeLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val neu = BanksalTheme.isNeumorphism
                     AvailableColorSchemes.forEach { scheme ->
                         val active = s.colorScheme.equals(scheme.id, ignoreCase = true) ||
                             (s.colorScheme.isBlank() && scheme.id == "amber")
                         val swatch = if (c.isDark) scheme.swatchDark else scheme.swatchLight
-                        Column(
-                            modifier = Modifier
+                        val tileMod = if (neu) {
+                            val surface = if (active) {
+                                Modifier.neuRecessed(
+                                    cornerRadius = 13.dp,
+                                    depth = 5.5.dp,
+                                    backgroundColor = c.lowest,
+                                    shadowColor = c.neuRecessShadow,
+                                    highlightColor = c.neuRecessHighlight,
+                                    borderColor = c.accent,
+                                    borderWidth = 1.5.dp,
+                                )
+                            } else {
+                                Modifier.neuRaised(
+                                    cornerRadius = 13.dp,
+                                    elevation = 5.dp,
+                                    topColor = c.highest,
+                                    bottomColor = c.base,
+                                    shadowColor = c.neuRaiseShadow,
+                                    highlightColor = c.neuRaiseHighlight,
+                                    rimColor = c.neuRim,
+                                    borderColor = c.border,
+                                )
+                            }
+                            Modifier
+                                .weight(1f)
+                                .then(surface)
+                                .clip(RoundedCornerShape(13.dp))
+                                .clickable { onUpdateSettings { it.copy(colorScheme = scheme.id) } }
+                                .padding(vertical = 9.dp, horizontal = 4.dp)
+                        } else {
+                            Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) c.accentSoft else c.lowest)
@@ -1599,7 +1655,10 @@ private fun SettingsAppearancePage(
                                     shape = RoundedCornerShape(12.dp),
                                 )
                                 .clickable { onUpdateSettings { it.copy(colorScheme = scheme.id) } }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                        }
+                        Column(
+                            modifier = tileMod,
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -1919,18 +1978,14 @@ private fun SettingsPlaybackPage(
                 color = c.soft,
                 fontSize = 12.sp,
             )
-            OutlinedButton(
+            BanksalActionButton(
+                text = str.streamClearCacheBtn,
                 onClick = onClearStreamCache,
                 enabled = state.streamCacheStats.bytesUsed > 0L || state.streamCacheStats.entries > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, c.borderSolid),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-            ) {
-                Text(str.streamClearCacheBtn, fontWeight = FontWeight.Bold)
-            }
+                danger = true,
+                modifier = Modifier.fillMaxWidth(),
+                height = 42.dp,
+            )
         }
     }
 
@@ -1968,35 +2023,24 @@ private fun SettingsPlaybackPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Button(
+                BanksalActionButton(
+                    text = if (snap.isPlaying) str.pauseBtn else str.playBtn,
+                    icon = if (snap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     onClick = onTogglePlay,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-                ) {
-                    Icon(
-                        imageVector = if (snap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (snap.isPlaying) str.pauseBtn else str.playBtn, fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    height = 44.dp,
+                    cornerRadius = 13.dp,
+                )
+                BanksalActionButton(
+                    text = str.stopAndReleaseBtn,
+                    icon = Icons.Rounded.Stop,
                     onClick = onStopPlayback,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(13.dp),
-                    border = BorderStroke(1.dp, c.error.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(str.stopAndReleaseBtn, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
+                    danger = true,
+                    modifier = Modifier.weight(1f),
+                    height = 44.dp,
+                    cornerRadius = 13.dp,
+                )
             }
         }
     }
@@ -2015,18 +2059,14 @@ private fun SettingsPlaybackPage(
                 ratio = (state.offlineTotalBytes.toFloat() / softCap.toFloat()).coerceIn(0f, 1f),
                 fillColor = c.vault,
             )
-            OutlinedButton(
+            BanksalActionButton(
+                text = str.clearEntireCacheBtn,
                 onClick = onClearCache,
                 enabled = state.offlineEntries.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, c.borderSolid),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-            ) {
-                Text(str.clearEntireCacheBtn, fontWeight = FontWeight.Bold)
-            }
+                danger = true,
+                modifier = Modifier.fillMaxWidth(),
+                height = 42.dp,
+            )
         }
     }
 }
@@ -2077,7 +2117,8 @@ private fun SettingsAboutPage(state: MainUiState) {
             if (crashLog.isNullOrBlank()) {
                 Text(str.crashNoLog, color = c.soft, fontSize = 12.sp)
             } else {
-                OutlinedButton(
+                BanksalActionButton(
+                    text = str.crashShareBtn,
                     onClick = {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -2086,29 +2127,19 @@ private fun SettingsAboutPage(state: MainUiState) {
                         }
                         context.startActivity(Intent.createChooser(send, str.crashShareBtn))
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, c.borderSolid),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent),
-                ) {
-                    Text(str.crashShareBtn, fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 42.dp,
+                )
+                BanksalActionButton(
+                    text = str.crashClearBtn,
                     onClick = {
                         CrashLogStore.clear(context)
                         crashLog = null
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, c.borderSolid),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-                ) {
-                    Text(str.crashClearBtn, fontWeight = FontWeight.Bold)
-                }
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 42.dp,
+                )
             }
         }
     }
@@ -2122,11 +2153,12 @@ private fun ChipSettingGroup(
     onSelect: (String) -> Unit,
 ) {
     val c = BanksalTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val gap = if (BanksalTheme.isNeumorphism) 8.dp else 6.dp
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         Text(label, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             options.forEach { (value, title) ->
                 PillChip(

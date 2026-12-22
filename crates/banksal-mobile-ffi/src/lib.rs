@@ -79,6 +79,8 @@ struct MobileCore {
     playback: Mutex<PlaybackState>,
     download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
     upload_progress: Mutex<Option<UploadProgressItem>>,
+    /// Cache key lagu yang sudah pernah dicoba upgrade word-synced di sesi ini (hindari retry/stall berulang).
+    word_sync_attempted: Mutex<HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -88,6 +90,7 @@ struct PlaybackState {
     shuffle_on: bool,
     shuffle_order: Vec<usize>,
     repeat_on: bool,
+    repeat_mode: String,
     generation: u64,
     last_ended_gen: Option<u64>,
     released_resume_pos_ms: Option<u64>,
@@ -174,6 +177,7 @@ struct PlayerStatePayload {
     queue_index: i32,
     shuffle_on: bool,
     repeat_on: bool,
+    repeat_mode: String,
     volume: f32,
     muted: bool,
     current_cached: bool,
@@ -249,6 +253,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             playback: Mutex::new(PlaybackState::default()),
             download_progress: Mutex::new(HashMap::new()),
             upload_progress: Mutex::new(None),
+            word_sync_attempted: Mutex::new(HashSet::new()),
         });
         let _ = CORE.set(created.clone());
         spawn_background_supervisor(created.clone());
@@ -412,13 +417,23 @@ fn effective_position_ms(core: &MobileCore) -> u64 {
 
 /// Menyimpan snapshot antrean, indeks, posisi, dan mode ke SQLite (di-key akun aktif).
 fn save_session_now(core: &MobileCore, position_ms: Option<u64>) {
-    let (queue, index, shuffle_on, repeat_on) = {
+    let (queue, index, shuffle_on, repeat_on, repeat_mode) = {
         let pb = core.playback.lock().unwrap();
+        let mode = if pb.repeat_mode.is_empty() {
+            if pb.repeat_on {
+                "all".to_string()
+            } else {
+                "off".to_string()
+            }
+        } else {
+            pb.repeat_mode.clone()
+        };
         (
             pb.queue.clone(),
             pb.queue_index,
             pb.shuffle_on,
             pb.repeat_on,
+            mode,
         )
     };
     let Some(idx) = index else {
@@ -435,6 +450,7 @@ fn save_session_now(core: &MobileCore, position_ms: Option<u64>) {
         position_ms: pos,
         shuffle_on,
         repeat_on,
+        repeat_mode,
         updated_at: 0,
     };
     let _ = core.store.save_playback_session(&account_id, &snapshot);
@@ -642,14 +658,18 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
                     let mut pb = core.playback.lock().unwrap();
                     if !pb.queue.is_empty() && pb.preloaded_for_gen != Some(pb.generation) {
                         let cur = pb.queue_index.unwrap_or(0).min(pb.queue.len() - 1);
-                        let nxt = resolve_next_queue_index(
-                            pb.queue.len(),
-                            cur,
-                            1,
-                            pb.shuffle_on,
-                            pb.repeat_on,
-                            &pb.shuffle_order,
-                        );
+                        let nxt = if pb.repeat_mode == "one" {
+                            Some(cur)
+                        } else {
+                            resolve_next_queue_index(
+                                pb.queue.len(),
+                                cur,
+                                1,
+                                pb.shuffle_on,
+                                pb.repeat_on,
+                                &pb.shuffle_order,
+                            )
+                        };
                         pb.preloaded_for_gen = Some(pb.generation);
                         if let Some(idx) = nxt {
                             pb.preloaded_next_idx = Some(idx);
@@ -685,22 +705,26 @@ fn spawn_background_supervisor(core: Arc<MobileCore>) {
             }
 
             // 3. Auto-advance standar bila lagu berakhir (mis. sample rate berubah atau gapless nonaktif)
-            let should_advance = {
+            let end_delta: Option<isize> = {
                 let mut pb = core.playback.lock().unwrap();
                 if pb.queue.is_empty() || pb.queue_index.is_none() {
-                    false
+                    None
                 } else {
                     let snap = core.audio.snapshot();
                     if snap.status == PlaybackStatus::Ended && pb.last_ended_gen != Some(pb.generation) {
                         pb.last_ended_gen = Some(pb.generation);
-                        true
+                        if pb.repeat_mode == "one" {
+                            Some(0)
+                        } else {
+                            Some(1)
+                        }
                     } else {
-                        false
+                        None
                     }
                 }
             };
-            if should_advance {
-                let _ = advance_queue(&core, 1, 0);
+            if let Some(d) = end_delta {
+                let _ = advance_queue(&core, d, 0);
             }
             }
         });
@@ -1036,6 +1060,11 @@ fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
         queue_index: pb.queue_index.map(|i| i as i32).unwrap_or(-1),
         shuffle_on: pb.shuffle_on,
         repeat_on: pb.repeat_on,
+        repeat_mode: if pb.repeat_mode.is_empty() {
+            if pb.repeat_on { "all".to_string() } else { "off".to_string() }
+        } else {
+            pb.repeat_mode.clone()
+        },
         volume: settings.volume,
         muted: settings.muted,
         current_cached,
@@ -1346,13 +1375,69 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
         track_id.to_string()
     };
 
+    let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
+
+    let expected_dur_ms = meta_track
+        .as_ref()
+        .map(|t| if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 })
+        .unwrap_or(0);
+
     // Jika mode Auto, cek cache SQLite terlebih dulu (menghormati sumber pilihan manual user sebelumnya).
+    // Mengembalikan fallback secara langsung (non-blocking) agar UI Android tidak pernah macet menunggu jaringan,
+    // lalu bila belum ada timing kata & bukan pilihan manual, coba upgrade word-synced sekali di latar belakang.
+    let spawn_bg_word_upgrade =
+        |core: &Arc<MobileCore>, ck: String, trk: PlayerTrack, existing: Vec<LyricLine>| {
+            let should_try = {
+                let mut set = core.word_sync_attempted.lock().unwrap();
+                set.insert(ck.clone())
+            };
+            if !should_try {
+                return;
+            }
+            let store_bg = core.store.clone();
+            let dur = if trk.duration_ms > 0 {
+                trk.duration_ms
+            } else {
+                trk.duration * 1000
+            };
+            core.rt.spawn(async move {
+                if let Some(fetched) = banksal_core::lyrics::fetch_word_synced_lyrics(
+                    &trk.title, &trk.artist, &trk.album, dur,
+                )
+                .await
+                {
+                    let lines = banksal_core::lyrics::clean_lyric_lines(fetched.lines);
+                    let text = banksal_core::lyrics::clean_plain_lyrics(&fetched.text);
+                    if banksal_core::lyrics::has_word_timing(&lines)
+                        && (existing.is_empty()
+                            || banksal_core::lyrics::lyrics_text_compatible(&existing, &lines))
+                    {
+                        let _ = store_bg.save_cached_lyrics(&ck, &fetched.source, &lines, &text);
+                    }
+                }
+            });
+        };
+
     if is_auto {
         if let Ok(Some((lines, text, source))) = core.store.get_cached_lyrics(&cache_key) {
             let lines = banksal_core::lyrics::clean_lyric_lines(lines);
             let text = banksal_core::lyrics::clean_plain_lyrics(&text);
-            if !lines.is_empty() || !text.is_empty() {
-                return ok_json(LyricsPayload { lines, text, source });
+            let plausible = banksal_core::lyrics::lyrics_duration_plausible(&lines, expected_dur_ms);
+            if plausible && (!lines.is_empty() || !text.is_empty()) {
+                let is_manual_choice = source.ends_with("(Manual)");
+                if auto_enabled
+                    && !is_manual_choice
+                    && !banksal_core::lyrics::has_word_timing(&lines)
+                {
+                    if let Some(t) = meta_track.clone() {
+                        spawn_bg_word_upgrade(&core, cache_key.clone(), t, lines.clone());
+                    }
+                }
+                return ok_json(LyricsPayload {
+                    lines,
+                    text,
+                    source,
+                });
             }
         }
     }
@@ -1365,13 +1450,22 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
                 let lines = banksal_core::lyrics::clean_lyric_lines(lines);
                 let text = banksal_core::lyrics::clean_plain_lyrics(&text);
                 if !lines.is_empty() || !text.is_empty() {
+                    let src = if prov == "server" {
+                        "Lokal (Manual)".to_string()
+                    } else {
+                        "Lokal".to_string()
+                    };
                     if prov == "server" {
-                        let _ = core.store.save_cached_lyrics(&cache_key, "Lokal", &lines, &text);
+                        let _ = core.store.save_cached_lyrics(&cache_key, &src, &lines, &text);
+                    } else if auto_enabled && !banksal_core::lyrics::has_word_timing(&lines) {
+                        if let Some(t) = meta_track.clone() {
+                            spawn_bg_word_upgrade(&core, cache_key.clone(), t, lines.clone());
+                        }
                     }
                     return ok_json(LyricsPayload {
                         lines,
                         text,
-                        source: "Lokal".to_string(),
+                        source: src,
                     });
                 }
             }
@@ -1379,14 +1473,24 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
             if let Ok(r) = core.rt.block_on(cli.track_lyrics(track_id)) {
                 let lines = banksal_core::lyrics::clean_lyric_lines(r.lines);
                 let text = banksal_core::lyrics::clean_plain_lyrics(&r.text);
-                if !lines.is_empty() || !text.is_empty() {
-                    if prov == "server" {
-                        let _ = core.store.save_cached_lyrics(&cache_key, "Server", &lines, &text);
+                if banksal_core::lyrics::lyrics_duration_plausible(&lines, expected_dur_ms)
+                    && (!lines.is_empty() || !text.is_empty())
+                {
+                    let src = if prov == "server" {
+                        "Server (Manual)".to_string()
+                    } else {
+                        "Server".to_string()
+                    };
+                    let _ = core.store.save_cached_lyrics(&cache_key, &src, &lines, &text);
+                    if is_auto && auto_enabled && !banksal_core::lyrics::has_word_timing(&lines) {
+                        if let Some(t) = meta_track.clone() {
+                            spawn_bg_word_upgrade(&core, cache_key.clone(), t, lines.clone());
+                        }
                     }
                     return ok_json(LyricsPayload {
                         lines,
                         text,
-                        source: "Server".to_string(),
+                        source: src,
                     });
                 }
             }
@@ -1401,28 +1505,26 @@ pub fn op_fetch_lyrics_from_source(track_id: &str, provider: &str) -> String {
     }
 
     // Pencarian daring (Auto jika aktif di setelan, atau provider manual yang diminta pengguna)
-    let auto_enabled = core.settings.lock().unwrap().auto_lyrics_enabled;
     if !is_auto || auto_enabled {
         if let Some(t) = meta_track {
             let dur = if t.duration_ms > 0 { t.duration_ms } else { t.duration * 1000 };
-            if let Some(fetched) = core.rt.block_on(
-                banksal_core::lyrics::fetch_lyrics_from_provider(
-                    &prov, &t.title, &t.artist, &t.album, dur,
-                ),
-            ) {
+            let online = core.rt.block_on(banksal_core::lyrics::fetch_lyrics_from_provider(
+                &prov, &t.title, &t.artist, &t.album, dur,
+            ));
+            if let Some(fetched) = online {
                 let lines = banksal_core::lyrics::clean_lyric_lines(fetched.lines);
                 let text = banksal_core::lyrics::clean_plain_lyrics(&fetched.text);
                 if !lines.is_empty() || !text.is_empty() {
-                    let _ = core.store.save_cached_lyrics(
-                        &cache_key,
-                        &fetched.source,
-                        &lines,
-                        &text,
-                    );
+                    let src = if !is_auto && !fetched.source.ends_with("(Manual)") {
+                        format!("{} (Manual)", fetched.source)
+                    } else {
+                        fetched.source
+                    };
+                    let _ = core.store.save_cached_lyrics(&cache_key, &src, &lines, &text);
                     return ok_json(LyricsPayload {
                         lines,
                         text,
-                        source: fetched.source,
+                        source: src,
                     });
                 }
             }
@@ -1760,20 +1862,26 @@ pub fn op_set_shuffle(on: bool) -> String {
     ok_json(on)
 }
 
-pub fn op_set_repeat(on: bool) -> String {
+pub fn op_set_repeat_mode(mode: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let norm = match mode.trim().to_ascii_lowercase().as_str() {
+        "one" | "single" | "track" => "one",
+        "all" | "queue" | "true" => "all",
+        _ => "off",
+    };
     {
         let mut pb = core.playback.lock().unwrap();
-        pb.repeat_on = on;
+        pb.repeat_mode = norm.to_string();
+        pb.repeat_on = norm != "off";
         pb.preloaded_for_gen = None;
         pb.preloaded_next_idx = None;
     }
     core.audio.clear_next();
     save_session_now(&core, None);
-    ok_json(on)
+    ok_json(norm.to_string())
 }
 
 pub fn op_get_player_state() -> String {
@@ -3299,12 +3407,13 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetRepeat(
-        env: JNIEnv<'_>,
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetRepeatMode(
+        mut env: JNIEnv<'_>,
         _cls: JClass<'_>,
-        on: jboolean,
+        mode: JString<'_>,
     ) -> jstring {
-        ret_str(&env, op_set_repeat(on != 0))
+        let m = jstr(&mut env, mode);
+        ret_str(&env, op_set_repeat_mode(&m))
     }
 
     #[unsafe(no_mangle)]
@@ -4024,13 +4133,25 @@ pub fn op_restore_playback_session() -> String {
             let idx = session.current_index.min(len - 1);
             let pos = session.position_ms;
             let shuffle = session.shuffle_on;
-            let repeat = session.repeat_on;
+            let restored_mode = match session.repeat_mode.trim().to_ascii_lowercase().as_str() {
+                "one" | "single" | "track" => "one".to_string(),
+                "all" | "queue" => "all".to_string(),
+                "off" => "off".to_string(),
+                _ => {
+                    if session.repeat_on {
+                        "all".to_string()
+                    } else {
+                        "off".to_string()
+                    }
+                }
+            };
             {
                 let mut pb = core.playback.lock().unwrap();
                 pb.queue = session.queue;
                 pb.queue_index = Some(idx);
                 pb.shuffle_on = shuffle;
-                pb.repeat_on = repeat;
+                pb.repeat_on = restored_mode != "off";
+                pb.repeat_mode = restored_mode;
                 pb.shuffle_order = if shuffle {
                     build_shuffle_order(len, idx, current_seed())
                 } else {

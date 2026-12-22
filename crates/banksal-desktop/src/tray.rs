@@ -31,63 +31,19 @@ impl Default for TraySnapshot {
     }
 }
 
-/// Menghasilkan ikon kotak membulat gradien amber BANKSAL dengan waveform tengah (32x32 RGBA).
+/// Memuat ikon aplikasi BANKSAL 32x32 RGBA dari aset resmi `icons/32x32.png`.
 fn render_logo_rgba(size: u32) -> Vec<u8> {
-    let mut buf = vec![0u8; (size * size * 4) as usize];
-    let s = size as f32;
-    let r = s * 0.28;
-
-    // 5 batang waveform terpusat menyerupai ikon `graphic_eq`
-    let bars: &[(f32, f32)] = &[
-        (0.24, 0.26),
-        (0.37, 0.50),
-        (0.50, 0.68),
-        (0.63, 0.50),
-        (0.76, 0.26),
-    ];
-    let bar_half_w = s * 0.042;
-
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-
-            // Signed distance ke rounded square [1.5 .. s-1.5]
-            let margin = 1.5;
-            let half = s * 0.5 - margin;
-            let dx = (fx - s * 0.5).abs() - (half - r);
-            let dy = (fy - s * 0.5).abs() - (half - r);
-            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-            if dist > 0.7 {
-                continue;
-            }
-            let aa = (0.7 - dist).clamp(0.0, 1.0);
-            let t = ((fx + fy) / (2.0 * s)).clamp(0.0, 1.0);
-
-            // Gradien amber (#E0A75E -> #D89B4D)
-            let mut red = 224.0 * (1.0 - t) + 216.0 * t;
-            let mut green = 167.0 * (1.0 - t) + 155.0 * t;
-            let mut blue = 94.0 * (1.0 - t) + 77.0 * t;
-
-            let in_bar = bars.iter().any(|(bx_rel, bh_rel)| {
-                let bx = bx_rel * s;
-                let half_h = bh_rel * s * 0.5;
-                (fx - bx).abs() <= bar_half_w && (fy - s * 0.5).abs() <= half_h
-            });
-            if in_bar {
-                red = 20.0;
-                green = 16.0;
-                blue = 9.0;
-            }
-
-            let idx = ((y * size + x) * 4) as usize;
-            buf[idx] = red.round() as u8;
-            buf[idx + 1] = green.round() as u8;
-            buf[idx + 2] = blue.round() as u8;
-            buf[idx + 3] = (aa * 255.0).round() as u8;
-        }
+    const ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
+    if let Ok(img) = image::load_from_memory(ICON_PNG) {
+        let rgba = if img.width() == size && img.height() == size {
+            img.to_rgba8()
+        } else {
+            img.resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+                .to_rgba8()
+        };
+        return rgba.into_raw();
     }
-    buf
+    vec![0u8; (size * size * 4) as usize]
 }
 
 #[cfg(target_os = "linux")]

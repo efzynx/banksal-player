@@ -5,6 +5,7 @@
 	import QueueDrawer from '$lib/components/QueueDrawer.svelte';
 	import TrackInspectorModal from '$lib/components/TrackInspectorModal.svelte';
 	import AudioPipelineModal from '$lib/components/AudioPipelineModal.svelte';
+	import LivePipelineModal from '$lib/components/LivePipelineModal.svelte';
 	import DownloadQueueModal from '$lib/components/DownloadQueueModal.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 
@@ -60,6 +61,7 @@
 
 	<TrackInspectorModal />
 	<AudioPipelineModal />
+	<LivePipelineModal />
 	<DownloadQueueModal />
 
 	{#if app.toastText}
@@ -100,6 +102,7 @@
 		height: 100%;
 		display: flex;
 		overflow: hidden;
+		contain: layout style;
 	}
 	.toast {
 		position: fixed;
@@ -109,8 +112,7 @@
 		max-width: min(760px, calc(100vw - 40px));
 		padding: 10px 12px 10px 16px;
 		border-radius: 14px;
-		background: var(--glass-strong);
-		backdrop-filter: blur(18px);
+		background: var(--high);
 		border: 1px solid var(--accent-border);
 		box-shadow: var(--shadow-float);
 		display: flex;
@@ -118,6 +120,5 @@
 		gap: 12px;
 		font-size: 12.5px;
 		z-index: 120;
-		animation: pageFadeIn 180ms var(--ease-out);
 	}
 </style>

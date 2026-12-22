@@ -94,6 +94,8 @@ export interface TrackDto {
 	is_hi_res: boolean;
 	scope: string;
 	visibility: string;
+	can_download?: boolean;
+	is_stream_only?: boolean;
 	favorite: boolean;
 	cached: boolean;
 	active: boolean;
@@ -101,9 +103,17 @@ export interface TrackDto {
 	cover_hash: string;
 }
 
+export interface LyricWord {
+	start_ms: number;
+	end_ms: number;
+	text: string;
+}
+
 export interface LyricLine {
 	time_ms: number;
 	text: string;
+	words?: LyricWord[];
+	end_ms?: number | null;
 }
 
 export interface PlaylistDto {
@@ -155,6 +165,7 @@ export interface GroupRowDto {
 	badge_kind: string;
 	expanded: boolean;
 	selected: boolean;
+	partial_selected?: boolean;
 	active: boolean;
 	track_id: string;
 	index: number;
@@ -188,14 +199,37 @@ export interface AudioPipelineDto {
 	app_volume_enabled: boolean;
 	active_output_label: string;
 	src_rate: string;
+	src_bit_depth: number;
+	src_hz: number;
 	pcm_rate: string;
+	pcm_kbps: number;
 	resampler: string;
+	resampling: boolean;
 	out_format: string;
 	out_rate: string;
+	out_hz: number;
+	out_bit_depth: number;
 	out_channels: string;
 	volume_mode: string;
 	replay_gain: string;
+	replay_gain_detail: string;
+	eq_status: string;
+	dsp_fx_status: string;
+	gapless_ready: boolean;
 	buffer: string;
+	buffer_ms: number;
+	buffer_frames: number;
+	buffer_fill_pct: number;
+	played_frames: number;
+	stream_buffered_ahead_ms: number;
+	stream_from_cache: boolean;
+	uac_hw_volume: boolean;
+	uac_hw_vol_cur_db: number;
+	live_peak_l_db: number;
+	live_peak_r_db: number;
+	live_rms_db: number;
+	live_peak_db: number;
+	live_bass_db: number;
 	api: string;
 	os_mixer: string;
 }
@@ -233,6 +267,7 @@ export interface PlaybackStateDto {
 	muted: boolean;
 	shuffle: boolean;
 	repeat_on: boolean;
+	repeat_mode: 'off' | 'all' | 'one' | string;
 	sleep_timer_label: string;
 	queue: TrackDto[];
 	queue_index: number | null;
@@ -254,6 +289,16 @@ export interface PlaybackTickDto {
 	active_lyric_index: number;
 	bit_perfect_active: boolean;
 	sleep_timer_label: string;
+	live_peak_l_db: number;
+	live_peak_r_db: number;
+	live_rms_db: number;
+	live_peak_db: number;
+	live_bass_db: number;
+	buffer_fill_pct: number;
+	played_frames: number;
+	stream_buffered_ahead_ms: number;
+	pcm_kbps: number;
+	buffer_ms: number;
 }
 
 export interface ListeningStatsDto {

@@ -5,7 +5,7 @@
 	import { t } from '$lib/i18n/strings';
 
 	let cur = $derived(app.playback.current_track);
-	let imgSrc = $derived(coverUrl(cur?.cover_hash));
+	let imgSrc = $derived(coverUrl(cur?.cover_hash, 128));
 	let title = $derived(cur?.title || t('select_track', app.isEnglish));
 	let subtitle = $derived(
 		cur
@@ -21,10 +21,10 @@
 	class:sidebar-expanded={app.sidebarExpanded}
 >
 	<div class="capsule">
-		<button class="track-info" onclick={() => (app.nowOpen = true)}>
+		<button class="track-info" onclick={() => app.openNowPlaying()}>
 			<div class="art">
 				{#if imgSrc}
-					<img src={imgSrc} alt={title} loading="lazy" />
+					<img src={imgSrc} alt={title} loading="lazy" decoding="async" />
 				{:else}
 					<Icon name="album" size={20} color="var(--accent)" />
 				{/if}
@@ -122,8 +122,8 @@
 		height: 68px;
 		border-radius: 22px;
 		background: var(--glass-strong);
-		backdrop-filter: blur(22px);
-		-webkit-backdrop-filter: blur(22px);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
 		border: 1px solid var(--border-solid);
 		box-shadow: var(--shadow-float);
 		display: flex;
@@ -132,9 +132,13 @@
 		padding: 0 14px 0 12px;
 	}
 	:global([data-neumorphism="true"]) .capsule {
+		background: linear-gradient(155deg, var(--surface), var(--low));
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
 		box-shadow:
-			12px 14px 32px var(--neu-raise-shadow),
-			-4px -4px 14px var(--neu-raise-hi),
+			0 4px 12px rgba(0, 0, 0, 0.2),
+			8px 12px 32px var(--neu-raise-shadow),
+			-4px -4px 16px var(--neu-raise-hi),
 			inset 0 1px 0 var(--neu-rim);
 	}
 	.track-info {

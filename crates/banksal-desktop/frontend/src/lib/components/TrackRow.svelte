@@ -24,11 +24,12 @@
 		onInspect
 	}: Props = $props();
 
-	let imgSrc = $derived(showCover ? coverUrl(item.cover_hash) : null);
+	let imgSrc = $derived(showCover ? coverUrl(item.cover_hash, 128) : null);
 	let numStr = $derived(`${item.index < 9 ? '0' : ''}${item.index + 1}.`);
 	let isActive = $derived(item.active || app.isCurrentTrack(item.id));
 	let dlRatio = $derived(app.downloadingTracks[item.id]);
 	let isDownloading = $derived(dlRatio !== undefined);
+	let downloadBlocked = $derived(item.can_download === false && !item.cached && !isDownloading);
 </script>
 
 <div
@@ -50,7 +51,7 @@
 	{#if showCover}
 		<div class="thumb">
 			{#if imgSrc}
-				<img src={imgSrc} alt={item.title} loading="lazy" />
+				<img src={imgSrc} alt={item.title} loading="lazy" decoding="async" />
 			{:else}
 				<Icon
 					name="album"
@@ -101,26 +102,38 @@
 				<button
 					class="tactile-round subtle"
 					class:active={item.cached || isDownloading}
+					class:dl-blocked={downloadBlocked}
+					disabled={downloadBlocked}
 					style="width: {isDownloading ? '44px' : '30px'}; height: 30px;"
-					title={isDownloading
-						? app.isEnglish
-							? 'Click to cancel download'
-							: 'Klik untuk membatalkan unduhan'
-						: item.cached
+					title={downloadBlocked
+						? item.is_stream_only
 							? app.isEnglish
-								? 'Remove offline copy'
-								: 'Hapus salinan offline'
+								? 'Stream-only track — download disabled'
+								: 'Lagu khusus stream — unduhan tidak diizinkan'
 							: app.isEnglish
-								? 'Download for offline'
-								: 'Unduh untuk offline'}
+								? 'Downloads not permitted for this track'
+								: 'Unduhan tidak diizinkan untuk lagu ini'
+						: isDownloading
+							? app.isEnglish
+								? 'Click to cancel download'
+								: 'Klik untuk membatalkan unduhan'
+							: item.cached
+								? app.isEnglish
+									? 'Remove offline copy'
+									: 'Hapus salinan offline'
+								: app.isEnglish
+									? 'Download for offline'
+									: 'Unduh untuk offline'}
 					onclick={(e) => {
 						e.stopPropagation();
-						onCache?.();
+						if (!downloadBlocked) onCache?.();
 					}}
 					aria-label="Offline cache"
 				>
 					{#if isDownloading}
 						<span class="dl-mini-pct">{Math.round((dlRatio ?? 0) * 100)}%</span>
+					{:else if downloadBlocked}
+						<Icon name="lock" size={13} color="var(--placeholder)" />
 					{:else}
 						<Icon name={item.cached ? 'offline_pin' : 'download'} size={15} />
 					{/if}
@@ -253,6 +266,10 @@
 		font-weight: 700;
 		color: var(--vault);
 		font-variant-numeric: tabular-nums;
+	}
+	.dl-blocked {
+		opacity: 0.42;
+		cursor: not-allowed;
 	}
 	.dur {
 		width: 44px;

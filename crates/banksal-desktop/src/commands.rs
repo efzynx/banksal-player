@@ -33,9 +33,13 @@ async fn sync_account_data(
     state: &SharedState,
     cli: BanksalClient,
     acct: SavedAccount,
+    expected_gen: u64,
 ) {
     let store = {
         let mut st = state.lock().unwrap();
+        if st.account_gen.load(Ordering::SeqCst) != expected_gen {
+            return;
+        }
         st.client = Some(cli.clone());
         st.account_id = acct.id.clone();
         st.server_url = acct.server_url.clone();
@@ -83,6 +87,11 @@ async fn sync_account_data(
 
     let other_accounts: Vec<SavedAccount> = {
         let mut st = state.lock().unwrap();
+        // Guard race condition: jika pengguna sudah pindah akun atau logout saat sinkronisasi berjalan,
+        // buang respons akun lama agar tidak mencemari state akun aktif.
+        if st.account_gen.load(Ordering::SeqCst) != expected_gen || st.account_id != acct.id {
+            return;
+        }
         if let Ok(user) = prof_res {
             st.user_can_download = user.can_download;
             st.profile = Some(user);
@@ -162,7 +171,20 @@ async fn sync_account_data(
                     } else {
                         st.shuffle_order.clear();
                     }
-                    st.repeat_on = sess.repeat_on;
+                    let restored_mode = match sess.repeat_mode.trim().to_ascii_lowercase().as_str() {
+                        "one" | "single" | "track" => "one".to_string(),
+                        "all" | "queue" => "all".to_string(),
+                        "off" => "off".to_string(),
+                        _ => {
+                            if sess.repeat_on {
+                                "all".to_string()
+                            } else {
+                                "off".to_string()
+                            }
+                        }
+                    };
+                    st.repeat_on = restored_mode != "off";
+                    st.repeat_mode = restored_mode;
                 }
             }
         }
@@ -218,18 +240,21 @@ pub async fn get_bootstrap(
     app: AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<BootstrapDto, String> {
-    let active_acct = {
+    let (active_acct, sync_gen) = {
         let st = state.lock().unwrap();
         if st.client.is_none() {
-            st.store.active_account().ok().flatten()
+            (
+                st.store.active_account().ok().flatten(),
+                st.account_gen.load(Ordering::SeqCst),
+            )
         } else {
-            None
+            (None, 0)
         }
     };
 
     if let Some(acct) = active_acct {
         if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
-            sync_account_data(&app, state.inner(), cli, acct).await;
+            sync_account_data(&app, state.inner(), cli, acct, sync_gen).await;
         }
     }
 
@@ -316,16 +341,18 @@ pub async fn login_credentials(
         active: true,
     };
 
-    {
+    let sync_gen = {
         let mut st = state.lock().unwrap();
+        let next_gen = st.account_gen.fetch_add(1, Ordering::SeqCst) + 1;
         st.reset_playback_state();
         st.clear_account_data();
         st.store
             .upsert_account(acct.clone(), true)
             .map_err(|e| e.to_string())?;
-    }
+        next_gen
+    };
 
-    sync_account_data(&app, state.inner(), cli, acct).await;
+    sync_account_data(&app, state.inner(), cli, acct, sync_gen).await;
     get_bootstrap(app, state).await
 }
 
@@ -364,16 +391,18 @@ pub async fn login_token(
         active: true,
     };
 
-    {
+    let sync_gen = {
         let mut st = state.lock().unwrap();
+        let next_gen = st.account_gen.fetch_add(1, Ordering::SeqCst) + 1;
         st.reset_playback_state();
         st.clear_account_data();
         st.store
             .upsert_account(acct.clone(), true)
             .map_err(|e| e.to_string())?;
-    }
+        next_gen
+    };
 
-    sync_account_data(&app, state.inner(), cli, acct).await;
+    sync_account_data(&app, state.inner(), cli, acct, sync_gen).await;
     get_bootstrap(app, state).await
 }
 
@@ -384,6 +413,7 @@ pub async fn logout(
 ) -> Result<BootstrapDto, String> {
     let (cli, acct_id) = {
         let mut st = state.lock().unwrap();
+        st.account_gen.fetch_add(1, Ordering::SeqCst);
         // Account isolation invariant: stop playback & clear account-scoped playback state immediately
         st.reset_playback_state();
         for flag in st.download_cancels.values() {
@@ -421,8 +451,9 @@ pub async fn switch_account(
     state: State<'_, SharedState>,
     account_id: String,
 ) -> Result<BootstrapDto, String> {
-    let switched = {
+    let (switched, sync_gen) = {
         let mut st = state.lock().unwrap();
+        let next_gen = st.account_gen.fetch_add(1, Ordering::SeqCst) + 1;
         // Account isolation invariant: stop playback & clear account-scoped state immediately
         st.reset_playback_state();
         for flag in st.download_cancels.values() {
@@ -435,9 +466,11 @@ pub async fn switch_account(
         st.download_jobs.clear();
         st.download_tracks.clear();
         st.clear_account_data();
-        st.store
+        let sw = st
+            .store
             .switch_active_account(&account_id)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        (sw, next_gen)
     };
 
     let Some(acct) = switched else {
@@ -445,17 +478,39 @@ pub async fn switch_account(
     };
     let cli = BanksalClient::new(&acct.server_url, Some(acct.token.clone()))
         .map_err(|e| e.to_string())?;
-    sync_account_data(&app, state.inner(), cli, acct).await;
+    sync_account_data(&app, state.inner(), cli, acct, sync_gen).await;
     get_bootstrap(app, state).await
 }
 
 #[tauri::command]
 pub fn remove_account(state: State<'_, SharedState>, account_id: String) -> Result<Vec<crate::dto::AccountDto>, String> {
     let st = state.lock().unwrap();
+    if st.account_id == account_id {
+        st.account_gen.fetch_add(1, Ordering::SeqCst);
+    }
     st.store
         .remove_account(&account_id)
         .map_err(|e| e.to_string())?;
     Ok(st.build_account_dtos())
+}
+
+#[tauri::command]
+pub async fn refresh_account_data(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<(), String> {
+    let (cli, acct, sync_gen) = {
+        let st = state.lock().unwrap();
+        let c = st.client.clone();
+        let a = st.store.active_account().ok().flatten();
+        let g = st.account_gen.load(Ordering::SeqCst);
+        (c, a, g)
+    };
+    spawn_local_music_autoscan(app.clone(), state.inner().clone());
+    if let (Some(c), Some(a)) = (cli, acct) {
+        sync_account_data(&app, state.inner(), c, a, sync_gen).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -856,7 +911,14 @@ pub fn toggle_shuffle(app: AppHandle, state: State<'_, SharedState>) {
 pub fn cycle_repeat(app: AppHandle, state: State<'_, SharedState>) {
     {
         let mut st = state.lock().unwrap();
-        st.repeat_on = !st.repeat_on;
+        let next_mode = match st.repeat_mode.as_str() {
+            "off" => "all",
+            "all" => "one",
+            _ => "off",
+        };
+        st.repeat_mode = next_mode.to_string();
+        st.repeat_on = next_mode != "off";
+        st.audio.clear_next();
         st.save_playback_session();
     }
     emit_playback_state(&app, state.inner());
@@ -1203,6 +1265,53 @@ pub fn toggle_vault_select(
         let mut st = state.lock().unwrap();
         if !st.vault_selected.remove(&track_id) {
             st.vault_selected.insert(track_id);
+        }
+    }
+    get_vault_data(state, None, None)
+}
+
+#[tauri::command]
+pub fn toggle_vault_group_select(
+    state: State<'_, SharedState>,
+    kind: String,
+    key: String,
+) -> Result<VaultDataDto, String> {
+    {
+        let mut st = state.lock().unwrap();
+        let matching_ids: Vec<String> = st
+            .vault_tracks
+            .iter()
+            .filter(|t| {
+                let artist = if t.artist.trim().is_empty() {
+                    "Unknown Artist"
+                } else {
+                    t.artist.as_str()
+                };
+                let album = if t.album.trim().is_empty() {
+                    "Singles"
+                } else {
+                    t.album.as_str()
+                };
+                match kind.as_str() {
+                    "artist" => artist == key,
+                    "album" => format!("{artist}::{album}") == key,
+                    _ => false,
+                }
+            })
+            .map(|t| t.id.clone())
+            .collect();
+
+        if !matching_ids.is_empty() {
+            let all_selected = matching_ids.iter().all(|id| st.vault_selected.contains(id));
+            if all_selected {
+                for id in &matching_ids {
+                    st.vault_selected.remove(id);
+                }
+            } else {
+                for id in matching_ids {
+                    st.vault_selected.insert(id);
+                }
+            }
         }
     }
     get_vault_data(state, None, None)
@@ -1676,17 +1785,19 @@ fn ensure_download_worker(app: AppHandle, state: SharedState) {
 
 fn enqueue_download_tracks(app: &AppHandle, state: &SharedState, tracks: Vec<PlayerTrack>) -> usize {
     let mut added = 0usize;
+    let mut skipped_count = 0usize;
+    let mut last_blocked_msg = String::new();
+    let is_en = { state.lock().unwrap().is_english() };
     {
         let mut st = state.lock().unwrap();
         let can_dl = st.user_can_download;
-        let is_en = st.is_english();
         for track in tracks {
             if st.cached_ids.contains(&track.id) {
                 continue;
             }
             if !download_permitted(&track, can_dl) {
-                let msg = download_blocked_message(&track, is_en);
-                emit_toast(app, msg);
+                skipped_count += 1;
+                last_blocked_msg = download_blocked_message(&track, is_en);
                 continue;
             }
             st.download_tracks.insert(track.id.clone(), track.clone());
@@ -1719,6 +1830,16 @@ fn enqueue_download_tracks(app: &AppHandle, state: &SharedState, tracks: Vec<Pla
                 added += 1;
             }
         }
+    }
+    if skipped_count == 1 && !last_blocked_msg.is_empty() {
+        emit_toast(app, last_blocked_msg);
+    } else if skipped_count > 1 {
+        let msg = if is_en {
+            format!("{skipped_count} tracks skipped because downloads are not allowed.")
+        } else {
+            format!("{skipped_count} lagu dilewati karena unduhan tidak diizinkan.")
+        };
+        emit_toast(app, msg);
     }
     if added > 0 {
         emit_download_queue(app, state);
@@ -1980,19 +2101,75 @@ pub fn clear_offline_cache(
     get_offline_data(state, None, None)
 }
 
+/// Memindai folder musik lokal di latar belakang (non-blocking) saat startup atau refresh.
+pub fn spawn_local_music_autoscan(app: AppHandle, state: SharedState) {
+    let (rt, enabled, folder, store, min_dur, skip_banksal, scan_gen) = {
+        let st = state.lock().unwrap();
+        let next_gen = st.local_scan_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        (
+            st.rt.clone(),
+            st.settings.local_music_enabled,
+            st.local_folder.clone(),
+            st.store.clone(),
+            if st.settings.local_skip_short_enabled {
+                st.settings.local_min_duration_secs
+            } else {
+                0
+            },
+            st.settings.local_skip_banksal_folder,
+            next_gen,
+        )
+    };
+    if !enabled || folder.trim().is_empty() {
+        return;
+    }
+    let expanded = expand_tilde(folder.trim());
+    let path = PathBuf::from(&expanded);
+    if !path.is_dir() {
+        return;
+    }
+    rt.spawn(async move {
+        let scan_res = tokio::task::spawn_blocking(move || {
+            let tracks =
+                scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
+            let albums = build_local_albums(&tracks);
+            (tracks, albums)
+        })
+        .await;
+        if let Ok((tracks, albums)) = scan_res {
+            let committed = {
+                let mut st = state.lock().unwrap();
+                if st.local_scan_gen.load(Ordering::SeqCst) == scan_gen {
+                    st.local_tracks = tracks;
+                    st.local_albums = albums;
+                    st.recompute_home_hires();
+                    true
+                } else {
+                    false
+                }
+            };
+            if committed {
+                let _ = app.emit("data:refreshed", ());
+            }
+        }
+    });
+}
+
 #[tauri::command]
-pub fn scan_local_music(
+pub async fn scan_local_music(
     app: AppHandle,
     state: State<'_, SharedState>,
     folder: String,
 ) -> Result<OfflineDataDto, String> {
-    let expanded = expand_tilde(folder.trim());
+    let trimmed = folder.trim().to_string();
+    let expanded = expand_tilde(&trimmed);
     let path = PathBuf::from(&expanded);
     if !path.is_dir() {
-        return Err(format!("Folder tidak ditemukan: {}", folder.trim()));
+        return Err(format!("Folder tidak ditemukan: {}", trimmed));
     }
-    let (store, min_dur, skip_banksal) = {
+    let (store, min_dur, skip_banksal, scan_gen) = {
         let st = state.lock().unwrap();
+        let next_gen = st.local_scan_gen.fetch_add(1, Ordering::SeqCst) + 1;
         (
             st.store.clone(),
             if st.settings.local_skip_short_enabled {
@@ -2001,22 +2178,36 @@ pub fn scan_local_music(
                 0
             },
             st.settings.local_skip_banksal_folder,
+            next_gen,
         )
     };
-    let tracks = scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
-    let albums = build_local_albums(&tracks);
+    let (tracks, albums) = tokio::task::spawn_blocking(move || {
+        let tracks = scan_local_music_with_options(&[path], min_dur, skip_banksal, Some(&store));
+        let albums = build_local_albums(&tracks);
+        (tracks, albums)
+    })
+    .await
+    .map_err(|e| format!("Gagal memindai musik lokal: {e}"))?;
+
     let count = tracks.len();
-    {
+    let committed = {
         let mut st = state.lock().unwrap();
-        st.local_folder = folder.trim().to_string();
-        st.settings.local_music_folder = st.local_folder.clone();
-        let _ = st.store.save_settings(&st.settings);
-        st.local_tracks = tracks;
-        st.local_albums = albums;
-        st.recompute_home_hires();
+        if st.local_scan_gen.load(Ordering::SeqCst) == scan_gen {
+            st.local_folder = trimmed;
+            st.settings.local_music_folder = st.local_folder.clone();
+            let _ = st.store.save_settings(&st.settings);
+            st.local_tracks = tracks;
+            st.local_albums = albums;
+            st.recompute_home_hires();
+            true
+        } else {
+            false
+        }
+    };
+    if committed {
+        emit_toast(&app, format!("{count} lagu lokal berhasil dipindai."));
+        let _ = app.emit("data:refreshed", ());
     }
-    emit_toast(&app, format!("{count} lagu lokal berhasil dipindai."));
-    let _ = app.emit("data:refreshed", ());
     get_offline_data(state, None, None)
 }
 

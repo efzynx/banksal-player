@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.components.BanksalActionButton
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.SettingSwitchRow
@@ -217,15 +218,14 @@ fun EqualizerScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    OutlinedButton(
+                    BanksalActionButton(
+                        text = "Reset Flat",
+                        icon = Icons.Rounded.RestartAlt,
                         onClick = { onSetEqPreset("flat") },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, c.borderSolid),
-                    ) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset Flat", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
+                        height = 36.dp,
+                        cornerRadius = 11.dp,
+                        horizontalPadding = 12.dp,
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,41 +333,23 @@ fun EqualizerScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
+                    BanksalActionButton(
+                        text = if (isId) "Pilih .txt" else "Load .txt",
+                        icon = Icons.Rounded.FileOpen,
                         onClick = onPickAutoEqFile,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-                    ) {
-                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (isId) "Pilih .txt" else "Load .txt",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    OutlinedButton(
+                        primary = true,
+                        modifier = Modifier.weight(1f),
+                        height = 42.dp,
+                    )
+                    BanksalActionButton(
+                        text = if (isId) "Tempel Teks" else "Paste Text",
+                        icon = Icons.Rounded.ContentPaste,
                         onClick = { pasteDialogOpen = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, c.borderSolid),
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (isId) "Tempel Teks" else "Paste Text",
-                            color = c.ink,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                        modifier = Modifier.weight(1f),
+                        height = 42.dp,
+                    )
                 }
 
                 if (s.peqFilters.isEmpty()) {

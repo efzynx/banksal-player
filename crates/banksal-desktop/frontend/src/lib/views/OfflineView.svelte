@@ -2,17 +2,30 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import EqualizerBars from '$lib/components/EqualizerBars.svelte';
 	import MeterBar from '$lib/components/MeterBar.svelte';
+	import PaginationBar from '$lib/components/PaginationBar.svelte';
 	import { coverUrl, invoke, pickFolder } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { OfflineDataDto } from '$lib/types/ipc';
 
+	const OFFLINE_PAGE_SIZE = 40;
+	let offlinePage = $state(1);
 	let search = $state('');
 	let localFolder = $state(app.offlineData?.local_folder || '~/Music');
+	let localFolderEdited = $state(false);
 	let data = $derived(app.offlineData);
+	let allOfflineRows = $derived(data?.group_rows ?? []);
+	let pagedOfflineRows = $derived(
+		allOfflineRows.slice((offlinePage - 1) * OFFLINE_PAGE_SIZE, offlinePage * OFFLINE_PAGE_SIZE)
+	);
 
 	$effect(() => {
-		if (app.offlineData?.local_folder && !localFolder) {
+		const maxP = Math.max(1, Math.ceil(allOfflineRows.length / OFFLINE_PAGE_SIZE));
+		if (offlinePage > maxP) offlinePage = 1;
+	});
+
+	$effect(() => {
+		if (app.offlineData?.local_folder && !localFolderEdited) {
 			localFolder = app.offlineData.local_folder;
 		}
 	});
@@ -44,6 +57,7 @@
 		const dir = await pickFolder();
 		if (dir) {
 			localFolder = dir;
+			localFolderEdited = true;
 			await handleScan();
 		}
 	}
@@ -53,6 +67,7 @@
 			app.offlineData = await invoke<OfflineDataDto>('scan_local_music', {
 				folder: localFolder
 			});
+			localFolderEdited = false;
 		} catch (err) {
 			app.showToast(String(err));
 		}
@@ -115,6 +130,7 @@
 							id="loc-dir"
 							type="text"
 							bind:value={localFolder}
+							oninput={() => (localFolderEdited = true)}
 							placeholder="~/Music"
 							onkeydown={(e) => e.key === 'Enter' && handleScan()}
 						/>
@@ -187,7 +203,8 @@
 			{#if !data || data.group_rows.length === 0}
 				<p class="empty">{t('no_offline', app.isEnglish)}</p>
 			{:else}
-				{#each data.group_rows as row, rowIdx}
+				{#each pagedOfflineRows as row, pageIdx}
+					{@const rowIdx = (offlinePage - 1) * OFFLINE_PAGE_SIZE + pageIdx}
 					{#if row.kind === 'artist'}
 						<div
 							class="tree-row artist"
@@ -219,7 +236,7 @@
 							</span>
 						</div>
 					{:else if row.kind === 'album'}
-						{@const img = coverUrl(row.cover_hash)}
+						{@const img = coverUrl(row.cover_hash, 128)}
 						<div
 							class="tree-row album"
 							class:expanded={row.expanded}
@@ -260,7 +277,7 @@
 						</div>
 					{:else}
 						{@const isFlat = data.group_mode === 'tracks' || data.group_mode === 'recent'}
-						{@const tImg = isFlat ? coverUrl(row.cover_hash) : null}
+						{@const tImg = isFlat ? coverUrl(row.cover_hash, 128) : null}
 						{@const isPlayingTrack = row.active || app.isCurrentTrack(row.track_id)}
 						<div
 							class="tree-row track"
@@ -313,6 +330,12 @@
 				{/each}
 			{/if}
 		</div>
+		<PaginationBar
+			page={offlinePage}
+			total={allOfflineRows.length}
+			pageSize={OFFLINE_PAGE_SIZE}
+			onchange={(p) => (offlinePage = p)}
+		/>
 	</div>
 </div>
 

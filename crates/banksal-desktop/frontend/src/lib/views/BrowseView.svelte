@@ -2,13 +2,34 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import EqualizerBars from '$lib/components/EqualizerBars.svelte';
 	import TrackRow from '$lib/components/TrackRow.svelte';
+	import PaginationBar from '$lib/components/PaginationBar.svelte';
 	import DropdownSelect, { type DropdownOption } from '$lib/components/DropdownSelect.svelte';
 	import { coverUrl, invoke } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { AlbumDto, TrackDto } from '$lib/types/ipc';
 
+	const ALBUMS_PAGE_SIZE = 24;
+	const TRACKS_PAGE_SIZE = 30;
+	let albumsPage = $state(1);
+	let tracksPage = $state(1);
+	let pagedAlbums = $derived(
+		app.albums.slice((albumsPage - 1) * ALBUMS_PAGE_SIZE, albumsPage * ALBUMS_PAGE_SIZE)
+	);
+	let pagedLibraryTracks = $derived(
+		app.libraryTracks.slice((tracksPage - 1) * TRACKS_PAGE_SIZE, tracksPage * TRACKS_PAGE_SIZE)
+	);
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		const maxA = Math.max(1, Math.ceil(app.albums.length / ALBUMS_PAGE_SIZE));
+		if (albumsPage > maxA) albumsPage = 1;
+	});
+
+	$effect(() => {
+		const maxP = Math.max(1, Math.ceil(app.libraryTracks.length / TRACKS_PAGE_SIZE));
+		if (tracksPage > maxP) tracksPage = 1;
+	});
 
 	$effect(() => {
 		if (app.browseSearchSeed) {
@@ -159,13 +180,13 @@
 				{#if app.libraryTab === 'albums'}
 					{#if app.albums.length > 0}
 						<div class="album-grid">
-							{#each app.albums as al}
-								{@const src = coverUrl(al.cover_hash)}
+							{#each pagedAlbums as al (`${al.scope}:${al.artist}:${al.album}`)}
+								{@const src = coverUrl(al.cover_hash, 320)}
 								{@const playingAlbum = app.isCurrentAlbum(al.album, al.artist)}
 								<button class="album-card" class:playing={playingAlbum} onclick={() => openAlbum(al)}>
 									<div class="album-art">
 										{#if src}
-											<img src={src} alt={al.album} loading="lazy" />
+											<img src={src} alt={al.album} loading="lazy" decoding="async" />
 										{:else}
 											<Icon
 												name="album"
@@ -190,6 +211,12 @@
 								</button>
 							{/each}
 						</div>
+						<PaginationBar
+							page={albumsPage}
+							total={app.albums.length}
+							pageSize={ALBUMS_PAGE_SIZE}
+							onchange={(p) => (albumsPage = p)}
+						/>
 					{:else}
 						<p class="empty">{t('no_albums', app.isEnglish)}</p>
 					{/if}
@@ -200,23 +227,33 @@
 							<small>{app.libraryTracks.length} {t('tracks', app.isEnglish)}</small>
 						</div>
 						<div class="divider"></div>
-						{#each app.libraryTracks as trk, idx}
+						{#each pagedLibraryTracks as trk, idx}
+							{@const realIdx = (tracksPage - 1) * TRACKS_PAGE_SIZE + idx}
 							<TrackRow
 								item={trk}
 								showCover={true}
-								onPlay={() => invoke('play_track_in_list', { kind: 'library', index: idx })}
+								onPlay={() => invoke('play_track_in_list', { kind: 'library', index: realIdx })}
 								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
 								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
 								onInspect={() => app.openTrackInspector(trk.id)}
 							/>
 						{/each}
+						<PaginationBar
+							page={tracksPage}
+							total={app.libraryTracks.length}
+							pageSize={TRACKS_PAGE_SIZE}
+							onchange={(p) => (tracksPage = p)}
+						/>
 					</div>
 				{/if}
 			</div>
 		{:else}
 			<!-- Album Detail (N09) -->
 			{@const detail = app.albumDetail}
-			{@const cover = coverUrl(detail.cover_hash)}
+			{@const cover = coverUrl(detail.cover_hash, 640)}
+			{@const albumAllBlocked =
+				detail.tracks.length > 0 &&
+				detail.tracks.every((t) => t.can_download === false && !t.cached)}
 			<div class="scroll-body detail-view page-enter">
 				<div class="detail-topbar">
 					<button class="back-btn" onclick={() => app.closeAlbumDetail()}>
@@ -275,9 +312,18 @@
 								<Icon name="shuffle" size={15} />
 								{t('shuffle', app.isEnglish)}
 							</button>
-							<button class="btn-secondary" onclick={() => invoke('cache_album')}>
-								<Icon name="download" size={15} />
-								Offline
+							<button
+								class="btn-secondary"
+								disabled={albumAllBlocked}
+								title={albumAllBlocked
+									? app.isEnglish
+										? 'Stream-only album — downloads are not permitted'
+										: 'Album khusus stream — unduhan tidak diizinkan'
+									: undefined}
+								onclick={() => invoke('cache_album')}
+							>
+								<Icon name={albumAllBlocked ? 'lock' : 'download'} size={15} />
+								{albumAllBlocked ? 'Stream only' : 'Offline'}
 							</button>
 						</div>
 					</div>
@@ -374,20 +420,35 @@
 	.album-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
-		gap: 20px;
+		gap: 18px;
+		padding: 6px 4px 14px;
 	}
 	.album-card {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 9px;
+		padding: 11px 11px 13px;
+		border-radius: 22px;
+		background: transparent;
+		border: 1px solid transparent;
 		text-align: left;
 		min-width: 0;
+		content-visibility: auto;
+		contain-intrinsic-size: 205px 258px;
+		transition:
+			transform 200ms var(--ease-out),
+			background 180ms var(--ease-out),
+			border-color 180ms var(--ease-out),
+			box-shadow 200ms var(--ease-out);
+	}
+	.album-card:hover {
+		transform: translateY(-2px);
 	}
 	.album-art {
 		position: relative;
 		aspect-ratio: 1;
 		width: 100%;
-		border-radius: 20px;
+		border-radius: 15px;
 		background: linear-gradient(135deg, var(--lowest) 0%, var(--base) 100%);
 		border: 1px solid var(--border-soft);
 		overflow: hidden;
@@ -424,7 +485,6 @@
 		bottom: 12px;
 	}
 	.album-card:hover .album-art {
-		transform: translateY(-3px);
 		border-color: var(--accent-border);
 	}
 	.album-art img {

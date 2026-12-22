@@ -2305,10 +2305,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleRepeat() {
-        val next = !_ui.value.player.repeatOn
-        _ui.update { it.copy(player = it.player.copy(repeatOn = next)) }
+        val cur = _ui.value.player.repeatMode.ifBlank {
+            if (_ui.value.player.repeatOn) "all" else "off"
+        }
+        val nextMode = when (cur) {
+            "off" -> "all"
+            "all" -> "one"
+            else -> "off"
+        }
+        _ui.update {
+            it.copy(
+                player = it.player.copy(
+                    repeatOn = nextMode != "off",
+                    repeatMode = nextMode,
+                ),
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.setRepeat(next)
+            bridge.setRepeatMode(nextMode)
         }
     }
 

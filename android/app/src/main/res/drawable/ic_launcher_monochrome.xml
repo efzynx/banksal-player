@@ -4,19 +4,25 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,62 h6 v16 h-6 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M42,44 h6 v34 h-6 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,30 h6 v48 h-6 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M66,50 h6 v28 h-6 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M78,58 h6 v20 h-6 z" />
+    <group
+        android:translateX="22.375"
+        android:translateY="18.25"
+        android:scaleX="0.275"
+        android:scaleY="0.275">
+        <!-- Tonearm with cutout pivot hole -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M57,26 A13,13 0 0,1 70,39 V221 A13,13 0 0,1 57,234 A13,13 0 0,1 44,221 V39 A13,13 0 0,1 57,26 Z M57,35 A5,5 0 1,0 57,45 A5,5 0 1,0 57,35 Z" />
+        <!-- Upper disc with cutout hole and spindle -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M124,36 A46,46 0 1,0 124,128 A46,46 0 1,0 124,36 Z M124,66 A16,16 0 1,0 124,98 A16,16 0 1,0 124,66 Z M124,79 A3,3 0 1,0 124,85 A3,3 0 1,0 124,79 Z" />
+        <!-- Lower disc with cutout hole and spindle -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M132,126 A54,54 0 1,0 132,234 A54,54 0 1,0 132,126 Z M132,160 A20,20 0 1,0 132,200 A20,20 0 1,0 132,160 Z M132,177 A3,3 0 1,0 132,183 A3,3 0 1,0 132,177 Z" />
+    </group>
 </vector>

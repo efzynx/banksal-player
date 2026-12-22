@@ -33,7 +33,7 @@ open class BanksalBridge {
     open fun setVolume(vol: Float): Result<Float> = BanksalNativeBridge.setVolume(vol)
     open fun setMuted(muted: Boolean): Result<Boolean> = BanksalNativeBridge.setMuted(muted)
     open fun setShuffle(on: Boolean): Result<Boolean> = BanksalNativeBridge.setShuffle(on)
-    open fun setRepeat(on: Boolean): Result<Boolean> = BanksalNativeBridge.setRepeat(on)
+    open fun setRepeatMode(mode: String): Result<String> = BanksalNativeBridge.setRepeatMode(mode)
     open fun getPlayerState(): Result<PlayerStatePayload> = BanksalNativeBridge.getPlayerState()
     open fun restorePlaybackSession(): Result<PlayerStatePayload> = BanksalNativeBridge.restorePlaybackSession()
     open fun savePlaybackSession(): Result<Boolean> = BanksalNativeBridge.savePlaybackSession()

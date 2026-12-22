@@ -45,6 +45,22 @@ fn main() -> anyhow::Result<()> {
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let win = app.get_webview_window("main");
+            if let Some(ref w) = win {
+                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                    let _ = w.set_icon(icon);
+                }
+                // Gunakan CacheModel::DocumentViewer pada WebKitGTK agar tidak menimbun
+                // bitmap gambar terdekode & halaman lama hingga ratusan MB di RAM.
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+                    let _ = w.with_webview(|wv| {
+                        if let Some(ctx) = wv.inner().context() {
+                            ctx.set_cache_model(CacheModel::DocumentViewer);
+                        }
+                    });
+                }
+            }
 
             // Pasang OS Media Controls (MPRIS Linux / SMTC Windows)
             let media_app = app_handle.clone();
@@ -79,7 +95,10 @@ fn main() -> anyhow::Result<()> {
             }
 
             // Mulai loop sinkronisasi playback, lirik, gapless & sleep timer
-            spawn_playback_tick_loop(app_handle, setup_state.clone());
+            spawn_playback_tick_loop(app_handle.clone(), setup_state.clone());
+
+            // Auto-scan musik lokal di latar belakang saat aplikasi dibuka agar tidak perlu rescan manual
+            commands::spawn_local_music_autoscan(app_handle, setup_state.clone());
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -105,6 +124,7 @@ fn main() -> anyhow::Result<()> {
             commands::logout,
             commands::switch_account,
             commands::remove_account,
+            commands::refresh_account_data,
             commands::get_home_data,
             commands::load_library,
             commands::open_album_detail,
@@ -136,6 +156,7 @@ fn main() -> anyhow::Result<()> {
             commands::get_vault_data,
             commands::toggle_vault_group,
             commands::toggle_vault_select,
+            commands::toggle_vault_group_select,
             commands::select_all_vault,
             commands::refresh_vault,
             commands::upload_vault_files,

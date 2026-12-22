@@ -700,7 +700,9 @@ fn run_alsa_write_loop(
         let gain = if shared.muted.load(Ordering::Relaxed) {
             0.0
         } else if shared.bit_perfect_app_volume.load(Ordering::Relaxed) {
-            f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
+            crate::uac_descriptors::perceptual_software_gain(f32::from_bits(
+                shared.volume_bits.load(Ordering::Relaxed),
+            ))
         } else {
             // Bit-Perfect 1:1 bypass murni: tanpa atenuasi volume maupun ReplayGain.
             1.0
@@ -725,8 +727,56 @@ fn run_alsa_write_loop(
         };
 
         if got_frames == 0 {
+            crate::audio::update_live_meters(&shared, 0.0, 0.0, 0.0, 0, 0.0, 0);
             thread::sleep(Duration::from_millis(8));
             continue;
+        }
+
+        // Update live stereo peak, RMS, and low-pass bass dBFS meters from exact samples sent to DAC
+        {
+            let mut peak_l = 0.0_f32;
+            let mut peak_r = 0.0_f32;
+            let mut sum_sq = 0.0_f64;
+            let mut bass_lp = f32::from_bits(shared.bass_lp_bits.load(Ordering::Relaxed));
+            let mut bass_sum_sq = 0.0_f64;
+            let mut bass_frames = 0usize;
+            let mut frame_l = 0.0_f32;
+            for (idx, &s) in float_buf.iter().enumerate() {
+                let a = s.abs();
+                if channels == 1 {
+                    if a > peak_l {
+                        peak_l = a;
+                        peak_r = a;
+                    }
+                    bass_lp += 0.022 * (s - bass_lp);
+                    bass_sum_sq += (bass_lp as f64) * (bass_lp as f64);
+                    bass_frames += 1;
+                } else if idx % channels == 0 {
+                    if a > peak_l {
+                        peak_l = a;
+                    }
+                    frame_l = s;
+                } else if idx % channels == 1 {
+                    if a > peak_r {
+                        peak_r = a;
+                    }
+                    let mono = 0.5 * (frame_l + s);
+                    bass_lp += 0.022 * (mono - bass_lp);
+                    bass_sum_sq += (bass_lp as f64) * (bass_lp as f64);
+                    bass_frames += 1;
+                }
+                sum_sq += (s as f64) * (s as f64);
+            }
+            shared.bass_lp_bits.store(bass_lp.to_bits(), Ordering::Relaxed);
+            crate::audio::update_live_meters(
+                &shared,
+                peak_l,
+                peak_r,
+                sum_sq,
+                float_buf.len(),
+                bass_sum_sq,
+                bass_frames,
+            );
         }
 
         pack_samples_le(&float_buf, fmt, &mut byte_buf);

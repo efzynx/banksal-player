@@ -1,8 +1,11 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
-	import { avatarUrl } from '$lib/api/tauri';
+	import BrandLogo from './BrandLogo.svelte';
+	import TierBadge from './TierBadge.svelte';
+	import { avatarUrl, invoke } from '$lib/api/tauri';
 	import { app, type RouteId } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
+	import type { BootstrapDto } from '$lib/types/ipc';
 
 	const navItems: { id: RouteId; icon: string; key: string }[] = [
 		{ id: 'home', icon: 'home', key: 'nav_home' },
@@ -21,6 +24,54 @@
 
 	let avatarFailed = $state(false);
 	let avSrc = $derived(app.activeAvatarKey ? avatarUrl(app.activeAvatarKey) : null);
+	let acctMenuOpen = $state(false);
+	let schemeMenuOpen = $state(false);
+	let brokenMenuAvatars = $state<Record<string, boolean>>({});
+
+	const colorSchemes: { code: string; label: string; swatch: string }[] = [
+		{ code: 'amber', label: 'Amber', swatch: '#E0A75E' },
+		{ code: 'emerald', label: 'Emerald', swatch: '#34D399' },
+		{ code: 'cobalt', label: 'Cobalt', swatch: '#60A5FA' },
+		{ code: 'rose', label: 'Rose', swatch: '#FB7185' },
+		{ code: 'monochrome', label: 'Mono', swatch: '#D4D4DC' }
+	];
+
+	function handleThemeContextMenu(e: MouseEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		acctMenuOpen = false;
+		schemeMenuOpen = !schemeMenuOpen;
+	}
+
+	async function handlePickScheme(code: string) {
+		schemeMenuOpen = false;
+		await app.setColorScheme(code);
+	}
+
+	async function handleQuickSwitch(accountId: string) {
+		acctMenuOpen = false;
+		try {
+			const boot = await invoke<BootstrapDto>('switch_account', { accountId });
+			app.applyBootstrap(boot);
+			await app.refreshActiveRoute();
+		} catch (err) {
+			app.showToast(String(err));
+		}
+	}
+
+	function handleOpenAddAccount() {
+		acctMenuOpen = false;
+		app.showAddAccount = true;
+	}
+
+	function portal(node: HTMLElement) {
+		document.body.appendChild(node);
+		return {
+			destroy() {
+				node.remove();
+			}
+		};
+	}
 
 	$effect(() => {
 		// Reset fallback state whenever avatar key changes
@@ -59,12 +110,12 @@
 		<div class="brand-row">
 			<button class="brand-btn" onclick={() => app.navigate('home')} aria-label="BANKSAL Home">
 				<span class="brand-mark">
-					<Icon name="graphic_eq" size={20} color="var(--on-primary)" />
+					<BrandLogo variant="icon" size={42} />
 				</span>
 				{#if app.sidebarExpanded}
 					<span class="brand-text">
 						<strong>BANKSAL</strong>
-						<small>Native Lossless</small>
+						<small>Private Music Library</small>
 					</span>
 				{/if}
 			</button>
@@ -179,21 +230,27 @@
 			<button
 				class="footer-row neu-raised"
 				onclick={() => app.toggleTheme()}
+				oncontextmenu={handleThemeContextMenu}
+				title={app.isEnglish
+					? 'Click: toggle theme · Right-click: color scheme'
+					: 'Klik: ganti tema · Klik kanan: pilih skema warna'}
 				aria-label="Toggle theme"
 			>
 				<span class="footer-icon">
 					<Icon name={app.isDark ? 'light_mode' : 'dark_mode'} size={16} />
 				</span>
 				<span class="footer-label">{app.isDark ? 'Hi-Fi Dark' : 'Retro Sage'}</span>
+				<span class="scheme-dot-mini" style="background: var(--accent);"></span>
 			</button>
 
 			<button
 				class="profile-row"
-				class:active={app.activeRoute === 'profile'}
-				class:neu-raised={app.activeRoute !== 'profile'}
-				class:neu-recessed={app.activeRoute === 'profile'}
-				onclick={() => app.navigate('profile')}
-				aria-label={t('nav_profile', app.isEnglish)}
+				class:active={acctMenuOpen || app.activeRoute === 'profile'}
+				class:neu-raised={!acctMenuOpen && app.activeRoute !== 'profile'}
+				class:neu-recessed={acctMenuOpen || app.activeRoute === 'profile'}
+				onclick={() => (acctMenuOpen = !acctMenuOpen)}
+				title={app.isEnglish ? 'Accounts & Profile' : 'Akun & Profil'}
+				aria-label={app.isEnglish ? 'Accounts & Profile' : 'Akun & Profil'}
 			>
 				<span class="avatar-circle">
 					{#if avSrc && !avatarFailed}
@@ -205,6 +262,9 @@
 				<span class="profile-meta">
 					<strong>{displayName}</strong>
 					<small>@{handle}</small>
+				</span>
+				<span class="profile-chev">
+					<Icon name={acctMenuOpen ? 'expand_more' : 'chevron_right'} size={15} />
 				</span>
 			</button>
 		{:else}
@@ -287,7 +347,12 @@
 			<button
 				class="tactile-round"
 				style="width: 38px; height: 38px;"
+				class:active={schemeMenuOpen}
 				onclick={() => app.toggleTheme()}
+				oncontextmenu={handleThemeContextMenu}
+				title={app.isEnglish
+					? 'Click: toggle theme · Right-click: color scheme'
+					: 'Klik: ganti tema · Klik kanan: pilih skema warna'}
 				aria-label="Toggle theme"
 			>
 				<Icon name={app.isDark ? 'light_mode' : 'dark_mode'} size={17} />
@@ -295,10 +360,10 @@
 
 			<button
 				class="tactile-round avatar-btn"
-				class:active={app.activeRoute === 'profile'}
-				onclick={() => app.navigate('profile')}
-				title={`${displayName} (@${handle})`}
-				aria-label={t('nav_profile', app.isEnglish)}
+				class:active={acctMenuOpen || app.activeRoute === 'profile'}
+				onclick={() => (acctMenuOpen = !acctMenuOpen)}
+				title={`${displayName} (@${handle}) · ${app.isEnglish ? 'Switch or open profile' : 'Ganti akun atau buka profil'}`}
+				aria-label={app.isEnglish ? 'Accounts & Profile' : 'Akun & Profil'}
 			>
 				{#if avSrc && !avatarFailed}
 					<img src={avSrc} alt={displayName} onerror={() => (avatarFailed = true)} />
@@ -309,6 +374,151 @@
 		{/if}
 	</div>
 </aside>
+
+{#if acctMenuOpen}
+	<div
+		use:portal
+		class="acct-backdrop"
+		role="presentation"
+		onclick={() => (acctMenuOpen = false)}
+	>
+		<div
+			class="acct-popover surface-card"
+			style="left: {app.sidebarExpanded ? 236 : 80}px;"
+			role="dialog"
+			aria-label={app.isEnglish ? 'Accounts' : 'Akun'}
+			tabindex="-1"
+			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.key === 'Escape' && (acctMenuOpen = false)}
+		>
+			<div class="acct-pop-head">
+				<strong>{app.isEnglish ? 'Accounts' : 'Kelola Akun'}</strong>
+				<button
+					type="button"
+					class="tactile-round subtle"
+					style="width: 24px; height: 24px;"
+					onclick={() => (acctMenuOpen = false)}
+					aria-label="Close"
+				>
+					<Icon name="close" size={13} />
+				</button>
+			</div>
+
+			<div class="acct-pop-list">
+				{#each app.savedAccounts as acct}
+					{@const acctAv = acct.avatar_cache_key ? avatarUrl(acct.avatar_cache_key) : null}
+					<button
+						type="button"
+						class="acct-pop-row"
+						class:active={acct.active}
+						onclick={() => {
+							if (acct.active) {
+								acctMenuOpen = false;
+								void app.navigate('profile');
+							} else {
+								void handleQuickSwitch(acct.id);
+							}
+						}}
+					>
+						<span class="acct-pop-av">
+							{#if acctAv && !brokenMenuAvatars[acct.avatar_cache_key]}
+								<img
+									src={acctAv}
+									alt={acct.username}
+									onerror={() =>
+										(brokenMenuAvatars = {
+											...brokenMenuAvatars,
+											[acct.avatar_cache_key]: true
+										})}
+								/>
+							{:else}
+								{acct.initials}
+							{/if}
+						</span>
+						<span class="acct-pop-meta">
+							<strong>{acct.username}</strong>
+							<TierBadge tier={acct.tier} size="sm" />
+						</span>
+						{#if acct.active}
+							<span class="acct-active-dot"></span>
+						{/if}
+					</button>
+				{/each}
+			</div>
+
+			<div class="acct-pop-actions">
+				<button type="button" class="btn-primary acct-add-btn" onclick={handleOpenAddAccount}>
+					<Icon name="add" size={15} color="var(--on-primary)" />
+					{app.isEnglish ? 'Add account' : 'Tambah akun baru'}
+				</button>
+				<button
+					type="button"
+					class="btn-secondary acct-prof-btn"
+					onclick={() => {
+						acctMenuOpen = false;
+						void app.navigate('profile');
+					}}
+				>
+					<Icon name="person" size={14} />
+					{app.isEnglish ? 'Open profile' : 'Buka profil'}
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if schemeMenuOpen}
+	<div
+		use:portal
+		class="acct-backdrop"
+		role="presentation"
+		onclick={() => (schemeMenuOpen = false)}
+		oncontextmenu={(e) => {
+			e.preventDefault();
+			schemeMenuOpen = false;
+		}}
+	>
+		<div
+			class="scheme-popover surface-card"
+			style="left: {app.sidebarExpanded ? 236 : 80}px;"
+			role="dialog"
+			aria-label={t('color_scheme', app.isEnglish)}
+			tabindex="-1"
+			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.key === 'Escape' && (schemeMenuOpen = false)}
+		>
+			<div class="acct-pop-head">
+				<strong>{t('color_scheme', app.isEnglish)}</strong>
+				<button
+					type="button"
+					class="tactile-round subtle"
+					style="width: 24px; height: 24px;"
+					onclick={() => (schemeMenuOpen = false)}
+					aria-label="Close"
+				>
+					<Icon name="close" size={13} />
+				</button>
+			</div>
+			<div class="scheme-list">
+				{#each colorSchemes as sc}
+					{@const active = app.colorScheme === sc.code}
+					<button
+						type="button"
+						class="scheme-row"
+						class:active
+						onclick={() => void handlePickScheme(sc.code)}
+					>
+						<span class="scheme-swatch" style="background: {sc.swatch};"></span>
+						<span class="scheme-name">{sc.label}</span>
+						{#if active}
+							<Icon name="check" size={14} color="var(--accent)" />
+						{/if}
+					</button>
+				{/each}
+			</div>
+		</div>
+	</div>
+{/if}
 
 <style>
 	.rail {
@@ -378,20 +588,18 @@
 	.brand-mark {
 		width: 42px;
 		height: 42px;
-		border-radius: 13px;
-		background: linear-gradient(135deg, var(--accent) 0%, var(--primary) 100%);
+		border-radius: 11px;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 		transition: transform 150ms var(--ease-spring);
 		flex-shrink: 0;
 	}
 	:global([data-neumorphism="true"]) .brand-mark {
 		box-shadow:
-			0 6px 18px color-mix(in srgb, var(--accent) 34%, transparent),
-			4px 4px 10px var(--neu-raise-shadow),
-			inset 0 1px 0 rgba(255, 255, 255, 0.32);
+			0 4px 14px rgba(0, 0, 0, 0.34),
+			-2px -2px 8px var(--neu-raise-hi);
 	}
 	.brand-btn:hover .brand-mark {
 		transform: scale(1.04);
@@ -692,9 +900,68 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		flex: 1;
+		text-align: left;
+	}
+	.scheme-dot-mini {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex-shrink: 0;
+	}
+	:global(.scheme-popover) {
+		position: fixed;
+		bottom: 64px;
+		width: 214px;
+		padding: 12px;
+		border-radius: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		z-index: 106;
+	}
+	:global(.scheme-list) {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	:global(.scheme-row) {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 7px 10px;
+		border-radius: 10px;
+		border: 1px solid transparent;
+		background: var(--low);
+		color: var(--ink);
+		font-size: 12.5px;
+		font-weight: 600;
+		text-align: left;
+		transition: border-color 140ms, background 140ms;
+	}
+	:global(.scheme-row:hover) {
+		background: var(--high);
+		border-color: var(--border-solid);
+	}
+	:global(.scheme-row.active) {
+		border-color: var(--accent-border);
+		background: var(--lowest);
+		color: var(--accent);
+	}
+	:global(.scheme-swatch) {
+		width: 14px;
+		height: 14px;
+		border-radius: 50%;
+		flex-shrink: 0;
+		border: 1px solid rgba(255, 255, 255, 0.2);
+	}
+	:global(.scheme-name) {
+		flex: 1;
 	}
 
 	.profile-row {
+		width: 100%;
+		min-width: 0;
 		padding: 7px 9px;
 		border-radius: 14px;
 		background: var(--base);
@@ -704,6 +971,118 @@
 		gap: 10px;
 		text-align: left;
 		transition: border-color 150ms, background 150ms;
+	}
+	.profile-chev {
+		color: var(--soft);
+		display: inline-flex;
+		align-items: center;
+		flex-shrink: 0;
+	}
+	:global(.acct-backdrop) {
+		position: fixed;
+		inset: 0;
+		z-index: 105;
+	}
+	:global(.acct-popover) {
+		position: fixed;
+		bottom: 16px;
+		width: 272px;
+		padding: 14px;
+		border-radius: 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		z-index: 106;
+	}
+	:global(.acct-pop-head) {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 13px;
+		color: var(--ink);
+	}
+	:global(.acct-pop-list) {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 210px;
+		overflow-y: auto;
+	}
+	:global(.acct-pop-row) {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 10px;
+		border-radius: 12px;
+		background: var(--low);
+		border: 1px solid var(--border-soft);
+		text-align: left;
+		transition: border-color 140ms, background 140ms;
+	}
+	:global(.acct-pop-row:hover) {
+		border-color: var(--accent-border);
+	}
+	:global(.acct-pop-row.active) {
+		border-color: var(--accent-border);
+		background: var(--lowest);
+	}
+	:global(.acct-pop-av) {
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+		background: var(--accent-soft);
+		border: 1px solid var(--accent-border);
+		color: var(--accent);
+		font-size: 11px;
+		font-weight: 700;
+		overflow: hidden;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+	:global(.acct-pop-av img) {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+	:global(.acct-pop-meta) {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 3px;
+	}
+	:global(.acct-pop-meta strong) {
+		font-size: 12.5px;
+		font-weight: 700;
+		color: var(--ink);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		max-width: 100%;
+	}
+	:global(.acct-active-dot) {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--vault);
+		box-shadow: 0 0 8px var(--vault);
+		flex-shrink: 0;
+	}
+	:global(.acct-pop-actions) {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding-top: 4px;
+		border-top: 1px solid var(--border);
+	}
+	:global(.acct-add-btn),
+	:global(.acct-prof-btn) {
+		width: 100%;
+		height: 36px;
+		font-size: 12px;
 	}
 	.profile-row:hover {
 		border-color: var(--border-solid);

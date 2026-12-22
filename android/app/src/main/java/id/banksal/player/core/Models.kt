@@ -283,9 +283,18 @@ data class LibraryPayload(
 )
 
 @Serializable
+data class LyricWord(
+    @SerialName("start_ms") val startMs: Long = 0,
+    @SerialName("end_ms") val endMs: Long = 0,
+    val text: String = "",
+)
+
+@Serializable
 data class LyricLine(
     @SerialName("time_ms") val timeMs: Long = 0,
     val text: String = "",
+    val words: List<LyricWord> = emptyList(),
+    @SerialName("end_ms") val endMs: Long? = null,
 )
 
 @Serializable
@@ -458,6 +467,7 @@ data class PlayerStatePayload(
     @SerialName("queue_index") val queueIndex: Int = -1,
     @SerialName("shuffle_on") val shuffleOn: Boolean = false,
     @SerialName("repeat_on") val repeatOn: Boolean = false,
+    @SerialName("repeat_mode") val repeatMode: String = "off",
     val volume: Float = 0.85f,
     val muted: Boolean = false,
     @SerialName("current_cached") val currentCached: Boolean = false,

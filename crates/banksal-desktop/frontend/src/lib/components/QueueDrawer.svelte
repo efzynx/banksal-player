@@ -6,6 +6,26 @@
 	import { t } from '$lib/i18n/strings';
 
 	let queuePlaylistName = $state('');
+	let dragFromIdx = $state<number | null>(null);
+	let dragOverIdx = $state<number | null>(null);
+	let listEl: HTMLDivElement | undefined = $state();
+
+	// Auto-center active playing track whenever drawer opens or active queue item changes
+	$effect(() => {
+		const open = app.showInspector && !app.nowOpen;
+		const qIdx = app.playback.queue_index;
+		const curId = app.playback.current_track?.id;
+		void qIdx;
+		void curId;
+		if (!open || !listEl) return;
+		requestAnimationFrame(() => {
+			const activeEl = listEl?.querySelector('[data-queue-active="true"]') as HTMLElement | null;
+			activeEl?.scrollIntoView({
+				behavior: app.reduceMotion ? 'auto' : 'smooth',
+				block: 'center'
+			});
+		});
+	});
 
 	async function saveQueueAsPlaylist() {
 		if (!queuePlaylistName.trim()) return;
@@ -15,6 +35,14 @@
 		} catch (err) {
 			app.showToast(String(err));
 		}
+	}
+
+	function handleQueueDrop(toIdx: number) {
+		if (dragFromIdx !== null && dragFromIdx !== toIdx) {
+			void invoke('queue_move', { from: dragFromIdx, to: toIdx });
+		}
+		dragFromIdx = null;
+		dragOverIdx = null;
 	}
 </script>
 
@@ -37,15 +65,34 @@
 
 		<div class="divider"></div>
 
-		<div class="insp-list">
+		<div bind:this={listEl} class="insp-list">
 			{#if app.playback.queue.length === 0}
 				<p class="empty">{t('queue_empty', app.isEnglish)}</p>
 			{:else}
 				{#each app.playback.queue as trk, idx}
-					{@const qImg = coverUrl(trk.cover_hash)}
+					{@const qImg = coverUrl(trk.cover_hash, 128)}
 					<div
+						data-queue-active={trk.active ? 'true' : undefined}
 						class="q-row"
 						class:active={trk.active}
+						class:drag-over={dragOverIdx === idx && dragFromIdx !== idx}
+						draggable={!trk.active}
+						ondragstart={() => (dragFromIdx = idx)}
+						ondragover={(e) => {
+							e.preventDefault();
+							dragOverIdx = idx;
+						}}
+						ondragleave={() => {
+							if (dragOverIdx === idx) dragOverIdx = null;
+						}}
+						ondrop={(e) => {
+							e.preventDefault();
+							handleQueueDrop(idx);
+						}}
+						ondragend={() => {
+							dragFromIdx = null;
+							dragOverIdx = null;
+						}}
 						role="button"
 						tabindex="0"
 						onclick={() => invoke('play_queue_index', { index: idx })}
@@ -60,7 +107,7 @@
 						</span>
 						<div class="q-art">
 							{#if qImg}
-								<img src={qImg} alt={trk.title} loading="lazy" />
+								<img src={qImg} alt={trk.title} loading="lazy" decoding="async" />
 							{:else}
 								<Icon name="album" size={15} color="var(--accent)" />
 							{/if}
@@ -70,43 +117,50 @@
 							<div class="q-artist">{trk.artist}</div>
 						</div>
 						<span class="q-dur">{trk.duration_str}</span>
-						<div class="q-hover-actions">
-							<button
-								class="tactile-round subtle"
-								style="width: 22px; height: 22px;"
-								onclick={(e) => {
-									e.stopPropagation();
-									if (idx > 0) void invoke('queue_move', { from: idx, to: idx - 1 });
-								}}
-								aria-label="Move up"
-							>
-								<Icon name="chevron_left" size={13} />
-							</button>
-							<button
-								class="tactile-round subtle"
-								style="width: 22px; height: 22px;"
-								onclick={(e) => {
-									e.stopPropagation();
-									if (idx + 1 < app.playback.queue.length) {
-										void invoke('queue_move', { from: idx, to: idx + 1 });
-									}
-								}}
-								aria-label="Move down"
-							>
-								<Icon name="chevron_right" size={13} />
-							</button>
-							<button
-								class="tactile-round subtle"
-								style="width: 22px; height: 22px;"
-								onclick={(e) => {
-									e.stopPropagation();
-									void invoke('queue_remove', { index: idx });
-								}}
-								aria-label="Remove"
-							>
-								<Icon name="delete" size={13} />
-							</button>
-						</div>
+						{#if !trk.active}
+							<div class="q-hover-actions">
+								<button
+									class="tactile-round subtle"
+									style="width: 22px; height: 22px;"
+									disabled={idx === 0}
+									onclick={(e) => {
+										e.stopPropagation();
+										if (idx > 0) void invoke('queue_move', { from: idx, to: idx - 1 });
+									}}
+									title={app.isEnglish ? 'Move up' : 'Naikkan'}
+									aria-label="Move up"
+								>
+									<Icon name="expand_less" size={15} />
+								</button>
+								<button
+									class="tactile-round subtle"
+									style="width: 22px; height: 22px;"
+									disabled={idx + 1 >= app.playback.queue.length}
+									onclick={(e) => {
+										e.stopPropagation();
+										if (idx + 1 < app.playback.queue.length) {
+											void invoke('queue_move', { from: idx, to: idx + 1 });
+										}
+									}}
+									title={app.isEnglish ? 'Move down' : 'Turunkan'}
+									aria-label="Move down"
+								>
+									<Icon name="expand_more" size={15} />
+								</button>
+								<button
+									class="tactile-round subtle"
+									style="width: 22px; height: 22px;"
+									onclick={(e) => {
+										e.stopPropagation();
+										void invoke('queue_remove', { index: idx });
+									}}
+									title={app.isEnglish ? 'Remove from queue' : 'Hapus dari antrean'}
+									aria-label="Remove"
+								>
+									<Icon name="close" size={13} />
+								</button>
+							</div>
+						{/if}
 					</div>
 				{/each}
 			{/if}
@@ -199,6 +253,10 @@
 	.q-row.active {
 		background: var(--base);
 		border-color: var(--accent-border);
+	}
+	.q-row.drag-over {
+		border-top-color: var(--accent);
+		background: var(--high);
 	}
 	.q-num {
 		width: 20px;

@@ -1,14 +1,19 @@
 <script lang="ts">
 	import Icon from '$lib/components/Icon.svelte';
 	import TrackRow from '$lib/components/TrackRow.svelte';
+	import PaginationBar from '$lib/components/PaginationBar.svelte';
 	import { invoke } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { CollectionsDataDto } from '$lib/types/ipc';
 
+	const PAGE_SIZE = 25;
 	let search = $state('');
 	let newName = $state('');
 	let newNote = $state('');
+	let plPage = $state(1);
+	let favPage = $state(1);
+	let histPage = $state(1);
 
 	let data = $derived(app.collectionsData);
 	let filteredPlaylists = $derived(
@@ -17,6 +22,23 @@
 		)
 	);
 	let recentFavs = $derived((data?.favorite_tracks ?? []).slice(0, 4));
+	let plTracks = $derived(data?.playlist_tracks ?? []);
+	let favTracks = $derived(data?.favorite_tracks ?? []);
+	let histTracks = $derived(data?.history_tracks ?? []);
+	let pagedPlTracks = $derived(plTracks.slice((plPage - 1) * PAGE_SIZE, plPage * PAGE_SIZE));
+	let pagedFavTracks = $derived(favTracks.slice((favPage - 1) * PAGE_SIZE, favPage * PAGE_SIZE));
+	let pagedHistTracks = $derived(histTracks.slice((histPage - 1) * PAGE_SIZE, histPage * PAGE_SIZE));
+
+	$effect(() => {
+		void data?.selected_playlist_id;
+		plPage = 1;
+	});
+	$effect(() => {
+		if (favPage > Math.max(1, Math.ceil(favTracks.length / PAGE_SIZE))) favPage = 1;
+	});
+	$effect(() => {
+		if (histPage > Math.max(1, Math.ceil(histTracks.length / PAGE_SIZE))) histPage = 1;
+	});
 
 	async function handleSelectPlaylist(id: string) {
 		try {
@@ -112,7 +134,7 @@
 		</button>
 	</div>
 
-	<div class="two-col">
+	<div class="two-col" class:single={app.collectionsTab !== 'playlists'}>
 		<!-- Left column (65%) -->
 		<div class="left-col">
 			{#if app.collectionsTab === 'playlists'}
@@ -188,36 +210,50 @@
 							</div>
 						</div>
 						<div class="divider"></div>
-						{#each data.playlist_tracks as trk, idx}
+						{#each pagedPlTracks as trk, idx}
+							{@const realIdx = (plPage - 1) * PAGE_SIZE + idx}
 							<TrackRow
 								item={trk}
 								showCover={true}
-								onPlay={() => invoke('play_track_in_list', { kind: 'collections', index: idx })}
+								onPlay={() => invoke('play_track_in_list', { kind: 'collections', index: realIdx })}
 								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
 								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
 								onInspect={() => app.openTrackInspector(trk.id)}
 							/>
 						{/each}
+						<PaginationBar
+							page={plPage}
+							total={plTracks.length}
+							pageSize={PAGE_SIZE}
+							onchange={(p) => (plPage = p)}
+						/>
 					</div>
 				{/if}
 			{:else if app.collectionsTab === 'favorites'}
 				<div class="surface-card list-card">
 					<div class="list-head">
 						<h3>{t('favorite_tracks', app.isEnglish)}</h3>
-						<small>{data?.favorite_tracks.length ?? 0} {t('tracks', app.isEnglish)}</small>
+						<small>{favTracks.length} {t('tracks', app.isEnglish)}</small>
 					</div>
 					<div class="divider"></div>
-					{#if data && data.favorite_tracks.length > 0}
-						{#each data.favorite_tracks as trk, idx}
+					{#if favTracks.length > 0}
+						{#each pagedFavTracks as trk, idx}
+							{@const realIdx = (favPage - 1) * PAGE_SIZE + idx}
 							<TrackRow
 								item={trk}
 								showCover={true}
-								onPlay={() => invoke('play_track_in_list', { kind: 'favorites', index: idx })}
+								onPlay={() => invoke('play_track_in_list', { kind: 'favorites', index: realIdx })}
 								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
 								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
 								onInspect={() => app.openTrackInspector(trk.id)}
 							/>
 						{/each}
+						<PaginationBar
+							page={favPage}
+							total={favTracks.length}
+							pageSize={PAGE_SIZE}
+							onchange={(p) => (favPage = p)}
+						/>
 					{:else}
 						<p class="empty">{t('no_history', app.isEnglish)}</p>
 					{/if}
@@ -226,20 +262,27 @@
 				<div class="surface-card list-card">
 					<div class="list-head">
 						<h3>{t('listening_history', app.isEnglish)}</h3>
-						<small>{data?.history_tracks.length ?? 0}</small>
+						<small>{histTracks.length}</small>
 					</div>
 					<div class="divider"></div>
-					{#if data && data.history_tracks.length > 0}
-						{#each data.history_tracks as trk, idx}
+					{#if histTracks.length > 0}
+						{#each pagedHistTracks as trk, idx}
+							{@const realIdx = (histPage - 1) * PAGE_SIZE + idx}
 							<TrackRow
 								item={trk}
 								showCover={true}
-								onPlay={() => invoke('play_track_in_list', { kind: 'history', index: idx })}
+								onPlay={() => invoke('play_track_in_list', { kind: 'history', index: realIdx })}
 								onFav={() => invoke('toggle_favorite', { trackId: trk.id })}
 								onCache={() => invoke('toggle_cache', { trackId: trk.id })}
 								onInspect={() => app.openTrackInspector(trk.id)}
 							/>
 						{/each}
+						<PaginationBar
+							page={histPage}
+							total={histTracks.length}
+							pageSize={PAGE_SIZE}
+							onchange={(p) => (histPage = p)}
+						/>
 					{:else}
 						<p class="empty">{t('no_history', app.isEnglish)}</p>
 					{/if}
@@ -247,72 +290,74 @@
 			{/if}
 		</div>
 
-		<!-- Right column (35%) -->
-		<div class="right-col">
-			<div class="surface-card side-card">
-				<h2>{t('new_playlist', app.isEnglish)}</h2>
-				<div class="field">
-					<label for="pl-name">{t('name', app.isEnglish)}</label>
-					<div class="input-box">
-						<input
-							id="pl-name"
-							type="text"
-							bind:value={newName}
-							placeholder={app.isEnglish ? 'e.g. Late Night' : 'Mis. Late Night'}
-							onkeydown={(e) => e.key === 'Enter' && handleCreatePlaylist()}
-						/>
+		<!-- Right column (only on Playlists tab) -->
+		{#if app.collectionsTab === 'playlists'}
+			<div class="right-col">
+				<div class="surface-card side-card">
+					<h2>{t('new_playlist', app.isEnglish)}</h2>
+					<div class="field">
+						<label for="pl-name">{t('name', app.isEnglish)}</label>
+						<div class="input-box">
+							<input
+								id="pl-name"
+								type="text"
+								bind:value={newName}
+								placeholder={app.isEnglish ? 'e.g. Late Night' : 'Mis. Late Night'}
+								onkeydown={(e) => e.key === 'Enter' && handleCreatePlaylist()}
+							/>
+						</div>
 					</div>
-				</div>
-				<div class="field">
-					<label for="pl-note">{t('note', app.isEnglish)}</label>
-					<div class="input-box">
-						<input
-							id="pl-note"
-							type="text"
-							bind:value={newNote}
-							placeholder={t('optional', app.isEnglish)}
-						/>
+					<div class="field">
+						<label for="pl-note">{t('note', app.isEnglish)}</label>
+						<div class="input-box">
+							<input
+								id="pl-note"
+								type="text"
+								bind:value={newNote}
+								placeholder={t('optional', app.isEnglish)}
+							/>
+						</div>
 					</div>
+					<button class="btn-primary full" onclick={handleCreatePlaylist}>
+						<Icon name="add" size={16} color="var(--on-primary)" />
+						{t('create_playlist', app.isEnglish)}
+					</button>
 				</div>
-				<button class="btn-primary full" onclick={handleCreatePlaylist}>
-					<Icon name="add" size={16} color="var(--on-primary)" />
-					{t('create_playlist', app.isEnglish)}
-				</button>
-			</div>
 
-			<div class="surface-card side-card">
-				<div class="side-head">
-					<h2>{t('recent_favorites', app.isEnglish)}</h2>
-					<button
-						class="btn-secondary"
-						onclick={() => invoke('play_track_in_list', { kind: 'favorites', index: 0 })}
-					>
-						<Icon name="play" size={14} />
-						{t('play', app.isEnglish)}
-					</button>
+				<div class="surface-card side-card">
+					<div class="side-head">
+						<h2>{t('recent_favorites', app.isEnglish)}</h2>
+						<button
+							class="btn-secondary"
+							onclick={() => invoke('play_track_in_list', { kind: 'favorites', index: 0 })}
+						>
+							<Icon name="play" size={14} />
+							{t('play', app.isEnglish)}
+						</button>
+					</div>
+					<div class="divider"></div>
+					{#each recentFavs as row, idx}
+						<button
+							class="fav-row"
+							onclick={() => invoke('play_track_in_list', { kind: 'favorites', index: idx })}
+						>
+							<span class="fav-num">{idx + 1}.</span>
+							<span class="fav-meta">
+								<strong>{row.title}</strong>
+								<small>{row.artist} · {row.spec}</small>
+							</span>
+							<span class="fav-dur">{row.duration_str}</span>
+						</button>
+					{/each}
+					<p class="fav-foot">
+						{data?.favorite_tracks.length ?? 0}
+						{app.isEnglish
+							? 'favorite tracks saved to this account.'
+							: 'lagu favorit tersimpan di koleksi akun ini.'}
+					</p>
 				</div>
-				<div class="divider"></div>
-				{#each recentFavs as row, idx}
-					<button
-						class="fav-row"
-						onclick={() => invoke('play_track_in_list', { kind: 'favorites', index: idx })}
-					>
-						<span class="fav-num">{idx + 1}.</span>
-						<span class="fav-meta">
-							<strong>{row.title}</strong>
-							<small>{row.artist} · {row.spec}</small>
-						</span>
-						<span class="fav-dur">{row.duration_str}</span>
-					</button>
-				{/each}
-				<p class="fav-foot">
-					{data?.favorite_tracks.length ?? 0}
-					{app.isEnglish
-						? 'favorite tracks saved to this account.'
-						: 'lagu favorit tersimpan di koleksi akun ini.'}
-				</p>
 			</div>
-		</div>
+		{/if}
 	</div>
 </div>
 
@@ -355,6 +400,9 @@
 		grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr);
 		gap: 20px;
 		align-items: start;
+	}
+	.two-col.single {
+		grid-template-columns: minmax(0, 1fr);
 	}
 	.left-col,
 	.right-col {

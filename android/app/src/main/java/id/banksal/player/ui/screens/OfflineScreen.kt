@@ -50,8 +50,10 @@ import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatBytesPrecise
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
+import id.banksal.player.ui.components.BanksalActionButton
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
+import id.banksal.player.ui.components.BanksalTrackCard
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.SwipeableTrackContainer
 import id.banksal.player.ui.theme.BanksalTheme
@@ -88,11 +90,16 @@ fun OfflineScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Cache Summary Card
-        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        BanksalCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            radius = 20.dp,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -119,37 +126,22 @@ fun OfflineScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (canCacheCurrent) {
-                        Button(
+                        BanksalActionButton(
+                            text = if (curCached) str.removeThisTrack else str.saveThisTrack,
                             onClick = { curTrack?.let(onToggleCacheCurrent) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (curCached) c.base else c.primary,
-                                contentColor = if (curCached) c.ink else c.onPrimary,
-                            ),
-                        ) {
-                            Text(
-                                text = if (curCached) str.removeThisTrack else str.saveThisTrack,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                        }
+                            primary = !curCached,
+                            modifier = Modifier.weight(1f),
+                            height = 40.dp,
+                        )
                     }
-                    OutlinedButton(
+                    BanksalActionButton(
+                        text = str.clearAllBtn,
                         onClick = { if (state.offlineEntries.isNotEmpty()) confirmClear = true },
                         enabled = state.offlineEntries.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(if (canCacheCurrent) 0.8f else 1f)
-                            .height(40.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, c.borderSolid),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-                    ) {
-                        Text(str.clearAllBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                        danger = true,
+                        modifier = Modifier.weight(if (canCacheCurrent) 0.8f else 1f),
+                        height = 40.dp,
+                    )
                 }
             }
         }
@@ -188,7 +180,7 @@ fun OfflineScreen(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 168.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
             ) {
                 if (state.offlineDownloads.isNotEmpty()) {
                     item(key = "active_downloads_header") {
@@ -248,14 +240,11 @@ fun OfflineScreen(
                         trackArtist = track.artist,
                         isOfflineRemoveOnly = true,
                     ) {
-                        BanksalCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPlayOfflineList(offlineTracks, idx) },
+                        BanksalTrackCard(
+                            isActive = isPlaying,
+                            onClick = { onPlayOfflineList(offlineTracks, idx) },
+                            modifier = Modifier.fillMaxWidth(),
                             radius = 15.dp,
-                            borderColor = if (isPlaying) c.accent else c.border,
-                            borderWidth = if (isPlaying) 1.6.dp else 1.dp,
-                            backgroundColor = c.surface,
                         ) {
                             Row(
                                 modifier = Modifier

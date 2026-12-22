@@ -112,6 +112,11 @@ pub struct AudioSnapshot {
     pub stream_buffered_ahead_ms: u64,
     pub stream_from_cache: bool,
     pub stream_range_supported: bool,
+    pub live_peak_l_db: f32,
+    pub live_peak_r_db: f32,
+    pub live_rms_db: f32,
+    pub live_peak_db: f32,
+    pub live_bass_db: f32,
     pub last_error: Option<String>,
 }
 
@@ -245,6 +250,12 @@ pub(crate) struct SharedState {
     pub(crate) usb_bus_speed: Mutex<String>,
     pub(crate) buffer_fill_pct: AtomicU32,
     pub(crate) played_frames: AtomicU64,
+    pub(crate) live_peak_l_bits: AtomicU32,
+    pub(crate) live_peak_r_bits: AtomicU32,
+    pub(crate) live_rms_db_bits: AtomicU32,
+    pub(crate) live_peak_db_bits: AtomicU32,
+    pub(crate) live_bass_db_bits: AtomicU32,
+    pub(crate) bass_lp_bits: AtomicU32,
     pub(crate) volume_bits: AtomicU32,
     replay_gain_bits: AtomicU32,
     pub(crate) replay_gain_mode: Mutex<String>,
@@ -319,6 +330,12 @@ impl SharedState {
             usb_bus_speed: Mutex::new(String::new()),
             buffer_fill_pct: AtomicU32::new(0),
             played_frames: AtomicU64::new(0),
+            live_peak_l_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            live_peak_r_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            live_rms_db_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            live_peak_db_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            live_bass_db_bits: AtomicU32::new((-96.0_f32).to_bits()),
+            bass_lp_bits: AtomicU32::new(0.0_f32.to_bits()),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
             replay_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             replay_gain_mode: Mutex::new("album".to_string()),
@@ -917,14 +934,15 @@ impl AudioEngine {
         };
 
         let pcm_data_rate_kbps = ((src_rate as u64 * src_bits as u64 * src_ch as u64) / 1000) as u32;
+        let status = self
+            .shared
+            .status
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(PlaybackStatus::Stopped);
 
         AudioSnapshot {
-            status: self
-                .shared
-                .status
-                .lock()
-                .map(|g| *g)
-                .unwrap_or(PlaybackStatus::Stopped),
+            status,
             position_ms: self.shared.position_ms.load(Ordering::Relaxed),
             duration_ms: self.shared.duration_ms.load(Ordering::Relaxed),
             codec_name: self
@@ -1008,6 +1026,31 @@ impl AudioEngine {
                 .stream_status
                 .range_supported
                 .load(Ordering::Relaxed),
+            live_peak_l_db: if status == PlaybackStatus::Playing {
+                f32::from_bits(self.shared.live_peak_l_bits.load(Ordering::Relaxed))
+            } else {
+                -96.0
+            },
+            live_peak_r_db: if status == PlaybackStatus::Playing {
+                f32::from_bits(self.shared.live_peak_r_bits.load(Ordering::Relaxed))
+            } else {
+                -96.0
+            },
+            live_rms_db: if status == PlaybackStatus::Playing {
+                f32::from_bits(self.shared.live_rms_db_bits.load(Ordering::Relaxed))
+            } else {
+                -96.0
+            },
+            live_peak_db: if status == PlaybackStatus::Playing {
+                f32::from_bits(self.shared.live_peak_db_bits.load(Ordering::Relaxed))
+            } else {
+                -96.0
+            },
+            live_bass_db: if status == PlaybackStatus::Playing {
+                f32::from_bits(self.shared.live_bass_db_bits.load(Ordering::Relaxed))
+            } else {
+                -96.0
+            },
             last_error: self.shared.last_error.lock().ok().and_then(|g| g.clone()),
         }
     }
@@ -1017,7 +1060,15 @@ pub(crate) struct PcmQueue {
     pub(crate) samples: VecDeque<f32>,
     pub(crate) eof: bool,
     pub(crate) played_frames: u64,
+    pub(crate) track_start_offset_frames: u64,
     pub(crate) channels: usize,
+}
+
+impl PcmQueue {
+    #[inline]
+    pub(crate) fn effective_played_frames(&self) -> u64 {
+        self.played_frames.saturating_sub(self.track_start_offset_frames)
+    }
 }
 
 #[allow(dead_code)]
@@ -1203,6 +1254,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                                     if let Ok(mut q) = dec.pcm.0.lock() {
                                         q.samples.clear();
                                         q.channels = new_ch;
+                                        q.track_start_offset_frames = 0;
                                         q.played_frames = (pos_ms * new_rate as u64) / 1000;
                                     }
                                 }
@@ -1322,7 +1374,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                 } else {
                     0
                 };
-                (!q.eof && q.samples.len() < target_samples, pct, q.played_frames)
+                (!q.eof && q.samples.len() < target_samples, pct, q.effective_played_frames())
             };
             shared.buffer_fill_pct.store(fill_pct, Ordering::Relaxed);
             shared.played_frames.store(frames_now, Ordering::Relaxed);
@@ -1376,7 +1428,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                 } else {
                     let frames = {
                         let (lock, _) = &*dec.pcm;
-                        lock.lock().unwrap().played_frames
+                        lock.lock().unwrap().effective_played_frames()
                     };
                     let ms = (frames * 1000) / dec.dst_rate.max(1) as u64;
                     shared.position_ms.store(ms, Ordering::Relaxed);
@@ -1389,7 +1441,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                 Ok(true) => {
                     let frames = {
                         let (lock, _) = &*dec.pcm;
-                        lock.lock().unwrap().played_frames
+                        lock.lock().unwrap().effective_played_frames()
                     };
                     let ms = (frames * 1000) / dec.dst_rate.max(1) as u64;
                     shared.position_ms.store(ms, Ordering::Relaxed);
@@ -1637,6 +1689,17 @@ fn open_preloaded_decoder(
     })
 }
 
+/// Menghitung `(track_start_offset_frames, initial_played_frames)` saat promosi track gapless/crossfade.
+/// - Non-crossfade (`dst_frames == 0`): seluruh `queued_frames` adalah ekor track lama -> offset = `queued_frames`, played = 0.
+/// - Crossfade (`dst_frames > 0`): `dst_frames` sampel track baru sudah masuk antrean; hanya bagian yang
+///   benar-benar masih milik track lama (`queued_frames - dst_frames`) menjadi offset, sedangkan bagian track baru
+///   yang sudah keluar ke DAC (`dst_frames - queued_frames`) menjadi `played_frames` awal.
+fn compute_gapless_promotion_frames(queued_frames: u64, dst_frames: u64) -> (u64, u64) {
+    let old_tail_frames = queued_frames.saturating_sub(dst_frames);
+    let already_played_next = dst_frames.saturating_sub(queued_frames);
+    (old_tail_frames, already_played_next)
+}
+
 fn promote_preloaded_same_rate(
     dec: &mut ActiveDecoder,
     pre: PreloadedDecoder,
@@ -1651,10 +1714,15 @@ fn promote_preloaded_same_rate(
     dec.decoded_src_frames = next_src_frames_consumed;
     dec.equalizer.reset_states();
     let dst_frames = (next_src_frames_consumed * dec.dst_rate as u64) / pre.src_rate.max(1) as u64;
-    let start_pos_ms = (next_src_frames_consumed * 1000) / pre.src_rate.max(1) as u64;
+    let mut start_pos_ms = (next_src_frames_consumed * 1000) / pre.src_rate.max(1) as u64;
     if let Ok(mut q) = dec.pcm.0.lock() {
-        q.played_frames = dst_frames;
+        let queued_frames = (q.samples.len() / q.channels.max(1)) as u64;
+        let (old_tail_frames, already_played_next) =
+            compute_gapless_promotion_frames(queued_frames, dst_frames);
+        q.track_start_offset_frames = old_tail_frames;
+        q.played_frames = already_played_next;
         q.eof = false;
+        start_pos_ms = (already_played_next * 1000) / dec.dst_rate.max(1) as u64;
     }
     if let Ok(mut guard) = shared.replay_gain_info.lock() {
         *guard = pre.rg_info;
@@ -1730,6 +1798,7 @@ fn start_playback_from_preloaded(
             ),
             eof: false,
             played_frames: 0,
+            track_start_offset_frames: 0,
             channels: desired_channels.max(1) as usize,
         }),
         Condvar::new(),
@@ -2323,6 +2392,7 @@ fn seek_decoder(
     let mut q = lock.lock().unwrap();
     q.samples.clear();
     q.eof = false;
+    q.track_start_offset_frames = 0;
     q.played_frames = target_frames;
     shared.position_ms.store(ms, Ordering::Relaxed);
     Ok(())
@@ -2503,13 +2573,16 @@ fn fill_audio_buffer<T: Copy>(
             } else {
                 f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
             };
-            f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)) * rg
+            crate::uac_descriptors::perceptual_software_gain(f32::from_bits(
+                shared.volume_bits.load(Ordering::Relaxed),
+            )) * rg
         } else {
             1.0
         }
     } else {
-        f32::from_bits(shared.volume_bits.load(Ordering::Relaxed))
-            * f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
+        crate::uac_descriptors::perceptual_software_gain(f32::from_bits(
+            shared.volume_bits.load(Ordering::Relaxed),
+        )) * f32::from_bits(shared.replay_gain_bits.load(Ordering::Relaxed))
     };
 
     let (lock, _) = &**pcm;
@@ -2519,15 +2592,113 @@ fn fill_audio_buffer<T: Copy>(
     };
     let ch = q.channels.max(1);
     let mut consumed_samples = 0usize;
+    let mut peak_l = 0.0_f32;
+    let mut peak_r = 0.0_f32;
+    let mut sum_sq = 0.0_f64;
+    let mut bass_lp = f32::from_bits(shared.bass_lp_bits.load(Ordering::Relaxed));
+    let mut bass_sum_sq = 0.0_f64;
+    let mut bass_frames = 0usize;
+    let mut frame_l = 0.0_f32;
     for slot in out.iter_mut() {
         if let Some(sample) = q.samples.pop_front() {
-            *slot = convert(sample * gain);
+            let scaled = sample * gain;
+            let abs_v = scaled.abs();
+            if ch == 1 {
+                if abs_v > peak_l {
+                    peak_l = abs_v;
+                    peak_r = abs_v;
+                }
+                bass_lp += 0.022 * (scaled - bass_lp);
+                bass_sum_sq += (bass_lp as f64) * (bass_lp as f64);
+                bass_frames += 1;
+            } else if consumed_samples % ch == 0 {
+                if abs_v > peak_l {
+                    peak_l = abs_v;
+                }
+                frame_l = scaled;
+            } else if consumed_samples % ch == 1 {
+                if abs_v > peak_r {
+                    peak_r = abs_v;
+                }
+                let mono = 0.5 * (frame_l + scaled);
+                bass_lp += 0.022 * (mono - bass_lp);
+                bass_sum_sq += (bass_lp as f64) * (bass_lp as f64);
+                bass_frames += 1;
+            }
+            sum_sq += (scaled as f64) * (scaled as f64);
+            *slot = convert(scaled);
             consumed_samples += 1;
         } else {
             *slot = zero;
         }
     }
+    shared.bass_lp_bits.store(bass_lp.to_bits(), Ordering::Relaxed);
     q.played_frames += (consumed_samples / ch) as u64;
+    update_live_meters(shared, peak_l, peak_r, sum_sq, consumed_samples, bass_sum_sq, bass_frames);
+}
+
+pub(crate) fn update_live_meters(
+    shared: &SharedState,
+    peak_l: f32,
+    peak_r: f32,
+    sum_sq: f64,
+    consumed_samples: usize,
+    bass_sum_sq: f64,
+    bass_frames: usize,
+) {
+    let to_db = |lin: f32| -> f32 {
+        if lin <= 1e-5 {
+            -96.0
+        } else {
+            (20.0 * lin.log10()).clamp(-96.0, 0.0)
+        }
+    };
+    let smooth = |prev_db: f32, next_db: f32| -> f32 {
+        if next_db >= prev_db {
+            // Fast attack for responsive peak & bass kick readout
+            prev_db * 0.18 + next_db * 0.82
+        } else {
+            // Smooth ballistic decay like an analog VU/power needle
+            (prev_db - 2.6).max(next_db).max(-96.0)
+        }
+    };
+    let rms_lin = if consumed_samples > 0 {
+        (sum_sq / consumed_samples as f64).sqrt() as f32
+    } else {
+        0.0
+    };
+    let bass_lin = if bass_frames > 0 {
+        (bass_sum_sq / bass_frames as f64).sqrt() as f32
+    } else {
+        0.0
+    };
+    let next_l = to_db(peak_l);
+    let next_r = to_db(peak_r);
+    let next_pk = next_l.max(next_r);
+    let next_rms = to_db(rms_lin);
+    let next_bass = to_db(bass_lin);
+
+    let cur_l = f32::from_bits(shared.live_peak_l_bits.load(Ordering::Relaxed));
+    let cur_r = f32::from_bits(shared.live_peak_r_bits.load(Ordering::Relaxed));
+    let cur_pk = f32::from_bits(shared.live_peak_db_bits.load(Ordering::Relaxed));
+    let cur_rms = f32::from_bits(shared.live_rms_db_bits.load(Ordering::Relaxed));
+    let cur_bass = f32::from_bits(shared.live_bass_db_bits.load(Ordering::Relaxed));
+
+    shared
+        .live_peak_l_bits
+        .store(smooth(cur_l, next_l).to_bits(), Ordering::Relaxed);
+    shared
+        .live_peak_r_bits
+        .store(smooth(cur_r, next_r).to_bits(), Ordering::Relaxed);
+    shared
+        .live_peak_db_bits
+        .store(smooth(cur_pk, next_pk).to_bits(), Ordering::Relaxed);
+    shared
+        .live_rms_db_bits
+        .store(smooth(cur_rms, next_rms).to_bits(), Ordering::Relaxed);
+    shared
+        .live_bass_db_bits
+        .store(smooth(cur_bass, next_bass).to_bits(), Ordering::Relaxed);
 }
 
 /// Adaptasi channel (`Auto` / `Stereo` / `Mono` downmix) + resampling bila laju sampel != perangkat.
@@ -2965,5 +3136,18 @@ mod tests {
         // Off
         let (lin_off, _) = compute_replay_gain_linear(info, "off");
         assert!((lin_off - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gapless_and_crossfade_promotion_frames_avoid_drift() {
+        // Non-crossfade gapless: seluruh 10_000 frame antrean milik track lama
+        let (off0, play0) = compute_gapless_promotion_frames(10_000, 0);
+        assert_eq!((off0, play0), (10_000, 0));
+        // Crossfade 4 detik (192_000 frame), 10_000 masih di buffer -> 182_000 sudah keluar DAC, offset 0
+        let (off1, play1) = compute_gapless_promotion_frames(10_000, 192_000);
+        assert_eq!((off1, play1), (0, 182_000));
+        // Crossfade pendek (3_000 frame) lebih kecil dari antrean (10_000) -> hanya 7_000 ekor track lama
+        let (off2, play2) = compute_gapless_promotion_frames(10_000, 3_000);
+        assert_eq!((off2, play2), (7_000, 0));
     }
 }

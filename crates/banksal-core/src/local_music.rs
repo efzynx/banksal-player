@@ -418,49 +418,9 @@ pub fn read_local_track_lyrics(path: &Path) -> Option<(Vec<LyricLine>, String)> 
     }
 }
 
-/// Mem-parse format LRC `[mm:ss.xx] teks lirik` menjadi daftar `LyricLine` terurut.
+/// Mem-parse format LRC `[mm:ss.xx] teks lirik` (termasuk Enhanced LRC `<mm:ss.xx>`) menjadi daftar `LyricLine` terurut.
 pub fn parse_lrc_text(raw: &str) -> Vec<LyricLine> {
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let mut rest = line.trim();
-        let mut times = Vec::new();
-        while rest.starts_with('[') {
-            let Some(end) = rest.find(']') else { break };
-            let tag = &rest[1..end];
-            if let Some(ms) = parse_lrc_timestamp(tag) {
-                times.push(ms);
-            }
-            rest = &rest[end + 1..];
-        }
-        let text = rest.trim();
-        if !times.is_empty() && !text.is_empty() {
-            for t in times {
-                out.push(LyricLine {
-                    time_ms: t,
-                    text: text.to_string(),
-                });
-            }
-        }
-    }
-    out.sort_by_key(|l| l.time_ms);
-    out
-}
-
-fn parse_lrc_timestamp(tag: &str) -> Option<i64> {
-    let (m_str, s_part) = tag.split_once(':')?;
-    let mins: i64 = m_str.trim().parse().ok()?;
-    let (s_str, frac_str) = match s_part.split_once(['.', ':']) {
-        Some((s, f)) => (s, f),
-        None => (s_part, "0"),
-    };
-    let secs: i64 = s_str.trim().parse().ok()?;
-    let frac_ms: i64 = match frac_str.len() {
-        0 => 0,
-        1 => frac_str.parse::<i64>().ok()? * 100,
-        2 => frac_str.parse::<i64>().ok()? * 10,
-        _ => frac_str[..3].parse::<i64>().ok()?,
-    };
-    Some((mins * 60 + secs) * 1000 + frac_ms)
+    crate::lyrics::parse_lrc_text(raw)
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {

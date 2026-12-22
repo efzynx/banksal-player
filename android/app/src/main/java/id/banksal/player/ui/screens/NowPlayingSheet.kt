@@ -2,6 +2,7 @@ package id.banksal.player.ui.screens
 
 import android.content.res.Configuration
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -84,6 +88,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -98,10 +103,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -147,6 +154,9 @@ import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.SleepTimerMode
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
+import id.banksal.player.ui.theme.neuPrimary
+import id.banksal.player.ui.theme.neuRaised
+import id.banksal.player.ui.theme.neuRecessed
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
@@ -681,7 +691,7 @@ fun NowPlayingSheet(
                                         isLoading = snap.isLoading,
                                         utilityMode = utilityMode,
                                         shuffleOn = player.shuffleOn,
-                                        repeatOn = player.repeatOn,
+                                        repeatMode = player.repeatMode.ifBlank { if (player.repeatOn) "all" else "off" },
                                         isFavorite = track?.favorite == true,
                                         isCached = player.currentCached,
                                         canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
@@ -816,7 +826,7 @@ fun NowPlayingSheet(
                                 isLoading = snap.isLoading,
                                 utilityMode = utilityMode,
                                 shuffleOn = player.shuffleOn,
-                                repeatOn = player.repeatOn,
+                                repeatMode = player.repeatMode.ifBlank { if (player.repeatOn) "all" else "off" },
                                 isFavorite = track?.favorite == true,
                                 isCached = player.currentCached,
                                 canFavoriteOrCache = track != null && !track.id.startsWith("local::"),
@@ -1193,6 +1203,7 @@ private fun InteractiveCoverArtCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackTitleAndSlidersBlock(
     state: MainUiState,
@@ -1276,20 +1287,75 @@ private fun TrackTitleAndSlidersBlock(
         }
 
         // Seek Slider + Timestamps
+        val neu = BanksalTheme.isNeumorphism
         Column(modifier = Modifier.fillMaxWidth()) {
-            Slider(
-                value = displayFraction,
-                onValueChange = onSeekDragging,
-                onValueChangeFinished = onSeekCommitted,
-                colors = SliderDefaults.colors(
-                    thumbColor = c.accent,
-                    activeTrackColor = c.vault,
-                    inactiveTrackColor = c.highest,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (compact) 22.dp else 28.dp),
-            )
+            if (neu) {
+                Slider(
+                    value = displayFraction,
+                    onValueChange = onSeekDragging,
+                    onValueChangeFinished = onSeekCommitted,
+                    thumb = {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .neuPrimary(
+                                    elevation = 4.dp,
+                                    accentColor = c.accent,
+                                    primaryColor = c.primary,
+                                    shadowColor = c.neuRaiseShadow,
+                                    highlightColor = c.neuRaiseHighlight,
+                                    isCircle = true,
+                                ),
+                        )
+                    },
+                    track = { sliderState ->
+                        val frac = ((sliderState.value - sliderState.valueRange.start) /
+                            (sliderState.valueRange.endInclusive - sliderState.valueRange.start).coerceAtLeast(0.0001f))
+                            .coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(11.dp)
+                                .neuRecessed(
+                                    cornerRadius = 6.dp,
+                                    depth = 4.5.dp,
+                                    backgroundColor = c.lowest,
+                                    shadowColor = c.neuRecessShadow,
+                                    highlightColor = c.neuRecessHighlight,
+                                    borderColor = c.border,
+                                    borderWidth = 0.8.dp,
+                                )
+                                .clip(RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.vault),
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compact) 24.dp else 30.dp),
+                )
+            } else {
+                Slider(
+                    value = displayFraction,
+                    onValueChange = onSeekDragging,
+                    onValueChangeFinished = onSeekCommitted,
+                    colors = SliderDefaults.colors(
+                        thumbColor = c.accent,
+                        activeTrackColor = c.vault,
+                        inactiveTrackColor = c.highest,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compact) 22.dp else 28.dp),
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1359,21 +1425,79 @@ private fun TrackTitleAndSlidersBlock(
                         if (volumeLocked) onUnlockBitPerfectVolume() else onToggleMute()
                     },
             )
-            Slider(
-                value = if (volumeLocked) 1f else if (player.muted) 0f else player.volume,
-                onValueChange = { if (!volumeLocked) onSetVolume(it) },
-                enabled = !volumeLocked,
-                colors = SliderDefaults.colors(
-                    thumbColor = if (volumeLocked) c.vault else c.ink,
-                    activeTrackColor = if (volumeLocked) c.vault else c.accent,
-                    inactiveTrackColor = c.highest,
-                    disabledThumbColor = c.vault,
-                    disabledActiveTrackColor = c.vault.copy(alpha = 0.6f),
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(if (compact) 22.dp else 26.dp),
-            )
+            val volValue = if (volumeLocked) 1f else if (player.muted) 0f else player.volume
+            if (neu) {
+                Slider(
+                    value = volValue,
+                    onValueChange = { if (!volumeLocked) onSetVolume(it) },
+                    enabled = !volumeLocked,
+                    thumb = {
+                        Box(
+                            modifier = Modifier
+                                .size(19.dp)
+                                .neuRaised(
+                                    elevation = 4.dp,
+                                    topColor = c.highest,
+                                    bottomColor = c.base,
+                                    shadowColor = c.neuRaiseShadow,
+                                    highlightColor = c.neuRaiseHighlight,
+                                    rimColor = c.neuRim,
+                                    borderColor = if (volumeLocked) c.vault else c.accent,
+                                    borderWidth = 1.6.dp,
+                                    isCircle = true,
+                                ),
+                        )
+                    },
+                    track = { sliderState ->
+                        val frac = ((sliderState.value - sliderState.valueRange.start) /
+                            (sliderState.valueRange.endInclusive - sliderState.valueRange.start).coerceAtLeast(0.0001f))
+                            .coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .neuRecessed(
+                                    cornerRadius = 5.dp,
+                                    depth = 4.5.dp,
+                                    backgroundColor = c.lowest,
+                                    shadowColor = c.neuRecessShadow,
+                                    highlightColor = c.neuRecessHighlight,
+                                    borderColor = c.border,
+                                    borderWidth = 0.8.dp,
+                                )
+                                .clip(RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (volumeLocked) c.vault else c.accent),
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(if (compact) 24.dp else 28.dp),
+                )
+            } else {
+                Slider(
+                    value = volValue,
+                    onValueChange = { if (!volumeLocked) onSetVolume(it) },
+                    enabled = !volumeLocked,
+                    colors = SliderDefaults.colors(
+                        thumbColor = if (volumeLocked) c.vault else c.ink,
+                        activeTrackColor = if (volumeLocked) c.vault else c.accent,
+                        inactiveTrackColor = c.highest,
+                        disabledThumbColor = c.vault,
+                        disabledActiveTrackColor = c.vault.copy(alpha = 0.6f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(if (compact) 22.dp else 26.dp),
+                )
+            }
             if (volumeLocked) {
                 Surface(
                     shape = RoundedCornerShape(9.dp),
@@ -1415,7 +1539,7 @@ private fun ClickWheelDial(
     isLoading: Boolean,
     utilityMode: Boolean,
     shuffleOn: Boolean,
-    repeatOn: Boolean,
+    repeatMode: String,
     isFavorite: Boolean,
     isCached: Boolean,
     canFavoriteOrCache: Boolean,
@@ -1434,16 +1558,11 @@ private fun ClickWheelDial(
     onOpenQueue: () -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
     val isId = BanksalTheme.strings.isIndonesian
     val str = BanksalTheme.strings
     val offlineAllowed = isCached || canCache
-    Surface(
-        modifier = Modifier.size(dialSize),
-        shape = CircleShape,
-        color = c.surface,
-        border = BorderStroke(1.dp, c.borderSolid),
-        shadowElevation = 6.dp,
-    ) {
+    val dialContent: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (!utilityMode) {
                 // Default 4 transport controls
@@ -1472,14 +1591,32 @@ private fun ClickWheelDial(
                         .align(Alignment.CenterEnd)
                         .padding(end = 14.dp),
                 )
-                Box(
-                    modifier = Modifier
+                val playMod = if (neu) {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .size(52.dp)
+                        .neuPrimary(
+                            elevation = 7.dp,
+                            accentColor = c.accent,
+                            primaryColor = c.primary,
+                            shadowColor = c.neuRaiseShadow,
+                            highlightColor = c.neuRaiseHighlight,
+                            isCircle = true,
+                        )
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePlay)
+                } else {
+                    Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 12.dp)
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(c.primary)
-                        .clickable(onClick = onTogglePlay),
+                        .clickable(onClick = onTogglePlay)
+                }
+                Box(
+                    modifier = playMod,
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isLoading) {
@@ -1509,9 +1646,13 @@ private fun ClickWheelDial(
                 }
 
                 WheelIconAction(
-                    icon = Icons.Rounded.Repeat,
-                    contentDescription = if (isId) "Ulangi" else "Repeat",
-                    active = repeatOn,
+                    icon = if (repeatMode == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription = when (repeatMode) {
+                        "one" -> if (isId) "Ulangi 1 lagu" else "Repeat One"
+                        "all" -> if (isId) "Ulangi semua" else "Repeat All"
+                        else -> if (isId) "Ulangi (Mati)" else "Repeat Off"
+                    },
+                    active = repeatMode != "off",
                     onClick = onToggleRepeat,
                     modifier = hexOffset(-90.0),
                 )
@@ -1558,23 +1699,44 @@ private fun ClickWheelDial(
             }
 
             // Center toggle button (Tap: menu utilitas | Tekan-tahan: Sleep Timer)
-            Surface(
-                modifier = Modifier
-                    .size(66.dp)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        onClick = onToggleUtilityMode,
-                        onLongClick = onLongPressCenter,
-                    ),
-                shape = CircleShape,
-                color = c.base,
-                border = BorderStroke(
-                    width = 1.2.dp,
-                    color = if (utilityMode) c.accentBorder else c.borderSolid,
-                ),
-                shadowElevation = 3.dp,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+            if (neu) {
+                val centerMod = if (utilityMode) {
+                    Modifier
+                        .size(68.dp)
+                        .neuRecessed(
+                            depth = 6.dp,
+                            backgroundColor = c.lowest,
+                            shadowColor = c.neuRecessShadow,
+                            highlightColor = c.neuRecessHighlight,
+                            borderColor = c.accentBorder,
+                            borderWidth = 1.5.dp,
+                            isCircle = true,
+                        )
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = onToggleUtilityMode,
+                            onLongClick = onLongPressCenter,
+                        )
+                } else {
+                    Modifier
+                        .size(68.dp)
+                        .neuRaised(
+                            elevation = 7.dp,
+                            topColor = c.highest,
+                            bottomColor = c.base,
+                            shadowColor = c.neuRaiseShadow,
+                            highlightColor = c.neuRaiseHighlight,
+                            rimColor = c.neuRim,
+                            borderColor = c.border,
+                            isCircle = true,
+                        )
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = onToggleUtilityMode,
+                            onLongClick = onLongPressCenter,
+                        )
+                }
+                Box(modifier = centerMod, contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (utilityMode) Icons.Rounded.Close else Icons.Rounded.Tune,
                         contentDescription = if (utilityMode) (if (isId) "Kembali ke kontrol putar" else "Back to transport controls") else (if (isId) "Menu utilitas" else "Utility menu"),
@@ -1582,7 +1744,61 @@ private fun ClickWheelDial(
                         modifier = Modifier.size(26.dp),
                     )
                 }
+            } else {
+                Surface(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = onToggleUtilityMode,
+                            onLongClick = onLongPressCenter,
+                        ),
+                    shape = CircleShape,
+                    color = c.base,
+                    border = BorderStroke(
+                        width = 1.2.dp,
+                        color = if (utilityMode) c.accentBorder else c.borderSolid,
+                    ),
+                    shadowElevation = 3.dp,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (utilityMode) Icons.Rounded.Close else Icons.Rounded.Tune,
+                            contentDescription = if (utilityMode) (if (isId) "Kembali ke kontrol putar" else "Back to transport controls") else (if (isId) "Menu utilitas" else "Utility menu"),
+                            tint = if (utilityMode) c.accent else c.ink,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
             }
+        }
+    }
+    if (neu) {
+        Box(
+            modifier = Modifier
+                .size(dialSize)
+                .neuRaised(
+                    elevation = 12.dp,
+                    topColor = c.highest,
+                    bottomColor = c.low,
+                    shadowColor = c.neuRaiseShadow,
+                    highlightColor = c.neuRaiseHighlight,
+                    rimColor = c.neuRim,
+                    borderColor = c.border,
+                    isCircle = true,
+                ),
+        ) {
+            dialContent()
+        }
+    } else {
+        Surface(
+            modifier = Modifier.size(dialSize),
+            shape = CircleShape,
+            color = c.surface,
+            border = BorderStroke(1.dp, c.borderSolid),
+            shadowElevation = 6.dp,
+        ) {
+            dialContent()
         }
     }
 }
@@ -1598,12 +1814,44 @@ private fun WheelIconAction(
     muted: Boolean = false,
 ) {
     val c = BanksalTheme.colors
-    Box(
-        modifier = modifier
+    val neu = BanksalTheme.isNeumorphism
+    val actionMod = if (neu) {
+        val surface = if (active) {
+            Modifier.neuRecessed(
+                depth = 4.5.dp,
+                backgroundColor = c.lowest,
+                shadowColor = c.neuRecessShadow,
+                highlightColor = c.neuRecessHighlight,
+                borderColor = c.accentBorder,
+                borderWidth = 1.3.dp,
+                isCircle = true,
+            )
+        } else {
+            Modifier.neuRaised(
+                elevation = 4.5.dp,
+                topColor = c.highest,
+                bottomColor = c.base,
+                shadowColor = c.neuRaiseShadow,
+                highlightColor = c.neuRaiseHighlight,
+                rimColor = c.neuRim,
+                borderColor = c.border,
+                isCircle = true,
+            )
+        }
+        modifier
+            .size(44.dp)
+            .then(surface)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+    } else {
+        modifier
             .size(44.dp)
             .clip(CircleShape)
             .background(if (active) c.accentSoft else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+    }
+    Box(
+        modifier = actionMod,
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -1746,7 +1994,15 @@ private fun QueuePanel(
                 Text(str.queueEmpty, color = c.soft, fontSize = 13.sp)
             }
         } else {
+            val queueListState = rememberLazyListState()
+            LaunchedEffect(activeIdx, queue.size) {
+                if (activeIdx in queue.indices) {
+                    val target = (activeIdx - 1).coerceAtLeast(0)
+                    runCatching { queueListState.animateScrollToItem(target) }
+                }
+            }
             LazyColumn(
+                state = queueListState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 8.dp),
@@ -1898,6 +2154,7 @@ private fun QueuePanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsPanel(
     modifier: Modifier,
@@ -1917,11 +2174,53 @@ private fun LyricsPanel(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val density = LocalDensity.current
     val track = state.player.currentTrack
+    val trackId = track?.id.orEmpty()
     val lines = state.lyrics
     val plain = state.plainLyrics
     val offsetMs = state.lyricsOffsetMs
-    val effectivePosMs = (posMs + offsetMs).coerceAtLeast(0L)
+    val isPlaying = state.player.snapshot.isPlaying && !state.player.snapshot.isLoading
+
+    // Vsync-driven 60fps/120fps interpolated lyrics clock (eliminates 250ms polling steps)
+    var smoothPosMs by remember(trackId) { mutableLongStateOf(posMs) }
+    var anchorPosMs by remember(trackId) { mutableLongStateOf(posMs) }
+    var anchorRealtimeMs by remember(trackId) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+
+    LaunchedEffect(posMs, isPlaying, trackId) {
+        val now = SystemClock.elapsedRealtime()
+        if (!isPlaying) {
+            smoothPosMs = posMs
+            anchorPosMs = posMs
+            anchorRealtimeMs = now
+        } else {
+            val est = anchorPosMs + (now - anchorRealtimeMs)
+            val drift = posMs - est
+            if (kotlin.math.abs(drift) > 420L) {
+                // Seek, track change, or reopen: snap immediately
+                smoothPosMs = posMs
+                anchorPosMs = posMs
+                anchorRealtimeMs = now
+            } else {
+                // Gently steer anchor toward polled engine clock without visible jumps
+                anchorPosMs = est + (drift * 0.35f).toLong()
+                anchorRealtimeMs = now
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, trackId, lines.isNotEmpty()) {
+        if (!isPlaying || lines.isEmpty()) return@LaunchedEffect
+        while (true) {
+            withFrameNanos {
+                val now = SystemClock.elapsedRealtime()
+                val rawEst = (anchorPosMs + (now - anchorRealtimeMs)).coerceAtLeast(0L)
+                smoothPosMs = if (durationMs > 0L) rawEst.coerceAtMost(durationMs) else rawEst
+            }
+        }
+    }
+
+    val effectivePosMs = (smoothPosMs + offsetMs).coerceAtLeast(0L)
 
     val activeIdx = remember(lines, effectivePosMs) {
         if (lines.isEmpty()) -1
@@ -2060,7 +2359,7 @@ private fun LyricsPanel(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 56.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 210.dp, bottom = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         itemsIndexed(lines, key = { i, l -> "${i}_${l.timeMs}" }) { idx, line ->
@@ -2119,41 +2418,90 @@ private fun LyricsPanel(
                                     .padding(vertical = 2.dp),
                             ) {
                                 if (isActive) {
-                                    val nextStart = lines.getOrNull(idx + 1)?.timeMs ?: (line.timeMs + 4500L)
-                                    val lineDur = (nextStart - line.timeMs).coerceIn(1000L, 9000L).toFloat()
-                                    val sweep = ((effectivePosMs - line.timeMs).toFloat() / lineDur).coerceIn(0f, 1f)
-                                    val words = remember(rawText) { rawText.split(" ") }
-                                    val annotated = buildAnnotatedString {
-                                        val total = words.size.coerceAtLeast(1)
-                                        words.forEachIndexed { wi, word ->
-                                            val startFrac = wi.toFloat() / total.toFloat()
-                                            val endFrac = (wi + 1).toFloat() / total.toFloat()
-                                            val wordProg = ((sweep - startFrac) / (endFrac - startFrac)).coerceIn(0f, 1f)
-                                            val wordAlpha = 0.42f + 0.58f * wordProg
-                                            withStyle(
-                                                SpanStyle(
-                                                    color = c.ink.copy(alpha = wordAlpha),
-                                                    shadow = if (wordProg > 0.5f) {
-                                                        Shadow(
-                                                            color = c.ink.copy(alpha = if (c.isDark) 0.24f else 0.10f),
-                                                            blurRadius = 12f,
+                                    val latencyCompMs = (state.player.snapshot.bufferMs.coerceAtMost(120) / 2L)
+                                    val syncPosMs = effectivePosMs - latencyCompMs
+                                    if (line.words.isNotEmpty()) {
+                                        val dimInk = c.ink.copy(alpha = 0.34f)
+                                        val maxGlowAlpha = if (c.isDark) 0.42f else 0.18f
+                                        val liftMaxPx = with(density) { 1.8.dp.toPx() }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            line.words.forEach { w ->
+                                                val span = (w.endMs - w.startMs).coerceAtLeast(80L).toFloat()
+                                                val wordProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
+                                                val liftY = if (!state.settings.reduceMotion && wordProg > 0f && wordProg < 1f) {
+                                                    -(sin(wordProg * Math.PI).toFloat() * liftMaxPx)
+                                                } else {
+                                                    0f
+                                                }
+                                                val glowShadow = if (wordProg > 0.04f) {
+                                                    Shadow(
+                                                        color = c.accent.copy(alpha = (wordProg * maxGlowAlpha).coerceIn(0f, maxGlowAlpha)),
+                                                        blurRadius = 10f + 6f * wordProg,
+                                                    )
+                                                } else null
+                                                val wordStyle = when {
+                                                    wordProg <= 0.001f -> TextStyle(
+                                                        color = dimInk,
+                                                        fontSize = 25.sp,
+                                                        lineHeight = 33.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                    )
+                                                    wordProg >= 0.999f -> TextStyle(
+                                                        color = c.ink,
+                                                        fontSize = 25.sp,
+                                                        lineHeight = 33.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        shadow = glowShadow,
+                                                    )
+                                                    else -> {
+                                                        val softEdge = 0.16f
+                                                        val s0 = (wordProg - softEdge).coerceIn(0f, 1f)
+                                                        val s1 = (wordProg + softEdge).coerceIn(0f, 1f)
+                                                        TextStyle(
+                                                            brush = Brush.horizontalGradient(
+                                                                colorStops = arrayOf(
+                                                                    0.0f to c.ink,
+                                                                    s0 to c.ink,
+                                                                    s1 to dimInk,
+                                                                    1.0f to dimInk,
+                                                                ),
+                                                            ),
+                                                            fontSize = 25.sp,
+                                                            lineHeight = 33.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            shadow = glowShadow,
                                                         )
-                                                    } else null,
+                                                    }
+                                                }
+                                                Text(
+                                                    text = w.text,
+                                                    style = wordStyle,
+                                                    modifier = Modifier.graphicsLayer {
+                                                        translationY = liftY
+                                                    },
                                                 )
-                                            ) {
-                                                append(word)
                                             }
-                                            if (wi < words.lastIndex) append(" ")
                                         }
+                                    } else {
+                                        // Line-synced only (e.g. LRCLIB): illuminate whole line accurately without fake word drift
+                                        Text(
+                                            text = rawText,
+                                            style = TextStyle(
+                                                color = c.ink,
+                                                fontSize = 25.sp,
+                                                lineHeight = 33.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                shadow = Shadow(
+                                                    color = c.accent.copy(alpha = if (c.isDark) 0.34f else 0.16f),
+                                                    blurRadius = 14f,
+                                                ),
+                                            ),
+                                        )
                                     }
-                                    Text(
-                                        text = annotated,
-                                        style = TextStyle(
-                                            fontSize = 25.sp,
-                                            lineHeight = 33.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                        ),
-                                    )
                                 } else {
                                     Text(
                                         text = rawText,

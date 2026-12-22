@@ -50,8 +50,39 @@
 		pct: i * 10
 	}));
 
-	// 6 x 9 perforated hi-fi grille dots
-	const grilleDots = Array.from({ length: 54 }, (_, idx) => idx);
+	// Analog Hi-Fi Power / Bass Volt Meter Watcher (driven by real DSP bass + RMS dBFS)
+	let powerDrawNorm = $derived.by(() => {
+		if (!app.playback.playing) return 0;
+		const bassDb = Number.isFinite(app.pipeline.live_bass_db) ? app.pipeline.live_bass_db : -96;
+		const rmsDb = Number.isFinite(app.pipeline.live_rms_db) ? app.pipeline.live_rms_db : -96;
+		// Bass carries most amplifier current draw (72% low-pass bass + 28% full-band RMS)
+		const bassNorm = Math.max(0, Math.min(1, (bassDb + 46) / 44));
+		const rmsNorm = Math.max(0, Math.min(1, (rmsDb + 48) / 46));
+		return Math.max(0, Math.min(1, Math.pow(bassNorm * 0.72 + rmsNorm * 0.28, 1.15)));
+	});
+	// Needle swings from -52deg (0 W) to +52deg (250 W peak)
+	let powerNeedleDeg = $derived(-52 + powerDrawNorm * 104);
+	// Exponential wattage curve like real Class-AB / Class-A Hi-Fi amp power meters (0.0 W .. 250 W)
+	let powerWatts = $derived(
+		app.playback.playing ? Math.max(0.2, Math.pow(powerDrawNorm, 2.35) * 250) : 0
+	);
+	let powerVolts = $derived(
+		app.playback.playing ? Math.sqrt(powerWatts * 8) : 0 // V = sqrt(P * 8 Ohm)
+	);
+	let bassDbText = $derived(
+		!app.playback.playing || app.pipeline.live_bass_db <= -90
+			? '−∞ dB'
+			: `${app.pipeline.live_bass_db.toFixed(1)} dB`
+	);
+	const powerArcTicks = [
+		{ deg: -52, label: '0', hot: false, major: true },
+		{ deg: -36, label: '1', hot: false, major: false },
+		{ deg: -20, label: '5', hot: false, major: true },
+		{ deg: -2, label: '25', hot: false, major: true },
+		{ deg: 18, label: '80', hot: false, major: true },
+		{ deg: 36, label: '160', hot: true, major: true },
+		{ deg: 52, label: '250', hot: true, major: true }
+	];
 
 	let vaultRatio = $derived(Math.max(0, Math.min(1, app.vaultQuota.ratio || 0)));
 	let vaultPct = $derived(Math.round(vaultRatio * 100));
@@ -381,9 +412,15 @@
 				<!-- 01 · AUDIO & NADA -->
 				<div class="sec-anchor" id="settings-sec-01" bind:this={sec01El}>
 					<div class="sec-block">
-						<div class="sec-head">
-							<span class="sec-num">01</span>
-							<h2>Audio</h2>
+						<div class="sec-head-between">
+							<div class="sec-head">
+								<span class="sec-num">01</span>
+								<h2>Audio</h2>
+							</div>
+							<button class="hard-key" onclick={() => (app.livePipelineOpen = true)}>
+								<Icon name="graphic_eq" size={13} color="var(--vault)" />
+								{app.isEnglish ? 'Live Pipeline' : 'Audio Pipeline Live'}
+							</button>
 						</div>
 
 						<div class="device-wrap">
@@ -449,7 +486,7 @@
 									</div>
 								</div>
 								<div class="detent-steps">
-									{#each [0, 1, 2, 3, 4] as step}
+									{#each replayGainOptions as _, step}
 										<span class="d-step" class:lit={step === rgDetentIdx}></span>
 									{/each}
 								</div>
@@ -471,7 +508,7 @@
 									</div>
 								</div>
 								<div class="detent-steps">
-									{#each [0, 1, 2, 3, 4] as step}
+									{#each bufferOptions as _, step}
 										<span class="d-step" class:lit={step === bufDetentIdx}></span>
 									{/each}
 								</div>
@@ -493,7 +530,7 @@
 									</div>
 								</div>
 								<div class="detent-steps">
-									{#each [0, 1, 2, 3, 4] as step}
+									{#each channelOptions as _, step}
 										<span class="d-step vault" class:lit={step === chDetentIdx}></span>
 									{/each}
 								</div>
@@ -681,11 +718,16 @@
 								/>
 								<div class="num-input-wrap">
 									<input
-										type="number"
-										min="70"
-										max="160"
+										type="text"
+										inputmode="numeric"
+										maxlength="3"
 										value={app.turntableScale}
-										onchange={(e) => app.setTurntableScale(Number(e.currentTarget.value) || 100)}
+										onchange={(e) => {
+											const parsed = parseInt(e.currentTarget.value.replace(/\D+/g, ''), 10);
+											app.setTurntableScale(Number.isFinite(parsed) ? parsed : 100);
+											e.currentTarget.value = String(app.turntableScale);
+										}}
+										onkeydown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
 										aria-label="Custom turntable percent"
 									/>
 									<span>%</span>
@@ -721,11 +763,16 @@
 								/>
 								<div class="num-input-wrap">
 									<input
-										type="number"
-										min="75"
-										max="150"
+										type="text"
+										inputmode="numeric"
+										maxlength="3"
 										value={app.playerTextScale}
-										onchange={(e) => app.setPlayerTextScale(Number(e.currentTarget.value) || 100)}
+										onchange={(e) => {
+											const parsed = parseInt(e.currentTarget.value.replace(/\D+/g, ''), 10);
+											app.setPlayerTextScale(Number.isFinite(parsed) ? parsed : 100);
+											e.currentTarget.value = String(app.playerTextScale);
+										}}
+										onkeydown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
 										aria-label="Custom player text percent"
 									/>
 									<span>%</span>
@@ -1160,16 +1207,93 @@
 
 				<button
 					type="button"
-					class="grille-panel"
-					onclick={() => (app.pipelineModalOpen = true)}
-					title={t('live_pipeline', app.isEnglish)}
+					class="power-meter-card surface-card"
+					onclick={() => (app.livePipelineOpen = true)}
+					title={app.isEnglish ? 'Open Live Audio Pipeline' : 'Buka Audio Pipeline Live'}
 				>
-					<div class="grille-grid" aria-hidden="true">
-						{#each grilleDots as d (d)}
-							<span class="g-dot"></span>
-						{/each}
+					<div class="pm-head">
+						<span class="pm-title">POWER · BASS</span>
+						<span class="pm-watts" class:hot={powerWatts > 120}>
+							{powerWatts.toFixed(powerWatts >= 10 ? 0 : 1)} W
+						</span>
 					</div>
-					<span class="grille-brand">BANKSAL</span>
+
+					<div class="pm-dial neu-recessed">
+						<svg class="pm-svg" viewBox="0 0 240 122" aria-hidden="true">
+							<!-- Base scale arc (exact center 120,122, radius 88, -52deg..+52deg) -->
+							<path
+								d="M 50.65 67.82 A 88 88 0 0 1 189.35 67.82"
+								fill="none"
+								stroke="var(--border-solid)"
+								stroke-width="2"
+								stroke-linecap="round"
+							/>
+							<!-- Hot peak zone arc (exact center 120,122, radius 88, +18deg..+52deg) -->
+							<path
+								d="M 147.19 38.31 A 88 88 0 0 1 189.35 67.82"
+								fill="none"
+								stroke="var(--error)"
+								stroke-opacity="0.82"
+								stroke-width="2.6"
+								stroke-linecap="round"
+							/>
+							<!-- Active illuminated power arc -->
+							{#each powerArcTicks as tk}
+								{@const rad = ((tk.deg - 90) * Math.PI) / 180}
+								{@const x1 = 120 + 88 * Math.cos(rad)}
+								{@const y1 = 122 + 88 * Math.sin(rad)}
+								{@const x2 = 120 + (tk.major ? 97 : 93) * Math.cos(rad)}
+								{@const y2 = 122 + (tk.major ? 97 : 93) * Math.sin(rad)}
+								{@const lx = 120 + 75 * Math.cos(rad)}
+								{@const ly = 122 + 75 * Math.sin(rad)}
+								<line
+									{x1}
+									{y1}
+									{x2}
+									{y2}
+									stroke={tk.hot ? 'var(--error)' : 'var(--soft)'}
+									stroke-width={tk.major ? 1.6 : 1}
+									stroke-opacity={tk.major ? 0.85 : 0.45}
+								/>
+								{#if tk.major}
+									<text
+										x={lx}
+										y={ly + 3}
+										text-anchor="middle"
+										font-size="8.5"
+										font-family="var(--font-mono)"
+										fill={tk.hot ? 'var(--error)' : 'var(--placeholder)'}
+									>
+										{tk.label}
+									</text>
+								{/if}
+							{/each}
+
+							<!-- Pivoting analog needle -->
+							<g
+								class="pm-needle-g"
+								style="transform: rotate({powerNeedleDeg}deg); transform-origin: 120px 122px;"
+							>
+								<line
+									x1="120"
+									y1="122"
+									x2="120"
+									y2="30"
+									stroke={powerWatts > 120 ? 'var(--error)' : 'var(--accent)'}
+									stroke-width="2.2"
+									stroke-linecap="round"
+								/>
+							</g>
+							<circle cx="120" cy="122" r="8" fill="var(--high)" stroke="var(--border-solid)" stroke-width="1.5" />
+							<circle cx="120" cy="122" r="3" fill="var(--accent)" />
+						</svg>
+						<div class="pm-unit">WATTS · 8Ω</div>
+					</div>
+
+					<div class="pm-foot">
+						<span>{powerVolts.toFixed(1)} Vrms</span>
+						<span>BASS {bassDbText}</span>
+					</div>
 				</button>
 			</aside>
 		</div>
@@ -1605,13 +1729,15 @@
 		color: var(--vault);
 	}
 	.detent-steps {
-		display: grid;
-		grid-template-columns: repeat(5, 1fr);
-		gap: 5px;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		width: 100%;
 	}
 	.d-step {
+		flex: 1;
 		height: 5px;
-		border-radius: 2px;
+		border-radius: 3px;
 		background: var(--border-solid);
 		transition: background 150ms;
 	}
@@ -1795,43 +1921,79 @@
 		color: var(--ink);
 	}
 
-	.grille-panel {
-		height: 204px;
+	.power-meter-card {
+		padding: 16px;
 		border-radius: 20px;
-		background: var(--lowest);
-		border: 1px solid var(--border-soft);
-		padding: 18px 16px;
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 14px;
-		transition: border-color 160ms;
+		gap: 10px;
+		text-align: left;
+		transition: border-color 160ms, transform 160ms var(--ease-out);
 	}
-	:global([data-neumorphism="true"]) .grille-panel {
-		box-shadow:
-			inset 4px 4px 10px var(--neu-recess-shadow),
-			inset -2px -2px 6px var(--neu-recess-hi);
-	}
-	.grille-panel:hover {
+	.power-meter-card:hover {
 		border-color: var(--accent-border);
 	}
-	.grille-grid {
-		display: grid;
-		grid-template-columns: repeat(9, 1fr);
-		gap: 13px 16px;
+	.pm-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
 	}
-	.g-dot {
-		width: 5px;
-		height: 5px;
-		border-radius: 50%;
-		background: var(--border-solid);
-	}
-	.grille-brand {
+	.pm-title {
 		font-family: var(--font-mono);
-		font-size: 11px;
-		letter-spacing: 0.14em;
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: 0.1em;
+		color: var(--soft);
+	}
+	.pm-watts {
+		font-family: var(--font-mono);
+		font-size: 13px;
+		font-weight: 700;
+		color: var(--accent);
+		font-variant-numeric: tabular-nums;
+	}
+	.pm-watts.hot {
+		color: var(--error);
+	}
+	.pm-dial {
+		position: relative;
+		height: 118px;
+		border-radius: 14px;
+		background: var(--lowest);
+		border: 1px solid var(--border-soft);
+		overflow: hidden;
+		display: flex;
+		align-items: flex-end;
+		justify-content: center;
+	}
+	.pm-svg {
+		width: 100%;
+		height: 100%;
+		display: block;
+	}
+	.pm-needle-g {
+		transition: transform 95ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.pm-unit {
+		position: absolute;
+		bottom: 8px;
+		left: 50%;
+		transform: translateX(-50%);
+		font-family: var(--font-mono);
+		font-size: 8.5px;
+		letter-spacing: 0.1em;
 		color: var(--placeholder);
+		pointer-events: none;
+	}
+	.pm-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--soft);
+		font-variant-numeric: tabular-nums;
 	}
 
 	/* Scale & EQ sub-panels */
@@ -1887,6 +2049,14 @@
 		font-size: 11.5px;
 		font-weight: 700;
 		text-align: right;
+		-webkit-appearance: none;
+		-moz-appearance: textfield;
+		appearance: textfield;
+	}
+	.num-input-wrap input::-webkit-inner-spin-button,
+	.num-input-wrap input::-webkit-outer-spin-button {
+		-webkit-appearance: none;
+		margin: 0;
 	}
 
 	.eq-chart {

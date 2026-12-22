@@ -3,11 +3,14 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import MeterBar from '$lib/components/MeterBar.svelte';
 	import TierBadge from '$lib/components/TierBadge.svelte';
+	import PaginationBar from '$lib/components/PaginationBar.svelte';
 	import { coverUrl, invoke, listen, pickAudioFiles } from '$lib/api/tauri';
 	import { app } from '$lib/stores/app.svelte';
 	import { t } from '$lib/i18n/strings';
 	import type { VaultDataDto } from '$lib/types/ipc';
 
+	const VAULT_PAGE_SIZE = 40;
+	let vaultPage = $state(1);
 	let uploadPath = $state('');
 	let search = $state('');
 	let metaTitle = $state('');
@@ -17,6 +20,15 @@
 	let isDragOver = $state(false);
 
 	let data = $derived(app.vaultData);
+	let allVaultRows = $derived(data?.group_rows ?? []);
+	let pagedVaultRows = $derived(
+		allVaultRows.slice((vaultPage - 1) * VAULT_PAGE_SIZE, vaultPage * VAULT_PAGE_SIZE)
+	);
+
+	$effect(() => {
+		const maxP = Math.max(1, Math.ceil(allVaultRows.length / VAULT_PAGE_SIZE));
+		if (vaultPage > maxP) vaultPage = 1;
+	});
 
 	onMount(() => {
 		let unlistenDrop: (() => void) | undefined;
@@ -289,13 +301,42 @@
 								: 'Belum ada lagu di Vault Pribadi.'}
 						</p>
 					{:else}
-						{#each data.group_rows as row}
+						{#each pagedVaultRows as row}
 							{#if row.kind === 'artist'}
-								<button
+								<div
 									class="tree-row artist"
 									class:expanded={row.expanded}
+									class:selected={row.selected}
+									role="button"
+									tabindex="0"
 									onclick={() => toggleGroup('artist', row.key)}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											toggleGroup('artist', row.key);
+										}
+									}}
 								>
+									<button
+										type="button"
+										class="checkbox"
+										class:checked={row.selected || row.partial_selected}
+										title={app.isEnglish ? 'Select all tracks by artist' : 'Pilih semua lagu artis ini'}
+										onclick={async (e) => {
+											e.stopPropagation();
+											app.vaultData = await invoke<VaultDataDto>('toggle_vault_group_select', {
+												kind: 'artist',
+												key: row.key
+											});
+										}}
+										aria-label="Select artist"
+									>
+										{#if row.selected}
+											<Icon name="check" size={11} color="var(--on-primary)" />
+										{:else if row.partial_selected}
+											<span class="chk-dash"></span>
+										{/if}
+									</button>
 									<span class="t-icon"><Icon name="person" size={16} /></span>
 									<span class="t-meta">
 										<strong>{row.title}</strong>
@@ -304,14 +345,43 @@
 									<span class="t-toggle" class:expanded={row.expanded}>
 										{row.expanded ? '−' : '+'}
 									</span>
-								</button>
+								</div>
 							{:else if row.kind === 'album'}
-								{@const img = coverUrl(row.cover_hash)}
-								<button
+								{@const img = coverUrl(row.cover_hash, 128)}
+								<div
 									class="tree-row album"
 									class:expanded={row.expanded}
+									class:selected={row.selected}
+									role="button"
+									tabindex="0"
 									onclick={() => toggleGroup('album', row.key)}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											toggleGroup('album', row.key);
+										}
+									}}
 								>
+									<button
+										type="button"
+										class="checkbox"
+										class:checked={row.selected || row.partial_selected}
+										title={app.isEnglish ? 'Select all tracks in album' : 'Pilih semua lagu dalam album ini'}
+										onclick={async (e) => {
+											e.stopPropagation();
+											app.vaultData = await invoke<VaultDataDto>('toggle_vault_group_select', {
+												kind: 'album',
+												key: row.key
+											});
+										}}
+										aria-label="Select album"
+									>
+										{#if row.selected}
+											<Icon name="check" size={11} color="var(--on-primary)" />
+										{:else if row.partial_selected}
+											<span class="chk-dash"></span>
+										{/if}
+									</button>
 									<span class="t-art">
 										{#if img}
 											<img src={img} alt={row.title} loading="lazy" />
@@ -326,7 +396,7 @@
 									<span class="t-toggle" class:expanded={row.expanded}>
 										{row.expanded ? '−' : '+'}
 									</span>
-								</button>
+								</div>
 							{:else}
 								<div
 									class="tree-row track"
@@ -374,6 +444,12 @@
 						{/each}
 					{/if}
 				</div>
+				<PaginationBar
+					page={vaultPage}
+					total={allVaultRows.length}
+					pageSize={VAULT_PAGE_SIZE}
+					onchange={(p) => (vaultPage = p)}
+				/>
 			</div>
 
 			<!-- Right metadata editor -->
@@ -559,15 +635,15 @@
 		color: var(--soft);
 	}
 	.manage-card {
-		flex: 1;
+		flex: 0 0 auto;
 		min-height: 360px;
 		padding: 20px;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
+		overflow: hidden;
 	}
 	.manage-grid {
-		flex: 1;
 		min-height: 0;
 		display: grid;
 		grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
@@ -579,6 +655,7 @@
 		flex-direction: column;
 		gap: 10px;
 		min-width: 0;
+		min-height: 0;
 	}
 	.tree-toolbar {
 		display: flex;
@@ -601,9 +678,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
-		max-height: 440px;
+		max-height: 410px;
 		overflow-y: auto;
-		padding-right: 4px;
+		padding: 2px 6px 10px 2px;
 	}
 	.tree-row {
 		min-height: 46px;
@@ -711,6 +788,12 @@
 	.checkbox.checked {
 		background: var(--accent);
 		border-color: var(--accent);
+	}
+	.chk-dash {
+		width: 8px;
+		height: 2px;
+		border-radius: 1px;
+		background: var(--on-primary);
 	}
 	.meta-panel {
 		padding: 18px;
