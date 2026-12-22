@@ -45,7 +45,6 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeSetVolume(vol: Float): String
     @JvmStatic private external fun nativeSetMuted(muted: Boolean): String
     @JvmStatic private external fun nativeSetShuffle(on: Boolean): String
-    @JvmStatic private external fun nativeSetRepeat(on: Boolean): String
     @JvmStatic private external fun nativeSetRepeatMode(mode: String): String
     @JvmStatic private external fun nativeGetPlayerState(): String
     @JvmStatic private external fun nativeRestorePlaybackSession(): String
@@ -191,7 +190,6 @@ object BanksalNativeBridge {
     fun setVolume(vol: Float): Result<Float> = decode(nativeSetVolume(vol))
     fun setMuted(muted: Boolean): Result<Boolean> = decode(nativeSetMuted(muted))
     fun setShuffle(on: Boolean): Result<Boolean> = decode(nativeSetShuffle(on))
-    fun setRepeat(on: Boolean): Result<Boolean> = decode(nativeSetRepeat(on))
     fun setRepeatMode(mode: String): Result<String> = decode(nativeSetRepeatMode(mode))
 
     fun getPlayerState(): Result<PlayerStatePayload> = decode(nativeGetPlayerState())

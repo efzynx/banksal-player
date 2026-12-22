@@ -1862,27 +1862,6 @@ pub fn op_set_shuffle(on: bool) -> String {
     ok_json(on)
 }
 
-pub fn op_set_repeat(on: bool) -> String {
-    let core = match get_core() {
-        Ok(c) => c,
-        Err(e) => return err_json(e.to_string()),
-    };
-    {
-        let mut pb = core.playback.lock().unwrap();
-        pb.repeat_mode = if on {
-            "all".to_string()
-        } else {
-            "off".to_string()
-        };
-        pb.repeat_on = on;
-        pb.preloaded_for_gen = None;
-        pb.preloaded_next_idx = None;
-    }
-    core.audio.clear_next();
-    save_session_now(&core, None);
-    ok_json(on)
-}
-
 pub fn op_set_repeat_mode(mode: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -3425,15 +3404,6 @@ mod android_jni {
         on: jboolean,
     ) -> jstring {
         ret_str(&env, op_set_shuffle(on != 0))
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetRepeat(
-        env: JNIEnv<'_>,
-        _cls: JClass<'_>,
-        on: jboolean,
-    ) -> jstring {
-        ret_str(&env, op_set_repeat(on != 0))
     }
 
     #[unsafe(no_mangle)]
