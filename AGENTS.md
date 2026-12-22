@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines, architecture notes, and workflow constraints for contributors and automated agents working on **banksal-player** (`efzynx/banksal-player`), a public open-source native lossless music player built with a shared Rust core, Slint desktop UI, and Kotlin Jetpack Compose Android UI.
+Guidelines, architecture notes, and workflow constraints for contributors and automated agents working on **banksal-player** (`efzynx/banksal-player`), a public open-source native lossless music player built with a shared Rust core, GPUI native desktop UI, and Kotlin Jetpack Compose Android UI.
 
 ## Public Repository Standards
 
@@ -17,7 +17,7 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
   - Audiophile DSP (`eq.rs`): 10-band GEQ, Parametric EQ + AutoEQ `.txt` import, ReplayGain (track/album + anti-clip), headphone crossfeed, L/R balance — auto-bypassed in bit-perfect mode
   - Local SQLite store (`cache.rs`): settings, multi-account sessions, offline track index, lyrics cache, per-track lyric timing offsets, per-device output profiles, and local track metadata overrides (`track_meta_overrides`)
   - Multi-source lyrics fetcher (`lyrics.rs`) and local music scanner (`local_music.rs`)
-- `crates/banksal-desktop/`: Native desktop client (Slint UI, Linux & Windows targets; no macOS CI targets unless explicitly requested) with system tray and OS media controls (`media.rs`, `tray.rs`).
+- `crates/banksal-desktop/`: Native GPU-accelerated desktop client (GPUI 0.3, Linux & Windows targets; no macOS CI targets unless explicitly requested) with system tray and OS media controls (`media.rs`, `tray.rs`).
 - `crates/banksal-mobile-ffi/`: JNI bridge (`libbanksal_mobile_ffi.so`) exposing `banksal-core` operations to Android.
 - `android/`: Native Android application (Kotlin, Jetpack Compose, `arm64-v8a` primary ABI) with:
   - Foreground playback service (`BanksalPlaybackService`), MediaSession, Home Screen Widget (`BanksalPlayerWidget`), Quick Settings Tile (`BanksalQuickTileService`), and Android Auto (`BanksalMediaBrowserService`)

@@ -155,7 +155,7 @@ mod platform {
                 MenuItem::Separator,
                 StandardItem {
                     label: if self.snap.window_visible {
-                        "Sembunyikan ke Taskbar".into()
+                        "Fokus / Sembunyikan".into()
                     } else {
                         "Tampilkan BANKSAL".into()
                     },
@@ -183,17 +183,18 @@ mod platform {
 
     pub struct TrayController {
         handle: Arc<Mutex<Option<Handle<BanksalTray>>>>,
+        pending: Arc<Mutex<Option<TraySnapshot>>>,
     }
 
     impl TrayController {
         pub fn spawn(
-            _app: tauri::AppHandle,
-            _rt: &tokio::runtime::Runtime,
             initial: TraySnapshot,
             on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
         ) -> Self {
             let handle_slot: Arc<Mutex<Option<Handle<BanksalTray>>>> = Arc::new(Mutex::new(None));
+            let pending_slot: Arc<Mutex<Option<TraySnapshot>>> = Arc::new(Mutex::new(None));
             let slot_clone = handle_slot.clone();
+            let pending_clone = pending_slot.clone();
             let icon_argb = rgba_to_argb(&render_logo_rgba(32));
             let tray = BanksalTray {
                 snap: initial,
@@ -201,11 +202,17 @@ mod platform {
                 emit: Arc::new(on_cmd),
             };
             std::thread::Builder::new()
-                .name("banksal-tray".into())
+                .name("banksal-gpui-tray".into())
                 .spawn(move || match tray.assume_sni_available(true).spawn() {
                     Ok(h) => {
                         if let Ok(mut guard) = slot_clone.lock() {
-                            *guard = Some(h);
+                            *guard = Some(h.clone());
+                        }
+                        let queued = pending_clone.lock().ok().and_then(|mut g| g.take());
+                        if let Some(snap) = queued {
+                            let _ = h.update(move |tray: &mut BanksalTray| {
+                                tray.snap = snap;
+                            });
                         }
                     }
                     Err(err) => {
@@ -215,10 +222,11 @@ mod platform {
                 .ok();
             Self {
                 handle: handle_slot,
+                pending: pending_slot,
             }
         }
 
-        pub fn update(&self, _rt: &tokio::runtime::Runtime, snap: TraySnapshot) {
+        pub fn update(&self, snap: TraySnapshot) {
             let h = self.handle.lock().ok().and_then(|g| g.clone());
             if let Some(handle) = h {
                 std::thread::spawn(move || {
@@ -226,6 +234,8 @@ mod platform {
                         tray.snap = snap;
                     });
                 });
+            } else if let Ok(mut pending) = self.pending.lock() {
+                *pending = Some(snap);
             }
         }
     }
@@ -234,11 +244,10 @@ mod platform {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod platform {
     use super::*;
-    use std::cell::RefCell;
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    struct WinTrayInner {
+    pub struct TrayController {
         _tray: Option<TrayIcon>,
         status_item: MenuItem,
         play_item: MenuItem,
@@ -246,8 +255,8 @@ mod platform {
         bg_item: CheckMenuItem,
     }
 
-    impl WinTrayInner {
-        fn build(
+    impl TrayController {
+        pub fn spawn(
             initial: TraySnapshot,
             on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
         ) -> Self {
@@ -269,11 +278,7 @@ mod platform {
             let prev_item = MenuItem::with_id(MenuId::new("prev"), "Lagu Sebelumnya", true, None);
             let win_item = MenuItem::with_id(
                 MenuId::new("toggle_win"),
-                if initial.window_visible {
-                    "Sembunyikan ke Taskbar"
-                } else {
-                    "Tampilkan BANKSAL"
-                },
+                "Tampilkan / Fokus BANKSAL",
                 true,
                 None,
             );
@@ -298,16 +303,14 @@ mod platform {
             let _ = menu.append(&quit_item);
 
             let emit_menu = emit.clone();
-            MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-                match ev.id.0.as_str() {
-                    "play" => emit_menu(TrayCmd::TogglePlay),
-                    "next" => emit_menu(TrayCmd::NextTrack),
-                    "prev" => emit_menu(TrayCmd::PrevTrack),
-                    "toggle_win" => emit_menu(TrayCmd::ToggleWindow),
-                    "toggle_bg" => emit_menu(TrayCmd::ToggleBackground),
-                    "quit" => emit_menu(TrayCmd::Quit),
-                    _ => {}
-                }
+            MenuEvent::set_event_handler(Some(move |ev: MenuEvent| match ev.id.0.as_str() {
+                "play" => emit_menu(TrayCmd::TogglePlay),
+                "next" => emit_menu(TrayCmd::NextTrack),
+                "prev" => emit_menu(TrayCmd::PrevTrack),
+                "toggle_win" => emit_menu(TrayCmd::ToggleWindow),
+                "toggle_bg" => emit_menu(TrayCmd::ToggleBackground),
+                "quit" => emit_menu(TrayCmd::Quit),
+                _ => {}
             }));
 
             let emit_click = emit.clone();
@@ -342,13 +345,13 @@ mod platform {
             }
         }
 
-        fn apply(&self, snap: TraySnapshot) {
+        pub fn update(&self, snap: TraySnapshot) {
             self.status_item
                 .set_text(format!("{} — {}", snap.title, snap.artist));
             self.play_item
                 .set_text(if snap.playing { "Jeda" } else { "Putar" });
             self.win_item.set_text(if snap.window_visible {
-                "Sembunyikan ke Taskbar"
+                "Fokus / Sembunyikan"
             } else {
                 "Tampilkan BANKSAL"
             });
@@ -361,43 +364,6 @@ mod platform {
             }
         }
     }
-
-    thread_local! {
-        // TrayIcon & muda MenuItem contain Rc<RefCell<...>> and must stay on the UI main thread.
-        static MAIN_THREAD_TRAY: RefCell<Option<WinTrayInner>> = const { RefCell::new(None) };
-    }
-
-    pub struct TrayController {
-        app: tauri::AppHandle,
-    }
-
-    impl TrayController {
-        pub fn spawn(
-            app: tauri::AppHandle,
-            _rt: &tokio::runtime::Runtime,
-            initial: TraySnapshot,
-            on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
-        ) -> Self {
-            let init_app = app.clone();
-            let _ = init_app.run_on_main_thread(move || {
-                let inner = WinTrayInner::build(initial, on_cmd);
-                MAIN_THREAD_TRAY.with(|slot| {
-                    *slot.borrow_mut() = Some(inner);
-                });
-            });
-            Self { app }
-        }
-
-        pub fn update(&self, _rt: &tokio::runtime::Runtime, snap: TraySnapshot) {
-            let _ = self.app.run_on_main_thread(move || {
-                MAIN_THREAD_TRAY.with(|slot| {
-                    if let Some(ref inner) = *slot.borrow() {
-                        inner.apply(snap);
-                    }
-                });
-            });
-        }
-    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -406,14 +372,12 @@ mod platform {
     pub struct TrayController;
     impl TrayController {
         pub fn spawn(
-            _app: tauri::AppHandle,
-            _rt: &tokio::runtime::Runtime,
             _initial: TraySnapshot,
             _on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
         ) -> Self {
             Self
         }
-        pub fn update(&self, _rt: &tokio::runtime::Runtime, _snap: TraySnapshot) {}
+        pub fn update(&self, _snap: TraySnapshot) {}
     }
 }
 

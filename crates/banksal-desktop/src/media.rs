@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use banksal_core::PlaybackStatus;
@@ -20,36 +21,54 @@ pub enum OsMediaCmd {
 
 pub struct OsMediaController {
     controls: Option<MediaControls>,
+    #[cfg(target_os = "windows")]
+    on_cmd: Arc<dyn Fn(OsMediaCmd) + Send + Sync>,
+    #[cfg(target_os = "windows")]
+    hwnd_attached: bool,
 }
 
 impl OsMediaController {
-    pub fn start(
-        window: Option<&tauri::WebviewWindow>,
-        on_cmd: impl Fn(OsMediaCmd) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn start(on_cmd: impl Fn(OsMediaCmd) + Send + Sync + 'static) -> Self {
+        let on_cmd: Arc<dyn Fn(OsMediaCmd) + Send + Sync> = Arc::new(on_cmd);
         #[cfg(target_os = "windows")]
-        let hwnd: Option<*mut std::ffi::c_void> = window.and_then(|w| {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            w.window_handle()
-                .ok()
-                .and_then(|h| match h.as_raw() {
-                    RawWindowHandle::Win32(w32) => Some(w32.hwnd.get() as *mut std::ffi::c_void),
-                    _ => None,
-                })
-        });
+        let controls = None;
         #[cfg(not(target_os = "windows"))]
-        let hwnd: Option<*mut std::ffi::c_void> = {
-            let _ = window;
-            None
-        };
+        let controls = Self::build_controls(None, on_cmd);
 
+        Self {
+            controls,
+            #[cfg(target_os = "windows")]
+            on_cmd,
+            #[cfg(target_os = "windows")]
+            hwnd_attached: false,
+        }
+    }
+
+    /// Pada Windows, SMTC membutuhkan handle jendela (`HWND`) yang valid agar aktif.
+    #[cfg(target_os = "windows")]
+    pub fn attach_window_handle(&mut self, hwnd: Option<*mut std::ffi::c_void>) {
+        if self.hwnd_attached || hwnd.is_none() {
+            return;
+        }
+        self.controls = Self::build_controls(hwnd, self.on_cmd.clone());
+        self.hwnd_attached = self.controls.is_some();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[allow(dead_code)]
+    pub fn attach_window_handle(&mut self, _hwnd: Option<*mut std::ffi::c_void>) {}
+
+    fn build_controls(
+        hwnd: Option<*mut std::ffi::c_void>,
+        on_cmd: Arc<dyn Fn(OsMediaCmd) + Send + Sync>,
+    ) -> Option<MediaControls> {
         let cfg = PlatformConfig {
             dbus_name: "banksal_player",
             display_name: "BANKSAL Player",
             hwnd,
         };
 
-        let controls = match MediaControls::new(cfg) {
+        match MediaControls::new(cfg) {
             Ok(mut mc) => {
                 if let Err(err) = mc.attach(move |ev: MediaControlEvent| {
                     let cmd = match ev {
@@ -83,9 +102,7 @@ impl OsMediaController {
                 tracing::warn!("kontrol media OS (MPRIS/SMTC) tidak tersedia: {err:?}");
                 None
             }
-        };
-
-        Self { controls }
+        }
     }
 
     pub fn set_metadata(
