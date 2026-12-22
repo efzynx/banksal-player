@@ -276,6 +276,9 @@ impl PlayerTrack {
         parts.join(" · ")
     }
 
+    /// Mengembalikan `true` hanya untuk codec lossless terverifikasi.
+    /// Jika `codec` kosong dan `container` adalah `m4a`/`mp4`, kita tidak bisa
+    /// mengasumsikan file tersebut ALAC karena kontainer M4A juga umum berisi AAC lossy.
     pub fn is_lossless(&self) -> bool {
         let c = self.codec.trim().to_ascii_lowercase();
         if c.is_empty() {
@@ -626,6 +629,34 @@ pub struct AppSettings {
     pub stream_cache_max_mb: u32,
     /// Aktifkan cache streaming sementara berbasis chunk.
     pub stream_cache_enabled: bool,
+    /// Skala ukuran piringan turntable di Main Player (70–160%).
+    #[serde(default = "default_turntable_scale_pct")]
+    pub turntable_scale_pct: u32,
+    /// Skala ukuran teks judul/artis di Main Player (75–150%).
+    #[serde(default = "default_player_text_scale_pct")]
+    pub player_text_scale_pct: u32,
+    /// Intensitas glow pada lirik aktif (0–150%).
+    #[serde(default = "default_lyric_glow_pct")]
+    pub lyric_glow_pct: u32,
+    /// Intensitas blur pada lirik tidak aktif (0–100%).
+    #[serde(default = "default_lyric_blur_pct")]
+    pub lyric_blur_pct: u32,
+}
+
+fn default_turntable_scale_pct() -> u32 {
+    100
+}
+
+fn default_player_text_scale_pct() -> u32 {
+    100
+}
+
+fn default_lyric_glow_pct() -> u32 {
+    100
+}
+
+fn default_lyric_blur_pct() -> u32 {
+    55
 }
 
 impl Default for AppSettings {
@@ -684,6 +715,10 @@ impl Default for AppSettings {
             stream_prefetch_secs: 6,
             stream_cache_max_mb: 512,
             stream_cache_enabled: true,
+            turntable_scale_pct: default_turntable_scale_pct(),
+            player_text_scale_pct: default_player_text_scale_pct(),
+            lyric_glow_pct: default_lyric_glow_pct(),
+            lyric_blur_pct: default_lyric_blur_pct(),
         }
     }
 }
