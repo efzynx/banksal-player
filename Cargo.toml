@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/banksal-core",
     "crates/banksal-desktop",
+    "crates/banksal-desktop-gpui",
     "crates/banksal-mobile-ffi",
 ]
 default-members = [

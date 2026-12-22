@@ -1,0 +1,29 @@
+[package]
+name = "banksal-desktop-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native GPU-accelerated desktop client for BANKSAL Player built with GPUI"
+
+[[bin]]
+name = "banksal-player-gpui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+banksal-core = { path = "../banksal-core" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+souvlaki = "0.8"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = "0.19"
