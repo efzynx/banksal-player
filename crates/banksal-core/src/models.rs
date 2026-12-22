@@ -224,6 +224,7 @@ pub struct PlaybackSessionSnapshot {
     pub position_ms: u64,
     pub shuffle_on: bool,
     pub repeat_on: bool,
+    pub repeat_mode: String,
     pub updated_at: i64,
 }
 

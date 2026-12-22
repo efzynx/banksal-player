@@ -60,11 +60,15 @@ fn token_overlap_ratio(expected: &[String], actual: &[String]) -> f32 {
     if expected.is_empty() || actual.is_empty() {
         return 0.0;
     }
-    let matched = expected
-        .iter()
-        .filter(|e| actual.iter().any(|a| a == *e || (e.len() >= 4 && (a.contains(e.as_str()) || e.contains(a.as_str())))))
-        .count();
-    matched as f32 / expected.len() as f32
+    let exp_set: std::collections::HashSet<&str> = expected.iter().map(String::as_str).collect();
+    let act_set: std::collections::HashSet<&str> = actual.iter().map(String::as_str).collect();
+    let matched = exp_set.iter().filter(|e| act_set.contains(*e)).count();
+    if matched == 0 {
+        return 0.0;
+    }
+    // Symmetric Dice/F1 token overlap using exact normalized tokens:
+    // mencegah "Home" cocok dengan "Homeland" atau "Home Alone".
+    (2.0 * matched as f32) / (exp_set.len() + act_set.len()) as f32
 }
 
 /// Memeriksa kecocokan judul & artis secara ketat terhadap kandidat hasil pencarian provider.
@@ -78,17 +82,54 @@ fn metadata_matches_strict(
     let exp_a = normalize_match_tokens(expected_artist);
     if let Some(gt) = got_title.map(str::trim).filter(|s| !s.is_empty()) {
         let act_t = normalize_match_tokens(gt);
-        if !exp_t.is_empty() && token_overlap_ratio(&exp_t, &act_t) < 0.55 {
-            return false;
+        if !exp_t.is_empty() {
+            let min_title_ratio = if exp_t.len() == 1 { 0.75 } else { 0.55 };
+            if token_overlap_ratio(&exp_t, &act_t) < min_title_ratio {
+                return false;
+            }
         }
     }
     if let Some(ga) = got_artist.map(str::trim).filter(|s| !s.is_empty()) {
         let act_a = normalize_match_tokens(ga);
-        if !exp_a.is_empty() && token_overlap_ratio(&exp_a, &act_a) < 0.45 {
-            return false;
+        if !exp_a.is_empty() {
+            let min_artist_ratio = if exp_a.len() == 1 { 0.65 } else { 0.45 };
+            if token_overlap_ratio(&exp_a, &act_a) < min_artist_ratio {
+                return false;
+            }
         }
     }
     true
+}
+
+/// Memverifikasi apakah kandidat lirik word-synced online cocok secara tekstual dengan lirik
+/// yang sudah terverifikasi (cache/server/lokal), agar upgrade word-timing tidak pernah menimpa
+/// lirik yang benar dengan lagu lain yang tidak berhubungan.
+pub fn lyrics_text_compatible(existing: &[LyricLine], candidate: &[LyricLine]) -> bool {
+    if existing.is_empty() || candidate.is_empty() {
+        return false;
+    }
+    let collect_tokens = |lines: &[LyricLine]| -> std::collections::HashSet<String> {
+        lines
+            .iter()
+            .flat_map(|l| {
+                l.text
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|s| s.chars().count() >= 2)
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let a = collect_tokens(existing);
+    let b = collect_tokens(candidate);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let shared = a.iter().filter(|t| b.contains(*t)).count();
+    let f1 = (2.0 * shared as f32) / (a.len() + b.len()) as f32;
+    let containment = shared as f32 / a.len().min(b.len()) as f32;
+    f1 >= 0.45 || containment >= 0.60
 }
 
 /// Merapikan urutan & rentang timestamp kata agar monoton, tidak tumpang tindih, dan bebas glitch.
@@ -1014,6 +1055,105 @@ fn extract_xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
     Some(&inner[..end])
 }
 
+/// Menemukan index `</span>` yang cocok secara berimbang terhadap `<span ...>` pembuka.
+fn find_matching_span_close(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = 0usize;
+    let bytes = s.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &s[i..];
+            if rest.starts_with("</span") {
+                if let Some(gt) = rest.find('>') {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                    i += gt + 1;
+                    continue;
+                }
+            } else if rest.starts_with("<span")
+                && rest
+                    .as_bytes()
+                    .get(5)
+                    .map(|b| matches!(b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r'))
+                    .unwrap_or(false)
+            {
+                if let Some(gt) = rest.find('>') {
+                    let is_self_closing = gt > 0 && rest.as_bytes()[gt - 1] == b'/';
+                    if !is_self_closing {
+                        depth += 1;
+                    }
+                    i += gt + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Mengekstrak timed runs `(start_ms, end_ms, text)` secara rekursif agar wrapper styling
+/// `<span>` tanpa atribut `begin` tidak menelan child `<span>` bertimestamp di dalamnya.
+fn extract_ttml_spans_recursive(fragment: &str, runs: &mut Vec<(i64, i64, String)>) {
+    let mut s_cur = fragment;
+    while let Some(sp_idx) = s_cur.find("<span") {
+        let before_sp = &s_cur[..sp_idx];
+        // Spasi antar <span> di TTML menandakan batas kata.
+        if !before_sp.is_empty() && before_sp.chars().all(char::is_whitespace) {
+            if let Some(last) = runs.last_mut() {
+                if !last.2.ends_with(' ') {
+                    last.2.push(' ');
+                }
+            }
+        }
+        let after_sp = &s_cur[sp_idx + 5..];
+        let Some(sp_open_end) = after_sp.find('>') else {
+            break;
+        };
+        let sp_attrs = &after_sp[..sp_open_end];
+        let is_self_closing = sp_attrs.trim_end().ends_with('/');
+        let sp_inner_start = &after_sp[sp_open_end + 1..];
+        if is_self_closing {
+            s_cur = sp_inner_start;
+            continue;
+        }
+        let Some(sp_close) = find_matching_span_close(sp_inner_start) else {
+            break;
+        };
+        let sp_inner = &sp_inner_start[..sp_close];
+        let after_close = &sp_inner_start[sp_close..];
+        let close_len = after_close.find('>').map(|p| p + 1).unwrap_or(7);
+        s_cur = &sp_inner_start[sp_close + close_len..];
+
+        if sp_attrs.contains("x-bg") {
+            continue;
+        }
+
+        if let Some(b_ms) = extract_xml_attr(sp_attrs, "begin").and_then(parse_ttml_clock) {
+            let before_len = runs.len();
+            if sp_inner.contains("<span") {
+                extract_ttml_spans_recursive(sp_inner, runs);
+            }
+            if runs.len() == before_len {
+                let e_ms = extract_xml_attr(sp_attrs, "end")
+                    .and_then(parse_ttml_clock)
+                    .unwrap_or(b_ms + 250)
+                    .max(b_ms + 40);
+                let clean_inner = strip_xml_tags(sp_inner);
+                let decoded = decode_xml_entities(&clean_inner);
+                if !decoded.is_empty() {
+                    runs.push((b_ms, e_ms, decoded));
+                }
+            }
+        } else if sp_inner.contains("<span") {
+            // Wrapper styling tanpa `begin`: telusuri child timed `<span>` di dalamnya
+            extract_ttml_spans_recursive(sp_inner, runs);
+        }
+    }
+}
+
 fn decode_xml_entities(raw: &str) -> String {
     raw.replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -1072,45 +1212,10 @@ pub fn parse_ttml_lyrics(raw: &str, source_name: &str) -> Option<FetchedLyrics> 
         let p_begin = extract_xml_attr(p_attrs, "begin").and_then(parse_ttml_clock);
         let p_end = extract_xml_attr(p_attrs, "end").and_then(parse_ttml_clock);
 
-        // Ekstrak semua `<span begin="..." end="...">text</span>` (abaikan background vocal `x-bg`)
+        // Ekstrak semua `<span begin="..." end="...">text</span>` termasuk yang dibungkus
+        // span styling tanpa timestamp (abaikan background vocal `x-bg`).
         let mut runs: Vec<(i64, i64, String)> = Vec::new();
-        let mut s_cur = p_body;
-        while let Some(sp_idx) = s_cur.find("<span") {
-            let before_sp = &s_cur[..sp_idx];
-            // Spasi antar <span> di TTML menandakan batas kata!
-            if !before_sp.is_empty() && before_sp.chars().all(char::is_whitespace) {
-                if let Some(last) = runs.last_mut() {
-                    last.2.push(' ');
-                }
-            }
-            let after_sp = &s_cur[sp_idx + 5..];
-            let Some(sp_open_end) = after_sp.find('>') else {
-                break;
-            };
-            let sp_attrs = &after_sp[..sp_open_end];
-            let sp_inner_start = &after_sp[sp_open_end + 1..];
-            let Some(sp_close) = sp_inner_start.find("</span>") else {
-                break;
-            };
-            let sp_inner = &sp_inner_start[..sp_close];
-            s_cur = &sp_inner_start[sp_close + 7..];
-
-            if sp_attrs.contains("x-bg") {
-                continue;
-            }
-            if let Some(b_ms) = extract_xml_attr(sp_attrs, "begin").and_then(parse_ttml_clock) {
-                let e_ms = extract_xml_attr(sp_attrs, "end")
-                    .and_then(parse_ttml_clock)
-                    .unwrap_or(b_ms + 250)
-                    .max(b_ms + 40);
-                // Buang nested tag jika ada
-                let clean_inner = strip_xml_tags(sp_inner);
-                let decoded = decode_xml_entities(&clean_inner);
-                if !decoded.is_empty() {
-                    runs.push((b_ms, e_ms, decoded));
-                }
-            }
-        }
+        extract_ttml_spans_recursive(p_body, &mut runs);
 
         let words = merge_timed_runs(&runs);
         let text = if !words.is_empty() {
@@ -1495,5 +1600,48 @@ mod tests {
         assert_eq!(parsed.lines[0].words[0].end_ms, 11200);
         assert_eq!(parsed.lines[0].words[1].text, "world");
         assert_eq!(parsed.lines[0].words[1].start_ms, 11500);
+    }
+
+    #[test]
+    fn parses_ttml_timed_words_inside_untimed_styling_span() {
+        let sample = r#"{"ttml":"<tt><body><div><p begin=\"00:05.000\" end=\"00:08.000\"><span tts:fontWeight=\"bold\"><span begin=\"00:05.000\" end=\"00:06.000\">First</span> <span begin=\"00:06.200\" end=\"00:07.800\">second</span></span></p></div></body></tt>"}"#;
+        let parsed = parse_ttml_lyrics(sample, "BetterLyrics").unwrap();
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].text, "First second");
+        assert_eq!(parsed.lines[0].words.len(), 2);
+        assert_eq!(parsed.lines[0].words[0].text, "First");
+        assert_eq!(parsed.lines[0].words[1].text, "second");
+    }
+
+    #[test]
+    fn strict_metadata_matching_rejects_substring_collisions() {
+        assert!(!metadata_matches_strict("Home", "Artist", Some("Homeland"), Some("Artist")));
+        assert!(!metadata_matches_strict("Home", "Artist", Some("Home Alone"), Some("Artist")));
+        assert!(!metadata_matches_strict("Song", "Sam", Some("Song"), Some("Samurai")));
+        assert!(metadata_matches_strict("Home", "Artist", Some("Home"), Some("Artist")));
+        assert!(metadata_matches_strict(
+            "eternal sunshine",
+            "Ariana Grande",
+            Some("eternal sunshine"),
+            Some("Ariana Grande")
+        ));
+    }
+
+    #[test]
+    fn lyrics_text_compatible_guards_unrelated_upgrades() {
+        let existing = vec![
+            LyricLine { time_ms: 1000, end_ms: None, text: "you're like the only thing that i see".into(), words: vec![] },
+            LyricLine { time_ms: 4000, end_ms: None, text: "it's crystal clear and i want you".into(), words: vec![] },
+        ];
+        let same_song = vec![
+            LyricLine { time_ms: 1000, end_ms: None, text: "you're like the only thing that i see".into(), words: vec![] },
+            LyricLine { time_ms: 4000, end_ms: None, text: "it's crystal clear, and i want you".into(), words: vec![] },
+        ];
+        let different_song = vec![
+            LyricLine { time_ms: 1000, end_ms: None, text: "crawling in my skin these wounds will not heal".into(), words: vec![] },
+            LyricLine { time_ms: 4000, end_ms: None, text: "fear is how i fall confusing what is real".into(), words: vec![] },
+        ];
+        assert!(lyrics_text_compatible(&existing, &same_song));
+        assert!(!lyrics_text_compatible(&existing, &different_song));
     }
 }

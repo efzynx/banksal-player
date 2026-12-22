@@ -107,6 +107,7 @@ impl LocalStore {
                  position_ms INTEGER NOT NULL DEFAULT 0,
                  shuffle_on INTEGER NOT NULL DEFAULT 0,
                  repeat_on INTEGER NOT NULL DEFAULT 0,
+                 repeat_mode TEXT NOT NULL DEFAULT '',
                  updated_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS track_progress (
@@ -118,6 +119,11 @@ impl LocalStore {
                  PRIMARY KEY (account_id, track_key)
              );",
         )?;
+        // Migrasi aman untuk basis data lama yang belum memiliki kolom `repeat_mode`.
+        let _ = conn.execute(
+            "ALTER TABLE playback_session ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT ''",
+            [],
+        );
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -455,15 +461,28 @@ impl LocalStore {
             conn.execute("DELETE FROM playback_session WHERE account_id = ?1", params![account_id])?;
             return Ok(());
         }
+        let normalized_repeat_mode = match session.repeat_mode.trim().to_ascii_lowercase().as_str() {
+            "one" | "single" | "track" => "one",
+            "all" | "queue" => "all",
+            "off" => "off",
+            _ => {
+                if session.repeat_on {
+                    "all"
+                } else {
+                    "off"
+                }
+            }
+        };
         conn.execute(
-            "INSERT INTO playback_session(account_id, queue_json, current_index, position_ms, shuffle_on, repeat_on, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO playback_session(account_id, queue_json, current_index, position_ms, shuffle_on, repeat_on, repeat_mode, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(account_id) DO UPDATE SET
                queue_json = excluded.queue_json,
                current_index = excluded.current_index,
                position_ms = excluded.position_ms,
                shuffle_on = excluded.shuffle_on,
                repeat_on = excluded.repeat_on,
+               repeat_mode = excluded.repeat_mode,
                updated_at = excluded.updated_at",
             params![
                 account_id,
@@ -471,7 +490,8 @@ impl LocalStore {
                 idx as i64,
                 session.position_ms.min(i64::MAX as u64) as i64,
                 if session.shuffle_on { 1 } else { 0 },
-                if session.repeat_on { 1 } else { 0 },
+                if normalized_repeat_mode != "off" { 1 } else { 0 },
+                normalized_repeat_mode,
                 now,
             ],
         )?;
@@ -481,15 +501,25 @@ impl LocalStore {
     /// Memuat snapshot sesi pemutaran milik akun (None bila belum ada / kosong).
     pub fn load_playback_session(&self, account_id: &str) -> Result<Option<PlaybackSessionSnapshot>> {
         let conn = self.conn.lock().expect("lock store");
-        let row: Option<(String, i64, i64, i64, i64, i64)> = conn
+        let row: Option<(String, i64, i64, i64, i64, String, i64)> = conn
             .query_row(
-                "SELECT queue_json, current_index, position_ms, shuffle_on, repeat_on, updated_at
+                "SELECT queue_json, current_index, position_ms, shuffle_on, repeat_on, repeat_mode, updated_at
                  FROM playback_session WHERE account_id = ?1",
                 params![account_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((queue_json, idx, pos, shuffle, repeat, updated_at)) = row else {
+        let Some((queue_json, idx, pos, shuffle, repeat, raw_mode, updated_at)) = row else {
             return Ok(None);
         };
         let queue: Vec<PlayerTrack> = serde_json::from_str(&queue_json).unwrap_or_default();
@@ -497,12 +527,25 @@ impl LocalStore {
             return Ok(None);
         }
         let current_index = (idx.max(0) as usize).min(queue.len() - 1);
+        let repeat_mode = match raw_mode.trim().to_ascii_lowercase().as_str() {
+            "one" | "single" | "track" => "one".to_string(),
+            "all" | "queue" => "all".to_string(),
+            "off" => "off".to_string(),
+            _ => {
+                if repeat != 0 {
+                    "all".to_string()
+                } else {
+                    "off".to_string()
+                }
+            }
+        };
         Ok(Some(PlaybackSessionSnapshot {
             queue,
             current_index,
             position_ms: pos.max(0) as u64,
             shuffle_on: shuffle != 0,
-            repeat_on: repeat != 0,
+            repeat_on: repeat_mode != "off",
+            repeat_mode,
             updated_at,
         }))
     }
@@ -918,7 +961,8 @@ mod tests {
             current_index: 1,
             position_ms: 42_500,
             shuffle_on: true,
-            repeat_on: false,
+            repeat_on: true,
+            repeat_mode: "one".to_string(),
             updated_at: 0,
         };
         store.save_playback_session("akun-a", &session).unwrap();
@@ -928,7 +972,8 @@ mod tests {
         assert_eq!(loaded.current_index, 1);
         assert_eq!(loaded.position_ms, 42_500);
         assert!(loaded.shuffle_on);
-        assert!(!loaded.repeat_on);
+        assert!(loaded.repeat_on);
+        assert_eq!(loaded.repeat_mode, "one");
         assert!(loaded.updated_at > 0);
 
         // Index di luar batas dijepit saat simpan

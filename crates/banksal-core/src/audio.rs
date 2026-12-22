@@ -1254,6 +1254,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                                     if let Ok(mut q) = dec.pcm.0.lock() {
                                         q.samples.clear();
                                         q.channels = new_ch;
+                                        q.track_start_offset_frames = 0;
                                         q.played_frames = (pos_ms * new_rate as u64) / 1000;
                                     }
                                 }
@@ -1688,6 +1689,17 @@ fn open_preloaded_decoder(
     })
 }
 
+/// Menghitung `(track_start_offset_frames, initial_played_frames)` saat promosi track gapless/crossfade.
+/// - Non-crossfade (`dst_frames == 0`): seluruh `queued_frames` adalah ekor track lama -> offset = `queued_frames`, played = 0.
+/// - Crossfade (`dst_frames > 0`): `dst_frames` sampel track baru sudah masuk antrean; hanya bagian yang
+///   benar-benar masih milik track lama (`queued_frames - dst_frames`) menjadi offset, sedangkan bagian track baru
+///   yang sudah keluar ke DAC (`dst_frames - queued_frames`) menjadi `played_frames` awal.
+fn compute_gapless_promotion_frames(queued_frames: u64, dst_frames: u64) -> (u64, u64) {
+    let old_tail_frames = queued_frames.saturating_sub(dst_frames);
+    let already_played_next = dst_frames.saturating_sub(queued_frames);
+    (old_tail_frames, already_played_next)
+}
+
 fn promote_preloaded_same_rate(
     dec: &mut ActiveDecoder,
     pre: PreloadedDecoder,
@@ -1702,14 +1714,15 @@ fn promote_preloaded_same_rate(
     dec.decoded_src_frames = next_src_frames_consumed;
     dec.equalizer.reset_states();
     let dst_frames = (next_src_frames_consumed * dec.dst_rate as u64) / pre.src_rate.max(1) as u64;
-    let start_pos_ms = (next_src_frames_consumed * 1000) / pre.src_rate.max(1) as u64;
+    let mut start_pos_ms = (next_src_frames_consumed * 1000) / pre.src_rate.max(1) as u64;
     if let Ok(mut q) = dec.pcm.0.lock() {
-        // Sisa sampel ekor track sebelumnya yang masih antre di PCM buffer tidak boleh
-        // dihitung sebagai durasi putar track baru agar timestamp lirik 0 ms akurat.
-        let tail_frames = (q.samples.len() / q.channels.max(1)) as u64;
-        q.track_start_offset_frames = tail_frames;
-        q.played_frames = dst_frames;
+        let queued_frames = (q.samples.len() / q.channels.max(1)) as u64;
+        let (old_tail_frames, already_played_next) =
+            compute_gapless_promotion_frames(queued_frames, dst_frames);
+        q.track_start_offset_frames = old_tail_frames;
+        q.played_frames = already_played_next;
         q.eof = false;
+        start_pos_ms = (already_played_next * 1000) / dec.dst_rate.max(1) as u64;
     }
     if let Ok(mut guard) = shared.replay_gain_info.lock() {
         *guard = pre.rg_info;
@@ -3123,5 +3136,18 @@ mod tests {
         // Off
         let (lin_off, _) = compute_replay_gain_linear(info, "off");
         assert!((lin_off - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gapless_and_crossfade_promotion_frames_avoid_drift() {
+        // Non-crossfade gapless: seluruh 10_000 frame antrean milik track lama
+        let (off0, play0) = compute_gapless_promotion_frames(10_000, 0);
+        assert_eq!((off0, play0), (10_000, 0));
+        // Crossfade 4 detik (192_000 frame), 10_000 masih di buffer -> 182_000 sudah keluar DAC, offset 0
+        let (off1, play1) = compute_gapless_promotion_frames(10_000, 192_000);
+        assert_eq!((off1, play1), (0, 182_000));
+        // Crossfade pendek (3_000 frame) lebih kecil dari antrean (10_000) -> hanya 7_000 ekor track lama
+        let (off2, play2) = compute_gapless_promotion_frames(10_000, 3_000);
+        assert_eq!((off2, play2), (7_000, 0));
     }
 }
