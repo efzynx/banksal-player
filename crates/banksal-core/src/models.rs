@@ -278,11 +278,17 @@ impl PlayerTrack {
 
     pub fn is_lossless(&self) -> bool {
         let c = self.codec.trim().to_ascii_lowercase();
-        c.is_empty()
-            || matches!(
-                c.as_str(),
-                "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
-            )
+        if c.is_empty() {
+            let ct = self.container.trim().to_ascii_lowercase();
+            return !matches!(
+                ct.as_str(),
+                "mp3" | "aac" | "mp4" | "m4a" | "opus" | "ogg" | "vorbis" | "wma" | "webm"
+            );
+        }
+        matches!(
+            c.as_str(),
+            "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+        )
     }
 
     /// Hi-Res Lossless bila bit depth > 16 atau sample rate > 48 kHz pada codec lossless.
@@ -296,8 +302,12 @@ impl PlayerTrack {
             "Hi-Res Lossless".to_string()
         } else if self.is_lossless() {
             "Lossless".to_string()
+        } else if !self.codec.trim().is_empty() {
+            self.codec.trim().to_uppercase()
+        } else if !self.container.trim().is_empty() {
+            self.container.trim().to_uppercase()
         } else {
-            self.codec.to_uppercase()
+            "Audio".to_string()
         }
     }
 
@@ -912,5 +922,29 @@ mod tests {
         assert_eq!(hires.quality_label(), "Hi-Res Lossless");
         assert_eq!(hires.sample_format_text(), "24-bit / 96 kHz");
         assert_eq!(hires.bitrate_text(), "2000 kbps");
+
+        for lossy_codec in ["mp3", "aac", "mp4", "m4a", "opus", "ogg"] {
+            let lossy = PlayerTrack {
+                codec: lossy_codec.into(),
+                quality: "HIGH".into(),
+                bit_depth: 24,
+                sample_rate: 96_000,
+                ..Default::default()
+            };
+            assert!(!lossy.is_lossless(), "{lossy_codec} must not be lossless");
+            assert!(!lossy.is_hi_res(), "{lossy_codec} must not be hi-res");
+            assert_eq!(lossy.quality_label(), lossy_codec.to_uppercase());
+        }
+
+        let empty_lossy_container = PlayerTrack {
+            codec: String::new(),
+            container: "mp3".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(!empty_lossy_container.is_lossless());
+        assert!(!empty_lossy_container.is_hi_res());
+        assert_eq!(empty_lossy_container.quality_label(), "MP3");
     }
 }

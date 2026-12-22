@@ -327,6 +327,48 @@ fn probe_local_track(path: &Path, store: Option<&LocalStore>) -> Option<PlayerTr
         0
     };
 
+    let detected_codec = {
+        use symphonia::core::codecs::{
+            CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3,
+            CODEC_TYPE_PCM_ALAW, CODEC_TYPE_PCM_F32BE, CODEC_TYPE_PCM_F32LE,
+            CODEC_TYPE_PCM_F64BE, CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_MULAW,
+            CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S24BE,
+            CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S32BE, CODEC_TYPE_PCM_S32LE,
+            CODEC_TYPE_PCM_U8, CODEC_TYPE_VORBIS,
+        };
+        match cp.codec {
+            CODEC_TYPE_FLAC => "flac".to_string(),
+            CODEC_TYPE_ALAC => "alac".to_string(),
+            CODEC_TYPE_AAC => "aac".to_string(),
+            CODEC_TYPE_MP3 => "mp3".to_string(),
+            CODEC_TYPE_VORBIS => "ogg".to_string(),
+            CODEC_TYPE_PCM_S16LE
+            | CODEC_TYPE_PCM_S16BE
+            | CODEC_TYPE_PCM_S24LE
+            | CODEC_TYPE_PCM_S24BE
+            | CODEC_TYPE_PCM_S32LE
+            | CODEC_TYPE_PCM_S32BE
+            | CODEC_TYPE_PCM_U8
+            | CODEC_TYPE_PCM_F32LE
+            | CODEC_TYPE_PCM_F32BE
+            | CODEC_TYPE_PCM_F64LE
+            | CODEC_TYPE_PCM_F64BE
+            | CODEC_TYPE_PCM_ALAW
+            | CODEC_TYPE_PCM_MULAW => {
+                if matches!(ext.as_str(), "aiff" | "aif") {
+                    ext.clone()
+                } else {
+                    "wav".to_string()
+                }
+            }
+            _ => ext.clone(),
+        }
+    };
+    let is_lossless_file = matches!(
+        detected_codec.as_str(),
+        "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+    );
+
     Some(PlayerTrack {
         id: format!("local::{}", path.to_string_lossy()),
         title,
@@ -338,12 +380,14 @@ fn probe_local_track(path: &Path, store: Option<&LocalStore>) -> Option<PlayerTr
         year,
         duration_ms,
         duration: duration_ms / 1000,
-        codec: ext.clone(),
+        codec: detected_codec,
         container: ext,
-        quality: if bit_depth > 16 || sample_rate > 48_000 {
+        quality: if is_lossless_file && (bit_depth > 16 || sample_rate > 48_000) {
             "hi-res".to_string()
-        } else {
+        } else if is_lossless_file {
             "lossless".to_string()
+        } else {
+            "standard".to_string()
         },
         sample_rate,
         bit_depth,
