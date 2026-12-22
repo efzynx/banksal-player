@@ -42,7 +42,25 @@ pub fn open_main_window(cx: &mut App) {
             }),
             ..Default::default()
         },
-        move |_window, _cx| app_entity.clone(),
+        move |window, cx| {
+            #[cfg(target_os = "windows")]
+            {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(wh) = HasWindowHandle::window_handle(window) {
+                    if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                        let ptr = h.hwnd.get() as *mut std::ffi::c_void;
+                        app_entity.update(cx, |this, _| {
+                            if let Some(ref mut media) = this.os_media {
+                                media.attach_window_handle(Some(ptr));
+                                this.last_media_track_id.clear();
+                            }
+                        });
+                    }
+                }
+            }
+            let _ = (window, cx);
+            app_entity.clone()
+        },
     )
     .detach_and_log_err(cx);
     cx.activate(true);
@@ -138,12 +156,22 @@ impl Render for BanksalApp {
             .flex()
             .flex_col()
             .relative()
-            // Klik di luar popup / dropdown apapun otomatis menutupnya
+            // Klik di luar popup / dropdown / input teks otomatis menutup/melepas fokusnya
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.has_open_popup() {
                         this.close_overlays();
+                        changed = true;
+                    }
+                    if this.active_input.is_some() {
+                        this.active_input = None;
+                        this.input_anchor = None;
+                        this.input_dragging = false;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -159,7 +187,7 @@ impl Render for BanksalApp {
                     }
                 } else if this.seek_dragging {
                     if ev.pressed_button == Some(MouseButton::Left) {
-                        this.update_seek_from_y(ev.position.y);
+                        this.update_seek_from_point(ev.position);
                         cx.notify();
                     } else {
                         this.seek_dragging = false;
@@ -202,7 +230,9 @@ impl Render for BanksalApp {
                 cx.listener(|this, _, _, _| {
                     this.vol_dragging = false;
                     this.seek_dragging = false;
-                    this.settings_drag = None;
+                    if this.settings_drag.take().is_some() {
+                        this.save_settings();
+                    }
                     this.browse_scrollbar_dragging = false;
                     this.input_dragging = false;
                 }),

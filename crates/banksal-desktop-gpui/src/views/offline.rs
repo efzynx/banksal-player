@@ -360,27 +360,51 @@ pub fn render_offline(
     } else if tab == "artists" || tab == "albums" {
         let mut groups: BTreeMap<String, Vec<PlayerTrack>> = BTreeMap::new();
         for t in filtered {
-            let key = if tab == "artists" {
+            let display_key = if tab == "artists" {
                 if t.artist.trim().is_empty() {
                     "Unknown Artist".into()
                 } else {
-                    t.artist.clone()
+                    t.artist.trim().to_string()
                 }
             } else if t.album.trim().is_empty() {
                 "Single".into()
             } else {
-                format!("{} — {}", t.album, t.artist)
+                format!("{} — {}", t.album.trim(), t.artist.trim())
             };
-            groups.entry(key).or_default().push(t);
+            let norm_key = display_key.to_lowercase();
+            groups.entry(norm_key).or_default().push(t);
         }
 
-        for (idx, (gname, gtracks)) in groups.into_iter().enumerate() {
-            let gkey = format!("{tab}:{gname}");
+        for (idx, (norm_key, gtracks)) in groups.into_iter().enumerate() {
+            let mut label_counts: BTreeMap<String, usize> = BTreeMap::new();
+            for t in &gtracks {
+                let lbl = if tab == "artists" {
+                    if t.artist.trim().is_empty() {
+                        "Unknown Artist".to_string()
+                    } else {
+                        t.artist.trim().to_string()
+                    }
+                } else if t.album.trim().is_empty() {
+                    "Single".to_string()
+                } else {
+                    format!("{} — {}", t.album.trim(), t.artist.trim())
+                };
+                *label_counts.entry(lbl).or_insert(0) += 1;
+            }
+            let gname = label_counts
+                .into_iter()
+                .max_by_key(|(_, c)| *c)
+                .map(|(k, _)| k)
+                .unwrap_or_else(|| norm_key.clone());
+            let gkey = format!("{tab}:{norm_key}");
             let expanded = app.offline_expanded.contains(&gkey);
             let gkey_click = gkey.clone();
             let gids_del: Vec<String> = gtracks.iter().map(|t| t.id.clone()).collect();
             let total_bytes: i64 = gtracks.iter().map(|t| t.size_bytes.max(0)).sum();
-            let uniq_albums: HashSet<&str> = gtracks.iter().map(|t| t.album.as_str()).collect();
+            let uniq_albums: HashSet<String> = gtracks
+                .iter()
+                .map(|t| t.album.trim().to_lowercase())
+                .collect();
 
             let mut row_card = recessed_box(p, neu)
                 .p(px(12.0))

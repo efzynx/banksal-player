@@ -645,6 +645,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "ksni",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "souvlaki",

@@ -183,18 +183,23 @@ pub enum BgEvent {
         restored_session: Option<PlaybackSessionSnapshot>,
         accounts: Vec<SavedAccount>,
     },
-    AccountAvatarsLoaded(HashMap<String, PathBuf>),
+    AccountAvatarsLoaded {
+        gen: u64,
+        avatars: HashMap<String, PathBuf>,
+    },
     LocalScanDone {
         gen: u64,
         tracks: Vec<PlayerTrack>,
         albums: Vec<AlbumSummary>,
     },
     AlbumDetailLoaded {
+        gen: u64,
         artist: String,
         album: String,
         tracks: Vec<PlayerTrack>,
     },
     PlaylistDetailLoaded {
+        gen: u64,
         id: String,
         name: String,
         tracks: Vec<PlayerTrack>,
@@ -233,6 +238,8 @@ pub enum BgEvent {
         account: Option<SavedAccount>,
     },
     ProfileUpdated {
+        gen: u64,
+        account_id: String,
         user: UserInfo,
         avatar_path: Option<PathBuf>,
         toast: String,
@@ -399,6 +406,8 @@ pub struct BanksalApp {
     pub vol_rail_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub seek_dragging: bool,
     pub seek_arc_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub seek_arc_center: Rc<Cell<(f32, f32)>>,
+    pub pending_resume_pos_ms: Option<u64>,
     pub lyric_btn_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub player_root_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub lyrics_scroll: ScrollHandle,
@@ -458,6 +467,7 @@ pub struct BanksalApp {
     // Concurrency & OS Integrations
     pub playback_gen: Arc<AtomicU64>,
     pub account_gen: Arc<AtomicU64>,
+    pub playback_start_lock: Arc<Mutex<()>>,
     pub local_scan_gen: Arc<AtomicU64>,
     pub last_ended_gen: Option<u64>,
     pub last_gapless_transitions: u64,
@@ -469,6 +479,7 @@ pub struct BanksalApp {
     pub tray_rx: Arc<Mutex<mpsc::Receiver<TrayCmd>>>,
     pub last_tray_playing: bool,
     pub last_tray_track_id: String,
+    pub last_tray_bg_playback: bool,
     pub last_media_status: PlaybackStatus,
     pub last_media_track_id: String,
     pub tick_counter: u64,
@@ -483,8 +494,30 @@ impl BanksalApp {
                 .build()
                 .expect("gagal membuat tokio runtime"),
         );
-        let store = Arc::new(LocalStore::open_default().expect("gagal membuka LocalStore"));
+        let (store, store_fallback_warn) = match LocalStore::open_default() {
+            Ok(s) => (Arc::new(s), false),
+            Err(err) => {
+                tracing::error!(
+                    "gagal membuka LocalStore default: {err}; menggunakan folder sementara"
+                );
+                let tmp = std::env::temp_dir().join("banksal-player-fallback");
+                match LocalStore::open_in(&tmp) {
+                    Ok(s) => (Arc::new(s), true),
+                    Err(err2) => {
+                        eprintln!(
+                            "FATAL: gagal membuka penyimpanan lokal: {err}; fallback gagal: {err2}"
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
+        };
         let settings = store.load_settings().unwrap_or_default();
+        let init_tt_scale = settings.turntable_scale_pct.clamp(70, 160);
+        let init_txt_scale = settings.player_text_scale_pct.clamp(75, 150);
+        let init_lglow = settings.lyric_glow_pct.clamp(0, 150);
+        let init_lblur = settings.lyric_blur_pct.clamp(0, 100);
+        let init_bg_playback = settings.background_playback;
 
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
         audio.set_buffer_ms(settings.buffer_ms);
@@ -498,15 +531,6 @@ impl BanksalApp {
         audio.set_replay_gain_bypass_bit_perfect(settings.replay_gain_bypass_bit_perfect);
         audio.set_crossfade_secs(settings.crossfade_secs);
         audio.set_eq_config(eq_config_from_settings(&settings));
-
-        let cached_entries = store.list_cached_tracks().unwrap_or_default();
-        let cached_ids: HashSet<String> = cached_entries
-            .iter()
-            .map(|c| c.track.id.clone())
-            .collect();
-        let offline_tracks: Vec<PlayerTrack> =
-            cached_entries.into_iter().map(|c| c.track).collect();
-        let (cache_count, cache_bytes) = store.cache_total_bytes().unwrap_or((0, 0));
 
         let audio_devices: Vec<String> = AudioEngine::list_output_devices()
             .into_iter()
@@ -524,6 +548,29 @@ impl BanksalApp {
 
         let accounts = store.list_accounts().unwrap_or_default();
         let active_acct = store.active_account().ok().flatten();
+        let active_acct_id = active_acct
+            .as_ref()
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+        if !active_acct_id.is_empty() {
+            let _ = store.claim_legacy_cached_tracks(&active_acct_id);
+        }
+        let cached_entries = if active_acct_id.is_empty() {
+            Vec::new()
+        } else {
+            store.list_cached_tracks_for(&active_acct_id).unwrap_or_default()
+        };
+        let cached_ids: HashSet<String> = cached_entries
+            .iter()
+            .map(|c| c.track.id.clone())
+            .collect();
+        let offline_tracks: Vec<PlayerTrack> =
+            cached_entries.into_iter().map(|c| c.track).collect();
+        let (cache_count, cache_bytes) = if active_acct_id.is_empty() {
+            (0, 0)
+        } else {
+            store.cache_total_bytes_for(&active_acct_id).unwrap_or((0, 0))
+        };
         let mut account_avatar_paths = HashMap::new();
         for a in &accounts {
             let dkey = avatar_disk_key(&a.id);
@@ -675,14 +722,14 @@ impl BanksalApp {
             plain_lyrics: String::new(),
             lyrics_source: String::new(),
             lyric_offset_ms: 0,
-            turntable_scale_pct: 100,
-            player_text_scale_pct: 100,
-            lyric_glow_pct: 100,
-            lyric_blur_pct: 55,
-            turntable_scale_str: "100".to_string(),
-            player_text_scale_str: "100".to_string(),
-            lyric_glow_str: "100".to_string(),
-            lyric_blur_str: "55".to_string(),
+            turntable_scale_pct: init_tt_scale,
+            player_text_scale_pct: init_txt_scale,
+            lyric_glow_pct: init_lglow,
+            lyric_blur_pct: init_lblur,
+            turntable_scale_str: init_tt_scale.to_string(),
+            player_text_scale_str: init_txt_scale.to_string(),
+            lyric_glow_str: init_lglow.to_string(),
+            lyric_blur_str: init_lblur.to_string(),
             spin_angle_rad: 0.0,
             tonearm_angle_rad: TONEARM_PARK_RAD,
             viewport_w: 1360.0,
@@ -706,6 +753,8 @@ impl BanksalApp {
             vol_rail_bounds: Rc::new(Cell::new(Bounds::default())),
             seek_dragging: false,
             seek_arc_bounds: Rc::new(Cell::new(Bounds::default())),
+            seek_arc_center: Rc::new(Cell::new((0.0, 0.0))),
+            pending_resume_pos_ms: None,
             lyric_btn_bounds: Rc::new(Cell::new(Bounds::default())),
             player_root_bounds: Rc::new(Cell::new(Bounds::default())),
             lyrics_scroll: ScrollHandle::new(),
@@ -757,6 +806,7 @@ impl BanksalApp {
             cover_inflight: HashSet::new(),
             playback_gen: Arc::new(AtomicU64::new(0)),
             account_gen: Arc::new(AtomicU64::new(0)),
+            playback_start_lock: Arc::new(Mutex::new(())),
             local_scan_gen: Arc::new(AtomicU64::new(0)),
             last_ended_gen: None,
             last_gapless_transitions: 0,
@@ -768,12 +818,16 @@ impl BanksalApp {
             tray_rx: Arc::new(Mutex::new(tray_rx)),
             last_tray_playing: false,
             last_tray_track_id: String::new(),
+            last_tray_bg_playback: init_bg_playback,
             last_media_status: PlaybackStatus::Stopped,
             last_media_track_id: String::new(),
             tick_counter: 0,
             should_quit: false,
         };
 
+        if store_fallback_warn {
+            app.show_toast("Penyimpanan utama tidak dapat dibuka; memakai penyimpanan sementara.");
+        }
         if let Some(acct) = active_acct {
             app.sync_account(acct);
         }
@@ -942,17 +996,22 @@ impl BanksalApp {
         self.set_volume(ratio);
     }
 
-    pub fn update_seek_from_y(&mut self, y: Pixels) {
+    pub fn update_seek_from_point(&mut self, pos: gpui::Point<Pixels>) {
         let dur = self.effective_duration_ms();
         if dur == 0 {
             return;
         }
         let b = self.seek_arc_bounds.get();
-        let h = f32::from(b.size.height);
-        if h <= 10.0 {
+        if f32::from(b.size.height) <= 10.0 {
             return;
         }
-        let ratio = ((f32::from(y) - f32::from(b.top())) / h).clamp(0.0, 1.0);
+        let (cx, cy) = self.seek_arc_center.get();
+        let dx = f32::from(pos.x) - cx;
+        let dy = f32::from(pos.y) - cy;
+        let start_rad = -84.0_f32 * std::f32::consts::PI / 180.0;
+        let end_rad = 84.0_f32 * std::f32::consts::PI / 180.0;
+        let angle = dy.atan2(dx).clamp(start_rad, end_rad);
+        let ratio = ((angle - start_rad) / (end_rad - start_rad)).clamp(0.0, 1.0);
         self.seek_ms((dur as f32 * ratio) as u64);
     }
 
@@ -966,24 +1025,48 @@ impl BanksalApp {
         let clamped = pct.clamp(70, 160);
         self.turntable_scale_pct = clamped;
         self.turntable_scale_str = clamped.to_string();
+        if self.settings.turntable_scale_pct != clamped {
+            self.settings.turntable_scale_pct = clamped;
+            if self.settings_drag.is_none() {
+                self.save_settings();
+            }
+        }
     }
 
     pub fn set_player_text_scale(&mut self, pct: u32) {
         let clamped = pct.clamp(75, 150);
         self.player_text_scale_pct = clamped;
         self.player_text_scale_str = clamped.to_string();
+        if self.settings.player_text_scale_pct != clamped {
+            self.settings.player_text_scale_pct = clamped;
+            if self.settings_drag.is_none() {
+                self.save_settings();
+            }
+        }
     }
 
     pub fn set_lyric_glow(&mut self, pct: u32) {
         let clamped = pct.clamp(0, 150);
         self.lyric_glow_pct = clamped;
         self.lyric_glow_str = clamped.to_string();
+        if self.settings.lyric_glow_pct != clamped {
+            self.settings.lyric_glow_pct = clamped;
+            if self.settings_drag.is_none() {
+                self.save_settings();
+            }
+        }
     }
 
     pub fn set_lyric_blur(&mut self, pct: u32) {
         let clamped = pct.clamp(0, 100);
         self.lyric_blur_pct = clamped;
         self.lyric_blur_str = clamped.to_string();
+        if self.settings.lyric_blur_pct != clamped {
+            self.settings.lyric_blur_pct = clamped;
+            if self.settings_drag.is_none() {
+                self.save_settings();
+            }
+        }
     }
 
     pub fn update_browse_scroll_from_y(&mut self, y: Pixels) {
@@ -1217,6 +1300,8 @@ impl BanksalApp {
         self.account_id = acct.id.clone();
         self.server_url = acct.server_url.clone();
         self.audio.set_stream_cache_account(&acct.id);
+        let _ = self.store.claim_legacy_cached_tracks(&acct.id);
+        self.reload_offline_cache();
 
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
@@ -1316,7 +1401,10 @@ impl BanksalApp {
                 }
             }
             if !other_map.is_empty() {
-                let _ = tx.send(BgEvent::AccountAvatarsLoaded(other_map));
+                let _ = tx.send(BgEvent::AccountAvatarsLoaded {
+                    gen,
+                    avatars: other_map,
+                });
             }
         });
     }
@@ -1337,10 +1425,19 @@ impl BanksalApp {
         if !self.account_id.is_empty() && !self.queue.is_empty() {
             self.persist_playback_session();
         }
-        // Invalidasi seluruh task async akun/pemutaran lama segera
-        self.account_gen.fetch_add(1, Ordering::SeqCst);
-        self.playback_gen.fetch_add(1, Ordering::SeqCst);
-        self.last_ended_gen = None;
+        // Invalidasi seluruh task async akun/pemutaran lama dan hentikan audio secara atomik
+        {
+            let _start_guard = self
+                .playback_start_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.account_gen.fetch_add(1, Ordering::SeqCst);
+            self.playback_gen.fetch_add(1, Ordering::SeqCst);
+            self.last_ended_gen = None;
+            self.audio.clear_next();
+            self.audio.stop();
+            self.audio.stop_and_release_sync();
+        }
 
         // Batalkan semua unduhan dan unggahan Vault akun lama
         self.cancel_all_downloads();
@@ -1349,11 +1446,12 @@ impl BanksalApp {
         self.vault_upload_path.clear();
         self.upload_selected_paths.clear();
 
-        // Hentikan audio secara tuntas (Stop -> posisi 0 & status Stopped, lalu sinkron lepas DAC)
-        self.audio.clear_next();
-        self.audio.stop();
-        self.audio.stop_and_release_sync();
         self.snap = self.audio.snapshot();
+        self.pending_resume_pos_ms = None;
+        self.offline_tracks.clear();
+        self.cached_ids.clear();
+        self.cache_count = 0;
+        self.cache_bytes = 0;
         self.smooth_pos_ms = 0.0;
         self.smooth_watt = 0.0;
         self.smooth_bass_db = -60.0;
@@ -1526,7 +1624,12 @@ impl BanksalApp {
                     let user = sess
                         .user
                         .ok_or_else(|| "Respons login tidak menyertakan data pengguna.".to_string())?;
-                    let tok = minted.unwrap_or_default();
+                    let tok = minted
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty())
+                        .ok_or_else(|| {
+                            "Server tidak mengembalikan token API. Gunakan Token API (bks_pat_...).".to_string()
+                        })?;
                     let acct = SavedAccount {
                         id: format!("{}::{}", server.trim_end_matches('/'), user.username),
                         server_url: server.trim_end_matches('/').to_string(),
@@ -1673,6 +1776,7 @@ impl BanksalApp {
         } else {
             self.shuffle_order.clear();
         }
+        self.pending_resume_pos_ms = None;
         self.play_current_track(0);
     }
 
@@ -1680,7 +1784,9 @@ impl BanksalApp {
         let Some(track) = self.current_track().cloned() else {
             return;
         };
+        self.pending_resume_pos_ms = None;
         let gen = self.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let agen = self.account_gen.load(Ordering::SeqCst);
         self.last_ended_gen = None;
         self.lyrics.clear();
         self.plain_lyrics.clear();
@@ -1727,26 +1833,54 @@ impl BanksalApp {
         let audio = self.audio.clone();
         let client = self.client.clone();
         let pgen = self.playback_gen.clone();
+        let agen_ref = self.account_gen.clone();
+        let start_lock = self.playback_start_lock.clone();
         let tx = self.bg_tx.clone();
         let trk_play = track.clone();
+        let acct_id_play = account_id.clone();
 
         self.rt.spawn(async move {
-            let input_res = resolve_audio_input(&trk_play, &store, client.as_ref()).await;
-            if pgen.load(Ordering::SeqCst) != gen {
+            let input_res =
+                resolve_audio_input(&trk_play, &store, &acct_id_play, client.as_ref()).await;
+            if pgen.load(Ordering::SeqCst) != gen || agen_ref.load(Ordering::SeqCst) != agen {
                 return;
             }
             match input_res {
                 Ok(input) => {
-                    audio.play_at(input, pref, exclusive, start_pos_ms);
+                    let started = {
+                        let _start_guard =
+                            start_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if pgen.load(Ordering::SeqCst) == gen
+                            && agen_ref.load(Ordering::SeqCst) == agen
+                        {
+                            audio.play_at(input, pref, exclusive, start_pos_ms);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !started {
+                        return;
+                    }
                     if let Some(ref cli) = client {
-                        if trk_play.scope != "local" {
+                        if trk_play.scope != "local"
+                            && pgen.load(Ordering::SeqCst) == gen
+                            && agen_ref.load(Ordering::SeqCst) == agen
+                        {
                             let _ = cli.record_history(&trk_play.id, 0).await;
                         }
                     }
                     if gapless {
                         if let Some(nt) = next_trk {
-                            if let Ok(ni) = resolve_audio_input(&nt, &store, client.as_ref()).await {
-                                if pgen.load(Ordering::SeqCst) == gen {
+                            if let Ok(ni) =
+                                resolve_audio_input(&nt, &store, &acct_id_play, client.as_ref())
+                                    .await
+                            {
+                                let _start_guard =
+                                    start_lock.lock().unwrap_or_else(|e| e.into_inner());
+                                if pgen.load(Ordering::SeqCst) == gen
+                                    && agen_ref.load(Ordering::SeqCst) == agen
+                                {
                                     audio.preload_next(ni);
                                 }
                             }
@@ -1754,8 +1888,12 @@ impl BanksalApp {
                     }
                 }
                 Err(err) => {
-                    audio.stop();
-                    let _ = tx.send(BgEvent::PlaybackError(err));
+                    if pgen.load(Ordering::SeqCst) == gen
+                        && agen_ref.load(Ordering::SeqCst) == agen
+                    {
+                        audio.stop();
+                        let _ = tx.send(BgEvent::PlaybackError(err));
+                    }
                 }
             }
         });
@@ -1953,6 +2091,26 @@ impl BanksalApp {
         self.lyric_offset_ms = self.store.set_lyric_offset_ms(&trk.id, 0).unwrap_or(0);
     }
 
+    pub fn ensure_playing(&mut self) {
+        match self.snap.status {
+            PlaybackStatus::Playing | PlaybackStatus::Loading => {}
+            PlaybackStatus::Paused => {
+                self.audio.resume();
+                self.snap = self.audio.snapshot();
+            }
+            _ => {
+                let resume_ms = self.pending_resume_pos_ms.take().unwrap_or(0);
+                if self.current_track().is_some() {
+                    self.play_current_track(resume_ms);
+                } else if !self.queue.is_empty() {
+                    self.queue_index = Some(0);
+                    self.play_current_track(resume_ms);
+                }
+                self.snap = self.audio.snapshot();
+            }
+        }
+    }
+
     pub fn toggle_play(&mut self) {
         match self.snap.status {
             PlaybackStatus::Playing => {
@@ -1968,11 +2126,12 @@ impl BanksalApp {
                 self.audio.resume();
             }
             _ => {
+                let resume_ms = self.pending_resume_pos_ms.take().unwrap_or(0);
                 if self.current_track().is_some() {
-                    self.play_current_track(0);
+                    self.play_current_track(resume_ms);
                 } else if !self.queue.is_empty() {
                     self.queue_index = Some(0);
-                    self.play_current_track(0);
+                    self.play_current_track(resume_ms);
                 }
             }
         }
@@ -1983,6 +2142,7 @@ impl BanksalApp {
         if self.queue.is_empty() {
             return;
         }
+        self.pending_resume_pos_ms = None;
         let cur = self.queue_index.unwrap_or(0);
         if self.shuffle_on && self.shuffle_order.len() != self.queue.len() {
             self.shuffle_order = build_shuffle_order(self.queue.len(), cur);
@@ -2198,6 +2358,8 @@ impl BanksalApp {
         self.detail_loading = self.detail_tracks.is_empty();
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
         let artist = album.artist.clone();
         let title = album.album.clone();
         let scope_arg = if album.scope.is_empty() {
@@ -2207,9 +2369,13 @@ impl BanksalApp {
         };
         self.rt.spawn(async move {
             if let Ok(resp) = cli.album_detail(&artist, &title, &scope_arg).await {
+                if agen_ref.load(Ordering::SeqCst) != gen {
+                    return;
+                }
                 let mut trks = resp.tracks;
                 store.apply_track_meta_overrides(&mut trks);
                 let _ = tx.send(BgEvent::AlbumDetailLoaded {
+                    gen,
                     artist,
                     album: title,
                     tracks: trks,
@@ -2253,9 +2419,15 @@ impl BanksalApp {
             return;
         };
         let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
         self.rt.spawn(async move {
             if let Ok(detail) = cli.get_playlist(&id).await {
+                if agen_ref.load(Ordering::SeqCst) != gen {
+                    return;
+                }
                 let _ = tx.send(BgEvent::PlaylistDetailLoaded {
+                    gen,
                     id,
                     name,
                     tracks: detail.tracks,
@@ -2555,6 +2727,7 @@ impl BanksalApp {
 
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
+        let account_id = self.account_id.clone();
         let handle = self.rt.spawn(async move {
             let tid = trk.id.clone();
             let res: Result<(), String> = async {
@@ -2592,7 +2765,7 @@ impl BanksalApp {
                     return Err("Dibatalkan".into());
                 }
                 store
-                    .store_cached_audio(&trk, &bytes)
+                    .store_cached_audio_for(&account_id, &trk, &bytes)
                     .map_err(|e| format!("Gagal menyimpan offline: {e}"))?;
                 Ok(())
             }
@@ -2621,24 +2794,37 @@ impl BanksalApp {
     }
 
     pub fn reload_offline_cache(&mut self) {
-        let entries = self.store.list_cached_tracks().unwrap_or_default();
+        if self.account_id.is_empty() {
+            self.cached_ids.clear();
+            self.offline_tracks.clear();
+            self.cache_count = 0;
+            self.cache_bytes = 0;
+            return;
+        }
+        let entries = self
+            .store
+            .list_cached_tracks_for(&self.account_id)
+            .unwrap_or_default();
         self.cached_ids = entries.iter().map(|c| c.track.id.clone()).collect();
         self.offline_tracks = entries.into_iter().map(|c| c.track).collect();
-        let (cnt, bytes) = self.store.cache_total_bytes().unwrap_or((0, 0));
+        let (cnt, bytes) = self
+            .store
+            .cache_total_bytes_for(&self.account_id)
+            .unwrap_or((0, 0));
         self.cache_count = cnt;
         self.cache_bytes = bytes;
     }
 
     pub fn delete_offline_tracks(&mut self, ids: &[String]) {
         for id in ids {
-            let _ = self.store.remove_cached_track(id);
+            let _ = self.store.remove_cached_track_for(&self.account_id, id);
         }
         self.reload_offline_cache();
         self.show_toast(format!("{} lagu offline dihapus.", ids.len()));
     }
 
     pub fn clear_all_offline(&mut self) {
-        let _ = self.store.clear_audio_cache();
+        let _ = self.store.clear_audio_cache_for(&self.account_id);
         self.reload_offline_cache();
         self.show_toast(if self.is_english() {
             "All offline downloads cleared."
@@ -3265,11 +3451,15 @@ impl BanksalApp {
         };
         let disp = self.profile_display_input.trim().to_string();
         let bio = self.profile_bio_input.trim().to_string();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             match cli.update_me_profile(Some(&disp), Some(&bio), None).await {
                 Ok(user) => {
                     let _ = tx.send(BgEvent::ProfileUpdated {
+                        gen,
+                        account_id: acct_id,
                         user,
                         avatar_path: None,
                         toast: "Profil diperbarui.".into(),
@@ -3299,14 +3489,20 @@ impl BanksalApp {
         self.password_current_input.clear();
         self.password_new_input.clear();
         self.password_confirm_input.clear();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             match cli.change_password(&cur, &next).await {
                 Ok(()) => {
-                    let _ = tx.send(BgEvent::Toast("Kata sandi berhasil diganti.".into()));
+                    if agen_ref.load(Ordering::SeqCst) == gen {
+                        let _ = tx.send(BgEvent::Toast("Kata sandi berhasil diganti.".into()));
+                    }
                 }
                 Err(e) => {
-                    let _ = tx.send(BgEvent::Toast(format!("Gagal mengganti kata sandi: {e}")));
+                    if agen_ref.load(Ordering::SeqCst) == gen {
+                        let _ = tx.send(BgEvent::Toast(format!("Gagal mengganti kata sandi: {e}")));
+                    }
                 }
             }
         });
@@ -3317,6 +3513,7 @@ impl BanksalApp {
             return;
         };
         let store = self.store.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
         let acct_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
@@ -3330,6 +3527,8 @@ impl BanksalApp {
                     let dkey = avatar_disk_key(&acct_id);
                     let p = store.read_or_write_cover(&dkey, Some(&thumb)).ok().flatten();
                     let _ = tx.send(BgEvent::ProfileUpdated {
+                        gen,
+                        account_id: acct_id,
                         user,
                         avatar_path: p,
                         toast: "Foto profil diperbarui.".into(),
@@ -3346,11 +3545,15 @@ impl BanksalApp {
         let Some(cli) = self.client.clone() else {
             return;
         };
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             match cli.delete_avatar().await {
                 Ok(user) => {
                     let _ = tx.send(BgEvent::ProfileUpdated {
+                        gen,
+                        account_id: acct_id,
                         user,
                         avatar_path: None,
                         toast: "Avatar dihapus.".into(),
@@ -3921,13 +4124,7 @@ impl BanksalApp {
         for cmd in media_cmds {
             dirty = true;
             match cmd {
-                OsMediaCmd::Play => {
-                    if self.snap.status == PlaybackStatus::Paused {
-                        self.audio.resume();
-                    } else {
-                        self.toggle_play();
-                    }
-                }
+                OsMediaCmd::Play => self.ensure_playing(),
                 OsMediaCmd::Pause => {
                     self.audio.pause();
                     self.persist_playback_session();
@@ -4030,11 +4227,24 @@ impl BanksalApp {
                             let audio = self.audio.clone();
                             let client = self.client.clone();
                             let pgen = self.playback_gen.clone();
+                            let agen = self.account_gen.load(Ordering::SeqCst);
+                            let agen_ref = self.account_gen.clone();
+                            let start_lock = self.playback_start_lock.clone();
+                            let acct_id = self.account_id.clone();
                             self.rt.spawn(async move {
-                                if let Ok(ni) =
-                                    resolve_audio_input(&next_trk, &store, client.as_ref()).await
+                                if let Ok(ni) = resolve_audio_input(
+                                    &next_trk,
+                                    &store,
+                                    &acct_id,
+                                    client.as_ref(),
+                                )
+                                .await
                                 {
-                                    if pgen.load(Ordering::SeqCst) == new_gen {
+                                    let _start_guard =
+                                        start_lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    if pgen.load(Ordering::SeqCst) == new_gen
+                                        && agen_ref.load(Ordering::SeqCst) == agen
+                                    {
                                         audio.preload_next(ni);
                                     }
                                 }
@@ -4403,9 +4613,13 @@ impl BanksalApp {
         let cur = self.current_track().cloned();
         let cur_id = cur.as_ref().map(|t| t.id.clone()).unwrap_or_default();
 
-        if self.last_tray_playing != playing || self.last_tray_track_id != cur_id {
+        if self.last_tray_playing != playing
+            || self.last_tray_track_id != cur_id
+            || self.last_tray_bg_playback != self.settings.background_playback
+        {
             self.last_tray_playing = playing;
             self.last_tray_track_id = cur_id.clone();
+            self.last_tray_bg_playback = self.settings.background_playback;
             if let Some(ref tray) = self.tray {
                 tray.update(TraySnapshot {
                     playing,
@@ -4529,12 +4743,28 @@ impl BanksalApp {
                                 "off" => "off".to_string(),
                                 _ => if sess.repeat_on { "all".to_string() } else { "off".to_string() },
                             };
+                            let dur = self
+                                .queue
+                                .get(idx)
+                                .map(|t| t.duration_ms.max(0) as u64)
+                                .unwrap_or(0);
+                            self.pending_resume_pos_ms = if sess.position_ms >= 1_000
+                                && (dur == 0 || sess.position_ms + 3_000 < dur)
+                            {
+                                self.smooth_pos_ms = sess.position_ms as f64;
+                                Some(sess.position_ms)
+                            } else {
+                                None
+                            };
                         }
                     }
                 }
             }
-            BgEvent::AccountAvatarsLoaded(map) => {
-                for (id, p) in map {
+            BgEvent::AccountAvatarsLoaded { gen, avatars } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                for (id, p) in avatars {
                     self.account_avatar_paths.insert(id, p);
                 }
             }
@@ -4552,10 +4782,14 @@ impl BanksalApp {
                 self.recompute_home_hires();
             }
             BgEvent::AlbumDetailLoaded {
+                gen,
                 artist,
                 album,
                 tracks,
             } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
                 if let Some(ref cur) = self.detail_album {
                     if cur.artist == artist && cur.album == album {
                         self.detail_tracks = tracks;
@@ -4563,7 +4797,15 @@ impl BanksalApp {
                     }
                 }
             }
-            BgEvent::PlaylistDetailLoaded { id, name, tracks } => {
+            BgEvent::PlaylistDetailLoaded {
+                gen,
+                id,
+                name,
+                tracks,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
                 if self.selected_playlist_id == id {
                     self.selected_playlist_name = name;
                     self.playlist_tracks = tracks;
@@ -4661,19 +4903,24 @@ impl BanksalApp {
                 }
             }
             BgEvent::ProfileUpdated {
+                gen,
+                account_id,
                 user,
                 avatar_path,
                 toast,
             } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
                 self.profile_display_input = user.display.clone();
                 self.profile_bio_input = user.bio.clone();
                 self.profile = Some(user);
                 if let Some(p) = avatar_path {
                     self.avatar_path = Some(p.clone());
-                    self.account_avatar_paths.insert(self.account_id.clone(), p);
+                    self.account_avatar_paths.insert(account_id, p);
                 } else if toast.contains("dihapus") {
                     self.avatar_path = None;
-                    self.account_avatar_paths.remove(&self.account_id);
+                    self.account_avatar_paths.remove(&account_id);
                 }
                 self.show_toast(toast);
             }
@@ -4730,6 +4977,35 @@ impl BanksalApp {
         match self.browse_sort.as_str() {
             "title" => out.sort_by(|a, b| a.album.to_lowercase().cmp(&b.album.to_lowercase())),
             "artist" => out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
+            "quality" => {
+                let mut rank_map: HashMap<(String, String), u8> = HashMap::new();
+                for t in self.library_tracks.iter().chain(self.local_tracks.iter()) {
+                    let r = if t.is_hi_res() {
+                        2u8
+                    } else if t.is_lossless() {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let key = (t.artist.trim().to_lowercase(), t.album.trim().to_lowercase());
+                    let entry = rank_map.entry(key).or_insert(0);
+                    if r > *entry {
+                        *entry = r;
+                    }
+                }
+                out.sort_by(|a, b| {
+                    let ra = rank_map
+                        .get(&(a.artist.trim().to_lowercase(), a.album.trim().to_lowercase()))
+                        .copied()
+                        .unwrap_or(0);
+                    let rb = rank_map
+                        .get(&(b.artist.trim().to_lowercase(), b.album.trim().to_lowercase()))
+                        .copied()
+                        .unwrap_or(0);
+                    rb.cmp(&ra)
+                        .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
+                });
+            }
             _ => {}
         }
         out
@@ -4950,6 +5226,7 @@ pub fn resolve_next_queue_index(
 async fn resolve_audio_input(
     trk: &PlayerTrack,
     store: &LocalStore,
+    account_id: &str,
     client: Option<&BanksalClient>,
 ) -> Result<AudioInput, String> {
     let codec_hint = if !trk.codec.trim().is_empty() {
@@ -4969,7 +5246,7 @@ async fn resolve_audio_input(
             });
         }
     }
-    if let Ok(Some(cached)) = store.get_cached_track_path(&trk.id) {
+    if let Ok(Some(cached)) = store.get_cached_track_path_for(account_id, &trk.id) {
         return Ok(AudioInput::LocalFile {
             path: cached,
             codec_hint,

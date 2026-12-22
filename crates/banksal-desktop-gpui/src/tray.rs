@@ -183,6 +183,7 @@ mod platform {
 
     pub struct TrayController {
         handle: Arc<Mutex<Option<Handle<BanksalTray>>>>,
+        pending: Arc<Mutex<Option<TraySnapshot>>>,
     }
 
     impl TrayController {
@@ -191,7 +192,9 @@ mod platform {
             on_cmd: impl Fn(TrayCmd) + Send + Sync + 'static,
         ) -> Self {
             let handle_slot: Arc<Mutex<Option<Handle<BanksalTray>>>> = Arc::new(Mutex::new(None));
+            let pending_slot: Arc<Mutex<Option<TraySnapshot>>> = Arc::new(Mutex::new(None));
             let slot_clone = handle_slot.clone();
+            let pending_clone = pending_slot.clone();
             let icon_argb = rgba_to_argb(&render_logo_rgba(32));
             let tray = BanksalTray {
                 snap: initial,
@@ -203,7 +206,13 @@ mod platform {
                 .spawn(move || match tray.assume_sni_available(true).spawn() {
                     Ok(h) => {
                         if let Ok(mut guard) = slot_clone.lock() {
-                            *guard = Some(h);
+                            *guard = Some(h.clone());
+                        }
+                        let queued = pending_clone.lock().ok().and_then(|mut g| g.take());
+                        if let Some(snap) = queued {
+                            let _ = h.update(move |tray: &mut BanksalTray| {
+                                tray.snap = snap;
+                            });
                         }
                     }
                     Err(err) => {
@@ -213,6 +222,7 @@ mod platform {
                 .ok();
             Self {
                 handle: handle_slot,
+                pending: pending_slot,
             }
         }
 
@@ -224,6 +234,8 @@ mod platform {
                         tray.snap = snap;
                     });
                 });
+            } else if let Ok(mut pending) = self.pending.lock() {
+                *pending = Some(snap);
             }
         }
     }

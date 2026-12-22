@@ -4828,7 +4828,7 @@ pub fn render_overlays(
         };
         let offline_path = app
             .store
-            .get_cached_track_path(&trk.id)
+            .get_cached_track_path_for(&app.account_id, &trk.id)
             .ok()
             .flatten()
             .map(|p| p.display().to_string())

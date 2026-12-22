@@ -27,3 +27,6 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "tok
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = "0.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"

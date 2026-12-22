@@ -119,11 +119,15 @@ pub fn render_player(
     let depth_aura = app.settings.depth_aura;
     let p_copy = *p;
     let seek_bounds_cell = app.seek_arc_bounds.clone();
+    let seek_center_cell = app.seek_arc_center.clone();
 
     // ─── LEFT HALF-BLEED TURNTABLE STAGE (Spinning Cover + Realistic Tonearm Park/Play!) ───
     let turntable_canvas = canvas(
         move |bounds, _window, _cx| {
             seek_bounds_cell.set(bounds);
+            let cx_abs = f32::from(bounds.origin.x) + center_x_f;
+            let cy_abs = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.50;
+            seek_center_cell.set((cx_abs, cy_abs));
         },
         move |bounds, _, window, _cx| {
             let cx_pt = bounds.origin.x + px(center_x_f);
@@ -302,7 +306,7 @@ pub fn render_player(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.seek_dragging = true;
-                this.update_seek_from_y(ev.position.y);
+                this.update_seek_from_point(ev.position);
                 cx.notify();
             }),
         )

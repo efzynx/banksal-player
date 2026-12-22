@@ -520,7 +520,7 @@ pub fn render_vault(
             } else {
                 format!("{} — {}", t.album.trim(), t.artist.trim())
             };
-            let norm_key = display_key.to_ascii_lowercase();
+            let norm_key = display_key.to_lowercase();
             groups
                 .entry(norm_key)
                 .or_insert_with(|| (display_key, Vec::new()))

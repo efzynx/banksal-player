@@ -25,14 +25,10 @@ pub fn render_collections(
     let tab = app.collections_tab.clone();
     let q = app.collections_search.trim().to_ascii_lowercase();
 
-    let active_play_list = if tab == "favorites" {
-        app.favorite_tracks.clone()
-    } else if tab == "history" {
-        app.history_items.iter().map(|h| h.track.clone()).collect()
-    } else if !app.playlist_tracks.is_empty() {
-        app.playlist_tracks.clone()
-    } else {
-        app.favorite_tracks.clone()
+    let active_play_list = match tab.as_str() {
+        "favorites" => app.favorite_tracks.clone(),
+        "history" => app.history_items.iter().map(|h| h.track.clone()).collect(),
+        _ => app.playlist_tracks.clone(),
     };
 
     let mut root = div()
@@ -96,20 +92,22 @@ pub fn render_collections(
                             cx,
                         )),
                     )
-                    .child(
+                    .child({
+                        let is_empty = play_col.is_empty();
                         primary_btn(
                             "col-play-all",
                             if en { "▶ Play collection" } else { "▶ Putar koleksi" },
                             p,
                             neu,
                         )
+                        .when(is_empty, |el| el.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !play_col.is_empty() {
                                 this.play_queue(play_col.clone(), 0);
                                 cx.notify();
                             }
-                        })),
-                    ),
+                        }))
+                    }),
             ),
     );
 
