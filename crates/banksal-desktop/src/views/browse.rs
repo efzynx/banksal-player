@@ -1,0 +1,1027 @@
+use banksal_core::PlayerTrack;
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    canvas, div, point, px, rgba, AnyElement, Context, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled,
+};
+
+use crate::components::{
+    badge_pill, cover_box, dropdown_button, equalizer_bars, hairline, icon_btn, neu_pill,
+    primary_btn, quality_badge, render_album_card, render_track_row, secondary_btn, surface_card,
+    text_input_box,
+};
+use crate::i18n::tr;
+use crate::icons::icon;
+use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp, Route};
+use crate::theme::Palette;
+
+pub fn render_browse(
+    app: &mut BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> AnyElement {
+    let en = app.is_english();
+
+    let scopes: &[(&str, &str)] = &[
+        ("all", if en { "All" } else { "Semua" }),
+        ("local", if en { "Local" } else { "Lokal" }),
+        ("global", "Global"),
+        ("personal", "Vault"),
+    ];
+    let sort_options: Vec<(String, String)> = vec![
+        ("default".into(), "Default".into()),
+        (
+            "title".into(),
+            if en {
+                "Title (A–Z)".into()
+            } else {
+                "Judul (A–Z)".into()
+            },
+        ),
+        (
+            "artist".into(),
+            if en {
+                "Artist (A–Z)".into()
+            } else {
+                "Artis (A–Z)".into()
+            },
+        ),
+        (
+            "quality".into(),
+            if en {
+                "Audio Quality (Hi-Res first)".into()
+            } else {
+                "Kualitas Audio (Hi-Res dulu)".into()
+            },
+        ),
+    ];
+    let sort_label = format!(
+        "{}: {}",
+        if en { "Sort" } else { "Urutkan" },
+        sort_options
+            .iter()
+            .find(|(v, _)| v == &app.browse_sort)
+            .map(|(_, l)| l.as_str())
+            .unwrap_or("Default")
+    );
+
+    let all_filtered_tracks = app.filtered_tracks();
+    let cw = app.content_width();
+    let pad_x = if cw < 980.0 { 20.0 } else { 30.0 };
+    let inner_w = (cw - pad_x * 2.0).max(300.0);
+
+    // Emulasi position:sticky untuk toolbar filter: header Library ikut ter-scroll, toolbar mengambang di atas.
+    let scroll_top = (-f32::from(app.browse_scroll.offset().y)).max(0.0);
+    let header_rest_top = if inner_w < 700.0 { 116.0 } else { 80.0 };
+    let sticky_top = (header_rest_top - scroll_top).max(12.0);
+    let is_pinned = scroll_top > (header_rest_top - 12.0);
+    let toolbar_spacer_h = if inner_w < 860.0 { 92.0 } else { 52.0 };
+
+    let mut scroll = div()
+        .id("browse-scroll")
+        .track_scroll(&app.browse_scroll)
+        .w_full()
+        .h_full()
+        .overflow_y_scroll()
+        .px(px(pad_x))
+        .pt(px(22.0))
+        .pb(px(116.0))
+        .flex()
+        .flex_col()
+        .gap(px(16.0));
+
+    // ─── Header 1:1 Image 12 ───
+    let play_trks = all_filtered_tracks.clone();
+    scroll = scroll.child(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(32.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink)
+                    .child(if en { "Library" } else { "Pustaka" }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(if inner_w < 840.0 { 190.0 } else { 260.0 }))
+                            .child(text_input_box(
+                            app,
+                            "browse-search-input",
+                            ActiveInput::BrowseSearch,
+                            if en {
+                                "Search tracks, artists…"
+                            } else {
+                                "Cari lagu, artis…"
+                            },
+                            false,
+                            p,
+                            neu,
+                            cx,
+                        )),
+                    )
+                    .child(
+                        secondary_btn("browse-go-offline", "Offline", false, p, neu).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.navigate(Route::Offline);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        primary_btn(
+                            "browse-play-all",
+                            if en { "▶ Play" } else { "▶ Putar" },
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !play_trks.is_empty() {
+                                this.play_queue(play_trks.clone(), 0);
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            ),
+    );
+
+    // Spacer untuk tempat toolbar filter melayang saat scroll_top == 0
+    scroll = scroll.child(div().flex_shrink_0().h(px(toolbar_spacer_h)));
+
+    // ─── Filter Toolbar Surface Card (Melayang di atas saat di-scroll) ───
+    let mut scope_group = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.soft)
+                .mr(px(2.0))
+                .child(if en { "Source" } else { "Sumber" }),
+        );
+    for &(sc, lbl) in scopes {
+        let active = app.browse_scope == sc;
+        scope_group = scope_group.child(
+            neu_pill(
+                SharedString::from(format!("bscope-{sc}")),
+                lbl,
+                active,
+                p,
+                neu,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.browse_scope = sc.to_string();
+                this.browse_page = 0;
+                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            })),
+        );
+    }
+
+    let right_group = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            neu_pill(
+                "btab-albums",
+                if en { "Albums" } else { "Album" },
+                app.browse_tab == "albums",
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.browse_tab = "albums".into();
+                this.browse_page = 0;
+                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            })),
+        )
+        .child(
+            neu_pill(
+                "btab-tracks",
+                if en { "Tracks" } else { "Lagu" },
+                app.browse_tab == "tracks",
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.browse_tab = "tracks".into();
+                this.browse_page = 0;
+                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            })),
+        )
+        .child(div().w(px(1.0)).h(px(20.0)).bg(p.border).mx(px(2.0)))
+        .child(dropdown_button(
+            app,
+            "browse-sort",
+            sort_label,
+            sort_options,
+            &app.browse_sort,
+            p,
+            neu,
+            |this, val| {
+                this.browse_sort = val;
+                this.browse_page = 0;
+                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+            },
+            cx,
+        ))
+        .child(
+            neu_pill(
+                "b-hires-only",
+                "Hi-Res Lossless",
+                app.browse_hi_res_only,
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.browse_hi_res_only = !this.browse_hi_res_only;
+                this.browse_page = 0;
+                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            })),
+        )
+        .child(
+            neu_pill(
+                "browse-queue-chip",
+                if en { "Queue" } else { "Antrean" },
+                app.queue_drawer_open,
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.queue_drawer_open = !this.queue_drawer_open;
+                cx.notify();
+            })),
+        );
+
+    let mut filter_bar = surface_card(p, neu)
+        .rounded(px(16.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(scope_group)
+        .child(right_group);
+    if is_pinned {
+        filter_bar = filter_bar
+            .bg(p.glass_strong)
+            .border_color(p.border_solid)
+            .shadow(p.neu_float());
+    }
+    let floating_toolbar = div()
+        .absolute()
+        .left(px(pad_x))
+        .right(px(pad_x))
+        .top(px(sticky_top))
+        .child(filter_bar);
+
+    let mut tracks_scrollbar: Option<AnyElement> = None;
+
+    if app.browse_tab == "albums" {
+        let albums = app.filtered_albums();
+        let total = albums.len();
+
+        if total == 0 {
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(p.soft)
+                    .child(tr("no_matching_albums", en)),
+            );
+        } else {
+            // Jumlah kolom & ukuran sampul 1:1 adaptif (bezel tipis + hover taktil!)
+            let cols = ((inner_w + 14.0) / 168.0).floor().clamp(3.0, 8.0) as u16;
+            let card_w = (inner_w - 14.0 * (cols.saturating_sub(1) as f32)) / (cols as f32);
+            let art_sz: f32 = (card_w - 16.0).clamp(96.0, 260.0);
+
+            let mut grid = div()
+                .flex_shrink_0()
+                .w_full()
+                .grid()
+                .grid_cols(cols)
+                .gap(px(14.0));
+            for (i, alb) in albums.iter().enumerate() {
+                let is_own_vault = alb.scope == "personal"
+                    && app.vault_tracks.iter().any(|t| track_matches_album(t, alb));
+                let is_pub_vault = alb.scope == "personal" && !is_own_vault;
+                let sub_col = if alb.scope == "personal" {
+                    p.vault
+                } else if alb.scope == "local" {
+                    p.accent
+                } else {
+                    p.soft
+                };
+                let spec_tail = if is_pub_vault {
+                    if en {
+                        "Public Vault".to_string()
+                    } else {
+                        "Vault Publik".to_string()
+                    }
+                } else if alb.scope == "personal" {
+                    "Vault".to_string()
+                } else if alb.scope == "local" {
+                    "Local".to_string()
+                } else if alb.year > 0 {
+                    alb.year.to_string()
+                } else {
+                    format!("{} tracks", alb.track_count)
+                };
+                grid = grid.child(render_album_card(
+                    app,
+                    "balb",
+                    i,
+                    alb,
+                    art_sz,
+                    format!("{} · {spec_tail}", alb.artist),
+                    sub_col,
+                    p,
+                    neu,
+                    cx,
+                ));
+            }
+            scroll = scroll.child(grid);
+        }
+    } else {
+        let tracks = all_filtered_tracks;
+        let total = tracks.len();
+
+        if total == 0 {
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(p.soft)
+                    .child(tr("no_matching_tracks", en)),
+            );
+        } else {
+            // Virtualisasi jendela baris: hanya merender baris yang terlihat + overscan,
+            // dan tanpa tracks.clone() per baris agar RAM & CPU tetap sangat rendah!
+            const ROW_H: f32 = 54.0;
+            const ROW_GAP: f32 = 4.0;
+            const ROW_STRIDE: f32 = ROW_H + ROW_GAP;
+            const OVERSCAN: usize = 6;
+
+            let list_top_y = header_rest_top + toolbar_spacer_h + 62.0;
+            let vp_h = (app.viewport_h - 104.0).max(360.0);
+            let list_scroll = (scroll_top - list_top_y).max(0.0);
+            let first_idx = ((list_scroll / ROW_STRIDE).floor() as usize)
+                .saturating_sub(OVERSCAN)
+                .min(total);
+            let vis_count = ((vp_h / ROW_STRIDE).ceil() as usize) + OVERSCAN * 2;
+            let end_idx = (first_idx + vis_count).min(total);
+            let top_pad_h = first_idx as f32 * ROW_STRIDE;
+            let bot_pad_h = (total.saturating_sub(end_idx)) as f32 * ROW_STRIDE;
+
+            let mut card = surface_card(p, neu)
+                .flex_shrink_0()
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(ROW_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(6.0))
+                        .pb(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .child(if en { "All Tracks" } else { "Semua Lagu" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.soft)
+                                .child(format!("{total} {}", tr("tracks", en))),
+                        ),
+                )
+                .child(hairline(p));
+
+            if top_pad_h > 0.5 {
+                card = card.child(div().flex_shrink_0().w_full().h(px(top_pad_h)));
+            }
+            for idx in first_idx..end_idx {
+                let trk = &tracks[idx];
+                card = card.child(render_browse_track_row(app, idx, trk, ROW_H, p, neu, cx));
+            }
+            if bot_pad_h > 0.5 {
+                card = card.child(div().flex_shrink_0().w_full().h(px(bot_pad_h)));
+            }
+            scroll = scroll.child(card);
+
+            // Scrollbar vertikal terlihat & bisa di-klik / drag di mode Tracks
+            let est_total_h = list_top_y + total as f32 * ROW_STRIDE + 140.0;
+            let max_scroll = f32::from(app.browse_scroll.max_offset().y)
+                .max((est_total_h - vp_h).max(0.0));
+            if max_scroll > 12.0 {
+                let bar_top = sticky_top + toolbar_spacer_h + 6.0;
+                let bar_bottom = 94.0_f32;
+                let bar_h = (app.viewport_h - 46.0 - bar_top - bar_bottom).max(120.0);
+                let ratio_vis = (vp_h / (vp_h + max_scroll)).clamp(0.06, 0.90);
+                let thumb_h = (bar_h * ratio_vis).clamp(38.0, bar_h);
+                let scroll_frac = (scroll_top / max_scroll).clamp(0.0, 1.0);
+                let thumb_top = (bar_h - thumb_h) * scroll_frac;
+                let sb_bounds = app.browse_scrollbar_bounds.clone();
+                let dragging = app.browse_scrollbar_dragging;
+                let sb_probe = canvas(
+                    move |bounds, _window, _cx| {
+                        sb_bounds.set(bounds);
+                    },
+                    move |_bounds, _, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0();
+
+                tracks_scrollbar = Some(
+                    div()
+                        .id("browse-tracks-scrollbar")
+                        .absolute()
+                        .right(px(6.0))
+                        .top(px(bar_top))
+                        .bottom(px(bar_bottom))
+                        .w(px(14.0))
+                        .flex()
+                        .justify_center()
+                        .cursor_pointer()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.browse_scrollbar_dragging = true;
+                                this.update_browse_scroll_from_y(ev.position.y);
+                                cx.notify();
+                            }),
+                        )
+                        .child(sb_probe)
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(6.0))
+                                .h_full()
+                                .rounded(px(999.0))
+                                .bg(p.low.opacity(0.65))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(thumb_top))
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(thumb_h))
+                                        .rounded(px(999.0))
+                                        .bg(p.accent.opacity(if dragging { 0.95 } else { 0.58 }))
+                                        .hover(|s| s.bg(p.accent.opacity(0.88))),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+
+    let mut outer = div()
+        .relative()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .child(scroll)
+        .child(floating_toolbar);
+    if let Some(sb) = tracks_scrollbar {
+        outer = outer.child(sb);
+    }
+    outer.into_any_element()
+}
+
+fn render_browse_track_row(
+    app: &mut BanksalApp,
+    index: usize,
+    track: &PlayerTrack,
+    row_h: f32,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let is_cur = app
+        .current_track()
+        .map(|c| c.id == track.id)
+        .unwrap_or(false);
+    let playing = app.is_playing();
+    let tick = app.tick_counter;
+    let is_fav = app.favorite_ids.contains(&track.id);
+    let is_cached = app.cached_ids.contains(&track.id);
+    let can_dl = app.is_download_permitted(track);
+    let cover = app.request_cover(&track.cover_hash);
+
+    let trk_fav = track.clone();
+    let trk_dl = track.clone();
+    let trk_info = track.clone();
+
+    let mut row = div()
+        .id(SharedString::from(format!("btrk-{index}-row")))
+        .flex_shrink_0()
+        .w_full()
+        .h(px(row_h))
+        .px(px(10.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(if is_cur {
+            p.accent_border
+        } else {
+            rgba(0x00000000).into()
+        })
+        .bg(if is_cur {
+            if neu {
+                p.lowest
+            } else {
+                p.accent_soft
+            }
+        } else {
+            rgba(0x00000000).into()
+        })
+        .hover(|s| s.bg(p.high).border_color(p.border_solid))
+        .flex()
+        .items_center()
+        .gap(px(10.0));
+    if is_cur && neu {
+        row = row.shadow(p.neu_recessed(px(4.5)));
+    }
+
+    row.child(
+        div()
+            .id(SharedString::from(format!("btrk-{index}")))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let list = this.filtered_tracks();
+                if index < list.len() {
+                    this.play_queue(list, index);
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .w(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if is_cur {
+                        equalizer_bars(playing, tick, p.accent).into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.placeholder)
+                            .child(format!("{}", index + 1))
+                            .into_any_element()
+                    }),
+            )
+            .child(cover_box(cover, 36.0, 8.0, p))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.5))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(if is_cur {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_cur { p.accent } else { p.ink })
+                            .truncate()
+                            .child(track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.soft)
+                            .truncate()
+                            .child(format!("{} · {}", track.artist, track.album)),
+                    ),
+            ),
+    )
+    .child(quality_badge(track, false, p))
+    .child(
+        div()
+            .w(px(42.0))
+            .text_size(px(11.5))
+            .text_color(p.soft)
+            .child(format_ms(track.duration_ms.max(0) as u64)),
+    )
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("btrk-{index}-fav")))
+                    .size(px(28.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.highest))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_favorite(trk_fav.clone());
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if is_fav { "favorite" } else { "favorite_border" },
+                        px(15.0),
+                        if is_fav { p.accent } else { p.soft },
+                    )),
+            )
+            .when(track.scope != "local", |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("btrk-{index}-dl")))
+                        .size(px(28.0))
+                        .rounded(px(999.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .when(can_dl || is_cached, |b| b.hover(|s| s.bg(p.highest)))
+                        .when(!can_dl && !is_cached, |b| b.opacity(0.35))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !is_cached {
+                                this.enqueue_download(trk_dl.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .child(icon(
+                            if is_cached {
+                                "offline_pin"
+                            } else if can_dl {
+                                "download"
+                            } else {
+                                "lock"
+                            },
+                            px(15.0),
+                            if is_cached { p.vault } else { p.soft },
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("btrk-{index}-info")))
+                    .size(px(28.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.highest))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.inspector_track = Some(trk_info.clone());
+                        cx.notify();
+                    }))
+                    .child(icon("info", px(15.0), p.soft)),
+            ),
+    )
+}
+
+// ─── Album Detail View (1:1 BrowseView.svelte N09) ───────────────────────────────
+
+pub fn render_album_detail(
+    app: &mut BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> AnyElement {
+    let en = app.is_english();
+    let Some(alb) = app.detail_album.clone() else {
+        return div()
+            .p(px(24.0))
+            .text_color(p.soft)
+            .child(tr("album_not_found", en))
+            .into_any_element();
+    };
+    let cov = app.request_cover(&alb.cover_hash);
+    let tracks = app.detail_tracks.clone();
+    let total_ms: u64 = tracks.iter().map(|t| t.duration_ms.max(0) as u64).sum();
+    let back_label = app.album_return_route.label(app.is_english());
+    let is_playing_alb = app.is_current_album(&alb.album, &alb.artist);
+    let playing = app.is_playing();
+    let tick = app.tick_counter;
+
+    let downloadable_count = tracks
+        .iter()
+        .filter(|t| app.is_download_permitted(t) && !app.cached_ids.contains(&t.id))
+        .count();
+    let all_blocked = !tracks.is_empty()
+        && alb.scope != "local"
+        && tracks
+            .iter()
+            .all(|t| !app.is_download_permitted(t) && !app.cached_ids.contains(&t.id));
+
+    let mut root = div()
+        .id("album-detail-scroll")
+        .flex_1()
+        .h_full()
+        .overflow_y_scroll()
+        .px(px(30.0))
+        .pt(px(24.0))
+        .pb(px(116.0))
+        .flex()
+        .flex_col()
+        .gap(px(20.0));
+
+    root = root.child(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id("alb-back-wrap")
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let target = this.album_return_route;
+                        this.navigate(target);
+                        cx.notify();
+                    }))
+                    .child(icon_btn("alb-back-ic", "chevron_left", 34.0, false, p, neu))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .child(back_label),
+                    ),
+            )
+            .child(badge_pill(
+                format!("{} {} · {}", tracks.len(), tr("tracks", en), format_ms(total_ms)),
+                "vault",
+                p,
+            )),
+    );
+
+    let trks_play = tracks.clone();
+    let trks_shuf = tracks.clone();
+    let trks_dl = tracks.clone();
+
+    root = root.child(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(24.0))
+            .child(
+                div()
+                    .relative()
+                    .child(cover_box(cov, 180.0, 20.0, p))
+                    .when(is_playing_alb, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(px(10.0))
+                                .bottom(px(10.0))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(9.0))
+                                .bg(p.accent)
+                                .child(equalizer_bars(playing, tick, p.on_primary)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.ink)
+                            .truncate()
+                            .child(alb.album.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(p.soft)
+                            .child(alb.artist.clone()),
+                    )
+                    .child({
+                        let pub_track = tracks
+                            .iter()
+                            .find(|t| t.is_public_vault())
+                            .or_else(|| {
+                                app.library_tracks
+                                    .iter()
+                                    .find(|t| t.is_public_vault() && track_matches_album(t, &alb))
+                            });
+                        let (scope_label, scope_variant) = if alb.scope == "local" {
+                            (tr("local_music", en).to_string(), "accent")
+                        } else if let Some(pt) = pub_track {
+                            let credit = pt.public_vault_credit();
+                            let lbl = if credit.is_empty() {
+                                if en {
+                                    "Public Vault".to_string()
+                                } else {
+                                    "Vault Publik".to_string()
+                                }
+                            } else if en {
+                                format!("Public Vault · {credit}")
+                            } else {
+                                format!("Vault Publik · {credit}")
+                            };
+                            (lbl, "vault")
+                        } else if alb.scope == "personal" {
+                            (tr("personal_vault", en).to_string(), "accent")
+                        } else {
+                            (tr("global_catalog", en).to_string(), "accent")
+                        };
+                        let quality_opt = if tracks.iter().any(|t| t.is_hi_res()) {
+                            Some("Hi-Res Lossless".to_string())
+                        } else if tracks.iter().any(|t| t.is_lossless()) {
+                            Some("Lossless".to_string())
+                        } else {
+                            tracks.first().map(|t| t.quality_label())
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(badge_pill(scope_label, scope_variant, p))
+                            .when_some(quality_opt, |el, ql| el.child(badge_pill(ql, "default", p)))
+                    })
+                    .child(
+                        div()
+                            .pt(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                primary_btn(
+                                    "alb-play-all",
+                                    format!("▶ {}", tr("play", en)),
+                                    p,
+                                    neu,
+                                )
+                                .when(tracks.is_empty(), |b| b.opacity(0.45))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !trks_play.is_empty() {
+                                        this.shuffle_on = false;
+                                        this.play_queue(trks_play.clone(), 0);
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                            .child(
+                                secondary_btn("alb-shuffle-all", tr("shuffle", en), false, p, neu)
+                                    .when(tracks.is_empty(), |b| b.opacity(0.45))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !trks_shuf.is_empty() {
+                                            this.shuffle_on = true;
+                                            this.play_queue(trks_shuf.clone(), 0);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .when(alb.scope != "local" && !tracks.is_empty(), |el| {
+                                el.child(
+                                    secondary_btn(
+                                        "alb-dl-all",
+                                        if all_blocked {
+                                            tr("stream_only", en).to_string()
+                                        } else if downloadable_count > 0 {
+                                            format!("Offline ({downloadable_count})")
+                                        } else {
+                                            tr("saved_offline", en).to_string()
+                                        },
+                                        false,
+                                        p,
+                                        neu,
+                                    )
+                                    .when(all_blocked, |b| b.opacity(0.45))
+                                    .when(!all_blocked && downloadable_count > 0, |b| {
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.enqueue_downloads(trks_dl.clone());
+                                            cx.notify();
+                                        }))
+                                    }),
+                                )
+                            }),
+                    ),
+            ),
+    );
+
+    let mut list_card = surface_card(p, neu)
+        .flex_shrink_0()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(6.0))
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.ink)
+                        .child(tr("track_list", en)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.soft)
+                        .child(format!("{} {}", tracks.len(), tr("tracks", en))),
+                ),
+        )
+        .child(hairline(p));
+
+    if app.detail_loading && tracks.is_empty() {
+        list_card = list_card.child(
+            div()
+                .p(px(20.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_color(p.soft)
+                .child(icon("refresh", px(16.0), p.accent))
+                .child(tr("loading_tracks", en)),
+        );
+    } else if tracks.is_empty() {
+        list_card = list_card.child(
+            div()
+                .p(px(20.0))
+                .text_color(p.soft)
+                .child(tr("no_album_tracks", en)),
+        );
+    } else {
+        for (i, trk) in tracks.iter().enumerate() {
+            list_card = list_card.child(render_track_row(
+                app,
+                SharedString::from(format!("alb-trk-{i}")),
+                i,
+                trk,
+                tracks.clone(),
+                p,
+                neu,
+                cx,
+            ));
+        }
+    }
+
+    root = root.child(list_card);
+    root.into_any_element()
+}

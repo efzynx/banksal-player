@@ -11,7 +11,3 @@ android/build/
 android/app/build/
 android/app/src/main/jniLibs/
 android/local.properties
-crates/banksal-desktop/frontend/node_modules/
-crates/banksal-desktop/frontend/.svelte-kit/
-crates/banksal-desktop/frontend/build/
-crates/banksal-desktop/gen/

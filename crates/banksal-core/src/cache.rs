@@ -69,11 +69,13 @@ impl LocalStore {
                  updated_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS cached_tracks (
-                 track_id TEXT PRIMARY KEY,
+                 account_id TEXT NOT NULL DEFAULT '',
+                 track_id TEXT NOT NULL,
                  track_json TEXT NOT NULL,
                  local_path TEXT NOT NULL,
                  size_bytes INTEGER NOT NULL,
-                 cached_at INTEGER NOT NULL
+                 cached_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, track_id)
              );
              CREATE TABLE IF NOT EXISTS cached_lyrics (
                  track_key TEXT PRIMARY KEY,
@@ -124,6 +126,8 @@ impl LocalStore {
             "ALTER TABLE playback_session ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT ''",
             [],
         );
+        // Migrasi aman `cached_tracks` lama (PK `track_id`) -> PK `(account_id, track_id)`.
+        migrate_cached_tracks_schema(&conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -238,8 +242,24 @@ impl LocalStore {
 
     /// Menyimpan file audio FLAC/ALAC ke folder `Music/banksal/` secara atomik dan mencatatnya di SQLite.
     pub fn store_cached_audio(&self, track: &PlayerTrack, bytes: &[u8]) -> Result<CachedTrackEntry> {
+        self.store_cached_audio_for("", track, bytes)
+    }
+
+    /// Varian per-akun untuk menyimpan audio offline tanpa mencampur unduhan antar akun.
+    pub fn store_cached_audio_for(
+        &self,
+        account_id: &str,
+        track: &PlayerTrack,
+        bytes: &[u8],
+    ) -> Result<CachedTrackEntry> {
+        let acct = account_id.trim();
         let ext = safe_audio_ext(&track.codec);
-        let file_stem = build_friendly_audio_stem(track);
+        let base_stem = build_friendly_audio_stem(track);
+        let file_stem = if acct.is_empty() {
+            base_stem
+        } else {
+            format!("{base_stem}-{}", account_cache_tag(acct))
+        };
         let _ = fs::create_dir_all(&self.cache_audio_dir);
         let target = self.cache_audio_dir.join(format!("{file_stem}.{ext}"));
         let tmp = self.cache_audio_dir.join(format!(".{file_stem}.{ext}.part"));
@@ -255,16 +275,51 @@ impl LocalStore {
         let track_json = serde_json::to_string(track)?;
         let conn = self.conn.lock().expect("lock store");
         conn.execute(
-            "INSERT INTO cached_tracks(track_id, track_json, local_path, size_bytes, cached_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(track_id) DO UPDATE SET
+            "INSERT INTO cached_tracks(account_id, track_id, track_json, local_path, size_bytes, cached_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, track_id) DO UPDATE SET
                track_json = excluded.track_json,
                local_path = excluded.local_path,
                size_bytes = excluded.size_bytes,
                cached_at = excluded.cached_at",
-            params![track.id, track_json, entry.local_path, entry.size_bytes, entry.cached_at],
+            params![
+                acct,
+                track.id,
+                track_json,
+                entry.local_path,
+                entry.size_bytes,
+                entry.cached_at
+            ],
         )?;
         Ok(entry)
+    }
+
+    /// Menetapkan baris unduhan legacy (`account_id = ''`) ke satu-satunya akun yang ada.
+    /// Pada instalasi multi-akun, baris legacy dibiarkan tidak diklaim agar tidak bocor ke akun lain.
+    pub fn claim_legacy_cached_tracks(&self, account_id: &str) -> Result<usize> {
+        let acct = account_id.trim();
+        if acct.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().expect("lock store");
+        let acct_count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))?;
+        if acct_count > 1 {
+            return Ok(0);
+        }
+        let changed = conn.execute(
+            "UPDATE OR IGNORE cached_tracks SET account_id = ?1 WHERE account_id = ''",
+            params![acct],
+        )?;
+        // Bersihkan sisa baris legacy yang bentrok dengan entri akun aktif.
+        conn.execute(
+            "DELETE FROM cached_tracks
+             WHERE account_id = '' AND EXISTS (
+                 SELECT 1 FROM cached_tracks c2
+                 WHERE c2.account_id = ?1 AND c2.track_id = cached_tracks.track_id
+             )",
+            params![acct],
+        )?;
+        Ok(changed)
     }
 
     /// Memperbarui path lokal berkas offline (mis. setelah Android MediaStore memindahkannya ke `Music/banksal/`).
@@ -281,8 +336,34 @@ impl LocalStore {
         let conn = self.conn.lock().expect("lock store");
         let path: Option<String> = conn
             .query_row(
-                "SELECT local_path FROM cached_tracks WHERE track_id = ?1",
+                "SELECT local_path FROM cached_tracks
+                 WHERE track_id = ?1
+                 ORDER BY (account_id = '') DESC, cached_at DESC
+                 LIMIT 1",
                 params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(p) = path {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Ok(Some(pb));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn get_cached_track_path_for(
+        &self,
+        account_id: &str,
+        track_id: &str,
+    ) -> Result<Option<PathBuf>> {
+        let acct = account_id.trim();
+        let conn = self.conn.lock().expect("lock store");
+        let path: Option<String> = conn
+            .query_row(
+                "SELECT local_path FROM cached_tracks WHERE account_id = ?1 AND track_id = ?2",
+                params![acct, track_id],
                 |r| r.get(0),
             )
             .optional()?;
@@ -314,19 +395,59 @@ impl LocalStore {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
+    pub fn list_cached_tracks_for(&self, account_id: &str) -> Result<Vec<CachedTrackEntry>> {
+        let acct = account_id.trim();
+        let conn = self.conn.lock().expect("lock store");
+        let mut stmt = conn.prepare(
+            "SELECT track_json, local_path, size_bytes, cached_at
+             FROM cached_tracks WHERE account_id = ?1 ORDER BY cached_at DESC",
+        )?;
+        let rows = stmt.query_map(params![acct], |r| {
+            let tj: String = r.get(0)?;
+            let track: PlayerTrack = serde_json::from_str(&tj).unwrap_or_default();
+            Ok(CachedTrackEntry {
+                track,
+                local_path: r.get(1)?,
+                size_bytes: r.get(2)?,
+                cached_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
     pub fn remove_cached_track(&self, track_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        let paths: Vec<String> = {
+            let mut stmt =
+                conn.prepare("SELECT local_path FROM cached_tracks WHERE track_id = ?1")?;
+            let rows: Vec<String> = stmt
+                .query_map(params![track_id], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+        conn.execute("DELETE FROM cached_tracks WHERE track_id = ?1", params![track_id])?;
+        remove_unreferenced_cache_files(&conn, paths);
+        Ok(())
+    }
+
+    pub fn remove_cached_track_for(&self, account_id: &str, track_id: &str) -> Result<()> {
+        let acct = account_id.trim();
         let conn = self.conn.lock().expect("lock store");
         let path: Option<String> = conn
             .query_row(
-                "SELECT local_path FROM cached_tracks WHERE track_id = ?1",
-                params![track_id],
+                "SELECT local_path FROM cached_tracks WHERE account_id = ?1 AND track_id = ?2",
+                params![acct, track_id],
                 |r| r.get(0),
             )
             .optional()?;
+        conn.execute(
+            "DELETE FROM cached_tracks WHERE account_id = ?1 AND track_id = ?2",
+            params![acct, track_id],
+        )?;
         if let Some(p) = path {
-            let _ = fs::remove_file(p);
+            remove_unreferenced_cache_files(&conn, vec![p]);
         }
-        conn.execute("DELETE FROM cached_tracks WHERE track_id = ?1", params![track_id])?;
         Ok(())
     }
 
@@ -435,11 +556,42 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn clear_audio_cache_for(&self, account_id: &str) -> Result<()> {
+        let acct = account_id.trim();
+        let conn = self.conn.lock().expect("lock store");
+        let paths: Vec<String> = {
+            let mut stmt =
+                conn.prepare("SELECT local_path FROM cached_tracks WHERE account_id = ?1")?;
+            let rows: Vec<String> = stmt
+                .query_map(params![acct], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+        conn.execute(
+            "DELETE FROM cached_tracks WHERE account_id = ?1",
+            params![acct],
+        )?;
+        remove_unreferenced_cache_files(&conn, paths);
+        Ok(())
+    }
+
     pub fn cache_total_bytes(&self) -> Result<(usize, i64)> {
         let conn = self.conn.lock().expect("lock store");
         let (cnt, sum): (i64, i64) = conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM cached_tracks",
             [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((cnt.max(0) as usize, sum))
+    }
+
+    pub fn cache_total_bytes_for(&self, account_id: &str) -> Result<(usize, i64)> {
+        let acct = account_id.trim();
+        let conn = self.conn.lock().expect("lock store");
+        let (cnt, sum): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM cached_tracks WHERE account_id = ?1",
+            params![acct],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok((cnt.max(0) as usize, sum))
@@ -838,6 +990,63 @@ fn safe_audio_ext(codec: &str) -> &'static str {
     }
 }
 
+fn account_cache_tag(account_id: &str) -> String {
+    // FNV-1a 64-bit deterministik agar berkas unduhan dua akun untuk track yang sama tidak saling menimpa.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in account_id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("a{hash:08x}")
+}
+
+fn migrate_cached_tracks_schema(conn: &Connection) -> Result<()> {
+    let has_account_id: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(cached_tracks)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        cols.iter().any(|c| c == "account_id")
+    };
+    if has_account_id {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "BEGIN;
+         ALTER TABLE cached_tracks RENAME TO cached_tracks_legacy;
+         CREATE TABLE cached_tracks (
+             account_id TEXT NOT NULL DEFAULT '',
+             track_id TEXT NOT NULL,
+             track_json TEXT NOT NULL,
+             local_path TEXT NOT NULL,
+             size_bytes INTEGER NOT NULL,
+             cached_at INTEGER NOT NULL,
+             PRIMARY KEY (account_id, track_id)
+         );
+         INSERT OR IGNORE INTO cached_tracks(account_id, track_id, track_json, local_path, size_bytes, cached_at)
+         SELECT '', track_id, track_json, local_path, size_bytes, cached_at FROM cached_tracks_legacy;
+         DROP TABLE cached_tracks_legacy;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+fn remove_unreferenced_cache_files(conn: &Connection, paths: Vec<String>) {
+    for p in paths {
+        let refs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM cached_tracks WHERE local_path = ?1",
+                params![p],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        if refs == 0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
 fn now_epoch() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1024,6 +1233,93 @@ mod tests {
         assert!(store.get_track_progress("akun-a", "k5").unwrap().is_none());
         assert!(store.load_playback_session("akun-b").unwrap().is_some());
         assert!(store.get_track_progress("akun-b", "t1").unwrap().is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_tracks_account_isolation_and_legacy_migration() {
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let legacy_audio = dir.join("legacy.flac");
+        fs::write(&legacy_audio, b"fLaC-old").unwrap();
+
+        // Simulasikan database lama sebelum kolom `account_id` ada.
+        {
+            let conn = Connection::open(dir.join("player.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE cached_tracks (
+                     track_id TEXT PRIMARY KEY,
+                     track_json TEXT NOT NULL,
+                     local_path TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     cached_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE accounts (
+                     id TEXT PRIMARY KEY,
+                     server_url TEXT NOT NULL,
+                     username TEXT NOT NULL,
+                     tier TEXT NOT NULL DEFAULT 'free',
+                     token TEXT NOT NULL,
+                     token_hint TEXT NOT NULL,
+                     active INTEGER NOT NULL DEFAULT 0,
+                     updated_at INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+            let trk_json = serde_json::to_string(&PlayerTrack {
+                id: "legacy-1".into(),
+                title: "Legacy".into(),
+                codec: "flac".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cached_tracks(track_id, track_json, local_path, size_bytes, cached_at)
+                 VALUES ('legacy-1', ?1, ?2, 8, 100)",
+                params![trk_json, legacy_audio.display().to_string()],
+            )
+            .unwrap();
+        }
+
+        let store = LocalStore::open_in(&dir).unwrap();
+        store
+            .upsert_account(
+                SavedAccount {
+                    id: "srv::alice".into(),
+                    server_url: "https://example.test".into(),
+                    username: "alice".into(),
+                    tier: "free".into(),
+                    token: "tok-a".into(),
+                    token_hint: "tok".into(),
+                    active: true,
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(store.claim_legacy_cached_tracks("srv::alice").unwrap(), 1);
+        assert!(store.get_cached_track_path_for("srv::alice", "legacy-1").unwrap().is_some());
+        assert!(store.get_cached_track_path_for("srv::bob", "legacy-1").unwrap().is_none());
+
+        let shared = PlayerTrack {
+            id: "shared-1".into(),
+            title: "Same Track".into(),
+            artist: "Artis".into(),
+            codec: "flac".into(),
+            ..Default::default()
+        };
+        store.store_cached_audio_for("srv::alice", &shared, b"alice-bytes").unwrap();
+        store.store_cached_audio_for("srv::bob", &shared, b"bob-bytes-longer").unwrap();
+        let pa = store.get_cached_track_path_for("srv::alice", "shared-1").unwrap().unwrap();
+        let pb = store.get_cached_track_path_for("srv::bob", "shared-1").unwrap().unwrap();
+        assert_ne!(pa, pb);
+        assert_eq!(store.cache_total_bytes_for("srv::alice").unwrap(), (2, 19));
+        assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));
+
+        store.clear_audio_cache_for("srv::alice").unwrap();
+        assert_eq!(store.cache_total_bytes_for("srv::alice").unwrap(), (0, 0));
+        assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));
+        assert!(pb.is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

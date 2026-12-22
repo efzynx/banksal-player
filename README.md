@@ -1,11 +1,11 @@
-# BANKSAL Player (Desktop Rust + Slint & Android Kotlin Compose + Rust Core)
+# BANKSAL Player (Desktop Rust + GPUI & Android Kotlin Compose + Rust Core)
 
-Klien pemutar audio Hi-Res Lossless resmi untuk server [BANKSAL v2](https://github.com/efzynx/BANKSAL), ditenagai mesin audio lossless Rust (`banksal-core`: `symphonia` + `cpal` + USB-OTG Direct UAC1/UAC2 + `oboe`/AAudio + `rusqlite`) dengan UI Desktop **Slint** dan UI Android Native **Kotlin Jetpack Compose (Material 3)**.
+Klien pemutar audio Hi-Res Lossless resmi untuk server [BANKSAL v2](https://github.com/efzynx/BANKSAL), ditenagai mesin audio lossless Rust (`banksal-core`: `symphonia` + `cpal` + USB-OTG Direct UAC1/UAC2 + `oboe`/AAudio + `rusqlite`) dengan UI Desktop native **GPUI** dan UI Android Native **Kotlin Jetpack Compose (Material 3)**.
 
 ## Struktur Workspace
 
 - [`crates/banksal-core`](crates/banksal-core) — Pustaka inti lintas platform: klien REST OpenAPI (`/api/v1/*`), mesin pemutar lossless `symphonia` + `cpal` / Pure Rust USB-OTG UAC1/UAC2 Bit-Perfect + `oboe` AAudio, pemindai musik lokal, serta cache offline FLAC + multi-akun SQLite.
-- [`crates/banksal-desktop`](crates/banksal-desktop) — Aplikasi Desktop Native (`Linux`, `Windows`) dengan UI Slint *Tactile Retro-Modern Hi-Fi* (*Spatial Rail*, *Turntable Main Player*, *Setelan Audio & Tema*, *Profil & Switch Akun*).
+- [`crates/banksal-desktop`](crates/banksal-desktop) — Aplikasi Desktop Native (`Linux`, `Windows`) dengan UI GPUI *Tactile Retro-Modern Hi-Fi* (*Spatial Rail*, *Turntable Main Player*, *Setelan Audio & Tema*, *Profil & Switch Akun*).
 - [`crates/banksal-mobile-ffi`](crates/banksal-mobile-ffi) — Bridge JNI (`libbanksal_mobile_ffi.so`) yang mengekspor seluruh mesin `banksal-core` ke Android secara langsung.
 - [`android/`](android) — Aplikasi Android Native (`Kotlin` + `Jetpack Compose` + `MediaSessionCompat` + `Coil`, `arm64-v8a`) dengan UI *Click-Wheel*, Apple Music-style lirik tersinkron, Audio Pipeline overlay, pemilih folder SAF, dan dukungan background service + notifikasi media.
 - [`docs/phases/`](docs/phases) — Panduan dan checklist per fase build Desktop & Android Mobile.

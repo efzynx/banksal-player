@@ -276,13 +276,57 @@ impl PlayerTrack {
         parts.join(" · ")
     }
 
+    /// `true` bila track berasal dari Vault Pribadi yang dibagikan ke katalog publik.
+    pub fn is_public_vault(&self) -> bool {
+        self.scope == "personal"
+            && matches!(
+                self.visibility.trim().to_ascii_lowercase().as_str(),
+                "public_stream" | "public_download"
+            )
+    }
+
+    /// Kredit pemilik untuk track Vault publik (mis. `"ADMIN (@owner)"` atau `"@owner"`).
+    pub fn public_vault_credit(&self) -> String {
+        if !self.is_public_vault() {
+            return String::new();
+        }
+        let display = self.owner_display.trim();
+        let username = self.owner_username.trim();
+        if !display.is_empty() && !username.is_empty() && !display.eq_ignore_ascii_case(username) {
+            format!("{display} (@{username})")
+        } else if !username.is_empty() {
+            format!("@{username}")
+        } else if !display.is_empty() {
+            display.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Mengembalikan `true` hanya untuk codec lossless terverifikasi.
+    /// Jika `codec` kosong pada kontainer `m4a`/`mp4` (yang bisa berisi AAC lossy maupun ALAC
+    /// lossless), hanya anggap lossless bila metadata `quality` secara eksplisit menyatakan
+    /// lossless — jangan pernah cocokkan `"HIGH"` atau substring `"hi"`.
     pub fn is_lossless(&self) -> bool {
         let c = self.codec.trim().to_ascii_lowercase();
-        c.is_empty()
-            || matches!(
-                c.as_str(),
-                "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
-            )
+        if c.is_empty() {
+            let ct = self.container.trim().to_ascii_lowercase();
+            if matches!(ct.as_str(), "m4a" | "mp4") {
+                let q = self.quality.trim().to_ascii_lowercase();
+                return matches!(
+                    q.as_str(),
+                    "lossless" | "hi-res" | "hi_res" | "hi-res lossless" | "hi_res_lossless"
+                );
+            }
+            return !matches!(
+                ct.as_str(),
+                "mp3" | "aac" | "opus" | "ogg" | "vorbis" | "wma" | "webm"
+            );
+        }
+        matches!(
+            c.as_str(),
+            "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+        )
     }
 
     /// Hi-Res Lossless bila bit depth > 16 atau sample rate > 48 kHz pada codec lossless.
@@ -296,8 +340,12 @@ impl PlayerTrack {
             "Hi-Res Lossless".to_string()
         } else if self.is_lossless() {
             "Lossless".to_string()
+        } else if !self.codec.trim().is_empty() {
+            self.codec.trim().to_uppercase()
+        } else if !self.container.trim().is_empty() {
+            self.container.trim().to_uppercase()
         } else {
-            self.codec.to_uppercase()
+            "Audio".to_string()
         }
     }
 
@@ -616,6 +664,34 @@ pub struct AppSettings {
     pub stream_cache_max_mb: u32,
     /// Aktifkan cache streaming sementara berbasis chunk.
     pub stream_cache_enabled: bool,
+    /// Skala ukuran piringan turntable di Main Player (70–160%).
+    #[serde(default = "default_turntable_scale_pct")]
+    pub turntable_scale_pct: u32,
+    /// Skala ukuran teks judul/artis di Main Player (75–150%).
+    #[serde(default = "default_player_text_scale_pct")]
+    pub player_text_scale_pct: u32,
+    /// Intensitas glow pada lirik aktif (0–150%).
+    #[serde(default = "default_lyric_glow_pct")]
+    pub lyric_glow_pct: u32,
+    /// Intensitas blur pada lirik tidak aktif (0–100%).
+    #[serde(default = "default_lyric_blur_pct")]
+    pub lyric_blur_pct: u32,
+}
+
+fn default_turntable_scale_pct() -> u32 {
+    100
+}
+
+fn default_player_text_scale_pct() -> u32 {
+    100
+}
+
+fn default_lyric_glow_pct() -> u32 {
+    100
+}
+
+fn default_lyric_blur_pct() -> u32 {
+    55
 }
 
 impl Default for AppSettings {
@@ -674,6 +750,10 @@ impl Default for AppSettings {
             stream_prefetch_secs: 6,
             stream_cache_max_mb: 512,
             stream_cache_enabled: true,
+            turntable_scale_pct: default_turntable_scale_pct(),
+            player_text_scale_pct: default_player_text_scale_pct(),
+            lyric_glow_pct: default_lyric_glow_pct(),
+            lyric_blur_pct: default_lyric_blur_pct(),
         }
     }
 }
@@ -912,5 +992,114 @@ mod tests {
         assert_eq!(hires.quality_label(), "Hi-Res Lossless");
         assert_eq!(hires.sample_format_text(), "24-bit / 96 kHz");
         assert_eq!(hires.bitrate_text(), "2000 kbps");
+
+        for lossy_codec in ["mp3", "aac", "mp4", "m4a", "opus", "ogg"] {
+            let lossy = PlayerTrack {
+                codec: lossy_codec.into(),
+                quality: "HIGH".into(),
+                bit_depth: 24,
+                sample_rate: 96_000,
+                ..Default::default()
+            };
+            assert!(!lossy.is_lossless(), "{lossy_codec} must not be lossless");
+            assert!(!lossy.is_hi_res(), "{lossy_codec} must not be hi-res");
+            assert_eq!(lossy.quality_label(), lossy_codec.to_uppercase());
+        }
+
+        let empty_lossy_container = PlayerTrack {
+            codec: String::new(),
+            container: "mp3".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(!empty_lossy_container.is_lossless());
+        assert!(!empty_lossy_container.is_hi_res());
+        assert_eq!(empty_lossy_container.quality_label(), "MP3");
+
+        // Kontainer M4A dengan codec ALAC terdeteksi -> Lossless / Hi-Res Lossless.
+        let alac_m4a = PlayerTrack {
+            codec: "alac".into(),
+            container: "m4a".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(alac_m4a.is_lossless());
+        assert!(alac_m4a.is_hi_res());
+        assert_eq!(alac_m4a.quality_label(), "Hi-Res Lossless");
+
+        // Kontainer M4A tanpa codec tapi metadata kualitas eksplisit LOSSLESS (mis. ALAC server).
+        let missing_codec_alac = PlayerTrack {
+            codec: String::new(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 16,
+            sample_rate: 44_100,
+            ..Default::default()
+        };
+        assert!(missing_codec_alac.is_lossless());
+        assert!(!missing_codec_alac.is_hi_res());
+        assert_eq!(missing_codec_alac.quality_label(), "Lossless");
+
+        let missing_codec_alac_hires = PlayerTrack {
+            codec: String::new(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(missing_codec_alac_hires.is_lossless());
+        assert!(missing_codec_alac_hires.is_hi_res());
+        assert_eq!(missing_codec_alac_hires.quality_label(), "Hi-Res Lossless");
+
+        // Kontainer M4A tanpa codec dengan quality HIGH atau kosong tetap TIDAK dianggap lossless.
+        for q in ["", "HIGH", "standard"] {
+            let ambiguous_m4a = PlayerTrack {
+                codec: String::new(),
+                container: "m4a".into(),
+                quality: q.into(),
+                bit_depth: 24,
+                sample_rate: 96_000,
+                ..Default::default()
+            };
+            assert!(!ambiguous_m4a.is_lossless(), "m4a with quality={q:?} must not be lossless");
+            assert!(!ambiguous_m4a.is_hi_res());
+            assert_eq!(ambiguous_m4a.quality_label(), "M4A");
+        }
+
+        // Codec lossy eksplisit (aac) tetap lossy meskipun quality tertulis LOSSLESS.
+        let explicit_aac = PlayerTrack {
+            codec: "aac".into(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(!explicit_aac.is_lossless());
+        assert!(!explicit_aac.is_hi_res());
+        assert_eq!(explicit_aac.quality_label(), "AAC");
+
+        // Klasifikasi dan kredit Vault Publik.
+        let pub_vault = PlayerTrack {
+            scope: "personal".into(),
+            visibility: "public_stream".into(),
+            owner_display: "ADMIN".into(),
+            owner_username: "owner".into(),
+            ..Default::default()
+        };
+        assert!(pub_vault.is_public_vault());
+        assert_eq!(pub_vault.public_vault_credit(), "ADMIN (@owner)");
+
+        let priv_vault = PlayerTrack {
+            scope: "personal".into(),
+            visibility: "private".into(),
+            owner_username: "owner".into(),
+            ..Default::default()
+        };
+        assert!(!priv_vault.is_public_vault());
+        assert!(priv_vault.public_vault_credit().is_empty());
     }
 }
