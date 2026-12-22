@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,13 +69,13 @@ fun BanksalCard(
 ) {
     val c = BanksalTheme.colors
     if (BanksalTheme.isNeumorphism) {
-        val topBg = if (backgroundColor == c.surface) c.surface else backgroundColor
-        val bottomBg = if (backgroundColor == c.surface) c.low else backgroundColor
+        val topBg = if (backgroundColor == c.surface) (if (c.isDark) c.base else c.surface) else backgroundColor
+        val bottomBg = if (backgroundColor == c.surface) (if (c.isDark) c.surface else c.low) else backgroundColor
         Box(
             modifier = modifier
                 .neuRaised(
                     cornerRadius = radius,
-                    elevation = (elevation + 4.5.dp).coerceIn(6.5.dp, 10.dp),
+                    elevation = (elevation + 3.5.dp).coerceIn(5.5.dp, 8.dp),
                     topColor = topBg,
                     bottomColor = bottomBg,
                     shadowColor = c.neuRaiseShadow,
@@ -111,29 +112,30 @@ fun PillChip(
     val c = BanksalTheme.colors
     val neu = BanksalTheme.isNeumorphism
     val bg = if (active) {
-        if (neu) c.lowest else activeColor.copy(alpha = 0.18f)
+        if (neu) (if (c.isDark) c.low else c.lowest) else activeColor.copy(alpha = 0.18f)
     } else {
         c.base
     }
-    val border = if (active) activeColor.copy(alpha = if (neu) 0.80f else 0.65f) else c.border
+    val border = if (active) activeColor.copy(alpha = if (neu) 0.65f else 0.65f) else c.border
     val txt = if (active) activeColor else c.soft
     val shape = RoundedCornerShape(12.dp)
     val surfaceMod = if (neu) {
         if (active) {
             Modifier.neuRecessed(
                 cornerRadius = 12.dp,
-                depth = 5.5.dp,
+                depth = 4.2.dp,
                 backgroundColor = bg,
+                tintOverlay = activeColor.copy(alpha = if (c.isDark) 0.08f else 0.06f),
                 shadowColor = c.neuRecessShadow,
                 highlightColor = c.neuRecessHighlight,
                 borderColor = border,
-                borderWidth = 1.4.dp,
+                borderWidth = 1.25.dp,
             )
         } else {
             Modifier.neuRaised(
                 cornerRadius = 12.dp,
-                elevation = 5.5.dp,
-                topColor = c.highest,
+                elevation = 4.5.dp,
+                topColor = if (c.isDark) c.high else c.highest,
                 bottomColor = c.base,
                 shadowColor = c.neuRaiseShadow,
                 highlightColor = c.neuRaiseHighlight,
@@ -205,7 +207,7 @@ fun RoundIconButton(
     val surfaceMod = if (neu) {
         when {
             primary -> Modifier.neuPrimary(
-                elevation = 6.5.dp,
+                elevation = 5.5.dp,
                 accentColor = c.accent,
                 primaryColor = c.primary,
                 shadowColor = c.neuRaiseShadow,
@@ -213,17 +215,18 @@ fun RoundIconButton(
                 isCircle = true,
             )
             active -> Modifier.neuRecessed(
-                depth = 5.5.dp,
-                backgroundColor = bg,
+                depth = 4.2.dp,
+                backgroundColor = if (c.isDark) c.low else c.lowest,
+                tintOverlay = c.accent.copy(alpha = if (c.isDark) 0.08f else 0.06f),
                 shadowColor = c.neuRecessShadow,
                 highlightColor = c.neuRecessHighlight,
                 borderColor = border,
-                borderWidth = 1.4.dp,
+                borderWidth = 1.25.dp,
                 isCircle = true,
             )
             else -> Modifier.neuRaised(
-                elevation = 6.dp,
-                topColor = c.highest,
+                elevation = 5.dp,
+                topColor = if (c.isDark) c.high else c.highest,
                 bottomColor = c.base,
                 shadowColor = c.neuRaiseShadow,
                 highlightColor = c.neuRaiseHighlight,
@@ -493,7 +496,9 @@ fun SettingsCategoryRow(
                     .size(38.dp)
                     .neuRecessed(
                         cornerRadius = 12.dp,
-                        backgroundColor = if (badgeActive) c.vaultSoft else c.lowest,
+                        depth = 3.2.dp,
+                        backgroundColor = if (badgeActive) c.vaultSoft else (if (c.isDark) c.base else c.lowest),
+                        tintOverlay = if (badgeActive) c.vault.copy(alpha = 0.06f) else Color.Transparent,
                         shadowColor = c.neuRecessShadow,
                         highlightColor = c.neuRecessHighlight,
                         borderColor = if (badgeActive) c.vaultBorder else c.border,
@@ -792,7 +797,7 @@ fun BanksalActionButton(
             .height(height)
             .then(surfaceMod)
             .clip(shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
@@ -840,19 +845,20 @@ fun BanksalSelectableTile(
         if (selected) {
             Modifier.neuRecessed(
                 cornerRadius = cornerRadius,
-                depth = 6.dp,
-                backgroundColor = c.lowest,
+                depth = 4.5.dp,
+                backgroundColor = if (c.isDark) c.low else c.lowest,
+                tintOverlay = activeBorderColor.copy(alpha = if (c.isDark) 0.07f else 0.06f),
                 shadowColor = c.neuRecessShadow,
                 highlightColor = c.neuRecessHighlight,
                 borderColor = activeBorderColor,
-                borderWidth = 1.6.dp,
+                borderWidth = 1.35.dp,
             )
         } else {
             Modifier.neuRaised(
                 cornerRadius = cornerRadius,
-                elevation = 5.5.dp,
-                topColor = c.highest,
-                bottomColor = c.low,
+                elevation = 4.5.dp,
+                topColor = if (c.isDark) c.high else c.highest,
+                bottomColor = if (c.isDark) c.surface else c.low,
                 shadowColor = c.neuRaiseShadow,
                 highlightColor = c.neuRaiseHighlight,
                 rimColor = c.neuRim,
@@ -875,5 +881,67 @@ fun BanksalSelectableTile(
             .clickable(onClick = onClick),
     ) {
         content()
+    }
+}
+
+/**
+ * Tactile track row card that matches Desktop's recessed/inset active track treatment
+ * when playing (`neuRecessed` + subtle warm accent wash + crisp accent hairline border).
+ */
+@Composable
+fun BanksalTrackCard(
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    radius: Dp = 14.dp,
+    nestedInCard: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val neu = BanksalTheme.isNeumorphism
+    val shape = RoundedCornerShape(radius)
+    if (neu && isActive) {
+        Box(
+            modifier = modifier
+                .neuRecessed(
+                    cornerRadius = radius,
+                    depth = 4.2.dp,
+                    backgroundColor = if (c.isDark) c.low else c.lowest,
+                    tintOverlay = c.accent.copy(alpha = if (c.isDark) 0.075f else 0.07f),
+                    shadowColor = c.neuRecessShadow,
+                    highlightColor = c.neuRecessHighlight,
+                    borderColor = c.accentBorder,
+                    borderWidth = 1.25.dp,
+                )
+                .clip(shape)
+                .clickable(onClick = onClick),
+        ) {
+            content()
+        }
+    } else if (nestedInCard) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(if (isActive) c.accentSoft else Color.Transparent)
+                .border(
+                    width = if (isActive) 1.4.dp else 0.dp,
+                    color = if (isActive) c.accent else Color.Transparent,
+                    shape = shape,
+                )
+                .clickable(onClick = onClick),
+        ) {
+            content()
+        }
+    } else {
+        BanksalCard(
+            modifier = modifier.clickable(onClick = onClick),
+            radius = radius,
+            backgroundColor = c.surface,
+            borderColor = if (isActive) c.accent else c.border,
+            borderWidth = if (isActive) 1.5.dp else 1.dp,
+            elevation = 1.dp,
+        ) {
+            content()
+        }
     }
 }

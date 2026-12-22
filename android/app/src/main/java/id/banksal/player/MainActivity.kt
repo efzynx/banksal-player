@@ -1364,9 +1364,9 @@ private fun FloatingMiniPlayer(
                 .fillMaxWidth()
                 .neuRaised(
                     cornerRadius = 18.dp,
-                    elevation = 9.dp,
-                    topColor = c.highest,
-                    bottomColor = c.low,
+                    elevation = 7.5.dp,
+                    topColor = if (c.isDark) c.base else c.highest,
+                    bottomColor = if (c.isDark) c.surface else c.low,
                     shadowColor = c.neuRaiseShadow,
                     highlightColor = c.neuRaiseHighlight,
                     rimColor = c.neuRim,
@@ -1445,9 +1445,9 @@ private fun FloatingBottomDock(
                 .fillMaxWidth()
                 .neuRaised(
                     cornerRadius = 22.dp,
-                    elevation = 10.dp,
-                    topColor = c.highest,
-                    bottomColor = c.low,
+                    elevation = 8.dp,
+                    topColor = if (c.isDark) c.base else c.highest,
+                    bottomColor = if (c.isDark) c.surface else c.low,
                     shadowColor = c.neuRaiseShadow,
                     highlightColor = c.neuRaiseHighlight,
                     rimColor = c.neuRim,
@@ -1486,12 +1486,13 @@ private fun DockKeycapItem(
             .height(44.dp)
             .neuRecessed(
                 cornerRadius = 15.dp,
-                depth = 5.5.dp,
-                backgroundColor = c.lowest,
+                depth = 4.dp,
+                backgroundColor = if (c.isDark) c.low else c.lowest,
+                tintOverlay = c.accent.copy(alpha = if (c.isDark) 0.08f else 0.06f),
                 shadowColor = c.neuRecessShadow,
                 highlightColor = c.neuRecessHighlight,
                 borderColor = c.accentBorder,
-                borderWidth = 1.4.dp,
+                borderWidth = 1.2.dp,
             )
             .clip(RoundedCornerShape(15.dp))
             .clickable(onClick = onClick)

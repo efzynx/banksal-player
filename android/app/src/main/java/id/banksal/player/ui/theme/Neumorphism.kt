@@ -23,13 +23,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Bold tactile Figcraft v2 Neumorphism modifier (raised / extruded surface).
- * Casts dual directional shadows (deep bottom-right drop + crisp top-left lift)
- * plus a convex surface gradient and dual specular/shade inner bevels.
+ * Tactile Figcraft v2 Neumorphism modifier (raised / extruded surface).
+ * Mirrors Desktop's soft-tactile matte Hi-Fi lighting: balanced directional drop +
+ * subtle top-left lift with contained blur spread so scroll boundaries don't hard-clip.
  */
 fun Modifier.neuRaised(
     cornerRadius: Dp = 20.dp,
-    elevation: Dp = 6.dp,
+    elevation: Dp = 5.5.dp,
     topColor: Color,
     bottomColor: Color,
     shadowColor: Color,
@@ -41,9 +41,11 @@ fun Modifier.neuRaised(
 ): Modifier = this.drawWithCache {
     val radiusPx = if (isCircle) size.minDimension / 2f else cornerRadius.toPx()
     val elevPx = elevation.toPx()
-    val blurPx = (elevPx * 1.95f).coerceAtLeast(10f)
-    val darkOffset = elevPx * 0.78f
-    val lightOffset = -elevPx * 0.62f
+    // Keep blur & highlight offset tight enough that adjacent cards & scroll edges stay crisp
+    val darkBlurPx = (elevPx * 1.65f).coerceIn(6f, 18.dp.toPx())
+    val lightBlurPx = (elevPx * 1.25f).coerceIn(5f, 12.dp.toPx())
+    val darkOffset = elevPx * 0.68f
+    val lightOffset = -elevPx * 0.44f
     val rectF = RectF(0f, 0f, size.width, size.height)
     val useShadowLayer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
@@ -51,7 +53,7 @@ fun Modifier.neuRaised(
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = bottomColor.toArgb()
             style = Paint.Style.FILL
-            setShadowLayer(blurPx, darkOffset, darkOffset, shadowColor.toArgb())
+            setShadowLayer(darkBlurPx, darkOffset, darkOffset, shadowColor.toArgb())
         }
     } else null
 
@@ -59,20 +61,20 @@ fun Modifier.neuRaised(
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = topColor.toArgb()
             style = Paint.Style.FILL
-            setShadowLayer(blurPx * 0.85f, lightOffset, lightOffset, highlightColor.toArgb())
+            setShadowLayer(lightBlurPx, lightOffset, lightOffset, highlightColor.toArgb())
         }
     } else null
 
-    // Secondary tight ambient shadow directly beneath the bottom-right lip for crisp physical thickness
+    // Secondary tight contact shadow directly under bottom-right lip for tactile depth
     val lipPaint = if (useShadowLayer) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = bottomColor.toArgb()
             style = Paint.Style.FILL
             setShadowLayer(
-                (elevPx * 0.65f).coerceAtLeast(3f),
-                darkOffset * 0.42f,
-                darkOffset * 0.50f,
-                shadowColor.copy(alpha = (shadowColor.alpha * 0.72f).coerceAtMost(0.95f)).toArgb(),
+                (elevPx * 0.52f).coerceAtLeast(2.5f),
+                darkOffset * 0.36f,
+                darkOffset * 0.44f,
+                shadowColor.copy(alpha = (shadowColor.alpha * 0.62f).coerceAtMost(0.85f)).toArgb(),
             )
         }
     } else null
@@ -85,11 +87,11 @@ fun Modifier.neuRaised(
     val rimBrush = Brush.linearGradient(
         colors = listOf(rimColor, Color.Transparent),
         start = Offset.Zero,
-        end = Offset(size.width * 0.68f, size.height * 0.68f),
+        end = Offset(size.width * 0.65f, size.height * 0.65f),
     )
     val shadeBevelBrush = Brush.linearGradient(
-        colors = listOf(Color.Transparent, shadowColor.copy(alpha = (shadowColor.alpha * 0.36f).coerceAtMost(0.45f))),
-        start = Offset(size.width * 0.38f, size.height * 0.38f),
+        colors = listOf(Color.Transparent, shadowColor.copy(alpha = (shadowColor.alpha * 0.28f).coerceAtMost(0.32f))),
+        start = Offset(size.width * 0.42f, size.height * 0.42f),
         end = Offset(size.width, size.height),
     )
     val inset = borderWidth.toPx().coerceAtLeast(1.dp.toPx())
@@ -99,8 +101,8 @@ fun Modifier.neuRaised(
     )
     val innerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f), (radiusPx - inset).coerceAtLeast(0f))
     val outerRadius = CornerRadius(radiusPx, radiusPx)
-    val rimStroke = Stroke(width = 1.35.dp.toPx())
-    val shadeStroke = Stroke(width = 1.1.dp.toPx())
+    val rimStroke = Stroke(width = 1.15.dp.toPx())
+    val shadeStroke = Stroke(width = 0.95.dp.toPx())
     val borderStroke = if (borderColor.alpha > 0f && borderWidth > 0.dp) Stroke(width = borderWidth.toPx()) else null
 
     onDrawBehind {
@@ -118,13 +120,12 @@ fun Modifier.neuRaised(
                 }
             }
         } else {
-            // API 26-27 fallback: multi-layer soft offset shadows
             val steps = 4
             for (i in steps downTo 1) {
                 val frac = i / steps.toFloat()
-                val alphaScale = (1f - frac * 0.62f) * 0.52f
-                val dOff = darkOffset * frac * 1.15f
-                val lOff = lightOffset * frac * 1.15f
+                val alphaScale = (1f - frac * 0.62f) * 0.48f
+                val dOff = darkOffset * frac * 1.1f
+                val lOff = lightOffset * frac * 1.1f
                 drawRoundRect(
                     color = shadowColor.copy(alpha = shadowColor.alpha * alphaScale),
                     topLeft = Offset(dOff, dOff),
@@ -142,7 +143,7 @@ fun Modifier.neuRaised(
 
         drawRoundRect(brush = surfaceBrush, cornerRadius = outerRadius)
 
-        // Top-left bright specular bevel
+        // Delicate top-left specular bevel
         drawRoundRect(
             brush = rimBrush,
             topLeft = Offset(inset, inset),
@@ -151,7 +152,7 @@ fun Modifier.neuRaised(
             style = rimStroke,
         )
 
-        // Bottom-right subtle depth bevel
+        // Subtle bottom-right depth bevel
         drawRoundRect(
             brush = shadeBevelBrush,
             topLeft = Offset(inset, inset),
@@ -171,42 +172,47 @@ fun Modifier.neuRaised(
 }
 
 /**
- * Bold tactile Figcraft v2 Neumorphism modifier (recessed / carved-in well).
- * Uses clipped inverted-frame Gaussian shadow layers on API 28+ for genuine CSS-inset
- * cavity depth on active chips, pressed keycaps, switches, sliders, and selected tiles.
+ * Tactile Figcraft v2 Neumorphism modifier (inset / recessed / debossed well).
+ * Scales inner shadow proportionally to element dimensions so small icon tiles and
+ * wide track rows alike get clean, refined Desktop-matched inset depth without blackening.
  */
 fun Modifier.neuRecessed(
     cornerRadius: Dp = 12.dp,
-    depth: Dp = 5.dp,
+    depth: Dp = 4.5.dp,
     backgroundColor: Color,
     shadowColor: Color,
     highlightColor: Color,
     borderColor: Color,
     borderWidth: Dp = 1.dp,
+    tintOverlay: Color = Color.Transparent,
     isCircle: Boolean = false,
 ): Modifier = this.drawWithCache {
     val radiusPx = if (isCircle) size.minDimension / 2f else cornerRadius.toPx()
     val corner = CornerRadius(radiusPx, radiusPx)
-    val depthPx = depth.toPx().coerceAtLeast(3.dp.toPx())
+    // Scale recess depth proportionally to element height/width so 36dp icon tiles stay crisp
+    val maxProportionalDepth = (size.minDimension * 0.135f).coerceAtLeast(2.2.dp.toPx())
+    val depthPx = depth.toPx().coerceIn(2.2.dp.toPx(), maxProportionalDepth)
     val useShadowLayer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
     val clip = Path().apply {
         addRoundRect(RoundRect(rect = Rect(Offset.Zero, size), cornerRadius = corner))
     }
 
-    // Concave floor gradient: slightly deeper shade top-left -> softly lit bottom-right floor
+    // Gentle concave floor gradient (avoids crushing dark matte surfaces into pitch black)
+    val floorDarkness = if (backgroundColor.red < 0.25f) 0.03f else 0.06f
+    val floorLift = if (backgroundColor.red < 0.25f) 0.035f else 0.06f
     val concaveFloor = Brush.linearGradient(
         colors = listOf(
-            lerp(backgroundColor, shadowColor.copy(alpha = 1f), 0.10f),
+            lerp(backgroundColor, shadowColor.copy(alpha = 1f), floorDarkness),
             backgroundColor,
-            lerp(backgroundColor, highlightColor.copy(alpha = 1f), 0.08f),
+            lerp(backgroundColor, highlightColor.copy(alpha = 1f), floorLift),
         ),
         start = Offset.Zero,
         end = Offset(size.width, size.height),
     )
 
-    // Inverted outer frame path for true blurred inset shadows inside clipPath
-    val pad = depthPx * 4f
+    // Inverted outer frame path for true Gaussian inset shadows inside clipPath
+    val pad = depthPx * 4.5f
     val ringPath = if (useShadowLayer) {
         AndroidPath().apply {
             fillType = AndroidPath.FillType.EVEN_ODD
@@ -226,8 +232,8 @@ fun Modifier.neuRecessed(
             style = Paint.Style.FILL
             setShadowLayer(
                 depthPx * 1.45f,
-                depthPx * 0.65f,
-                depthPx * 0.65f,
+                depthPx * 0.62f,
+                depthPx * 0.62f,
                 shadowColor.toArgb(),
             )
         }
@@ -238,37 +244,38 @@ fun Modifier.neuRecessed(
             color = backgroundColor.toArgb()
             style = Paint.Style.FILL
             setShadowLayer(
-                depthPx * 1.25f,
-                -depthPx * 0.55f,
-                -depthPx * 0.55f,
+                depthPx * 1.15f,
+                -depthPx * 0.48f,
+                -depthPx * 0.48f,
                 highlightColor.toArgb(),
             )
         }
     } else null
 
-    // Crisp rim accent strokes inside the cavity (also serves as rich fallback on API 26-27)
-    val edgeDarkStroke = Stroke(width = if (useShadowLayer) 2.2.dp.toPx() else 5.dp.toPx())
-    val edgeHiStroke = Stroke(width = if (useShadowLayer) 1.8.dp.toPx() else 3.5.dp.toPx())
-    val topShadowBrush = Brush.linearGradient(
-        colors = listOf(
-            shadowColor.copy(alpha = (shadowColor.alpha * if (useShadowLayer) 0.55f else 0.85f).coerceAtMost(0.92f)),
-            Color.Transparent,
-        ),
-        start = Offset.Zero,
-        end = Offset(size.width * 0.52f, size.height * 0.52f),
-    )
-    val bottomHiBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.Transparent,
-            highlightColor.copy(alpha = (highlightColor.alpha * if (useShadowLayer) 0.68f else 0.88f).coerceAtMost(0.95f)),
-        ),
-        start = Offset(size.width * 0.48f, size.height * 0.48f),
-        end = Offset(size.width, size.height),
-    )
+    // Fallback directional strokes only on API 26-27 (API 28+ relies purely on clean Gaussian inset)
+    val fallbackDarkStroke = if (!useShadowLayer) Stroke(width = 4.5.dp.toPx()) else null
+    val fallbackHiStroke = if (!useShadowLayer) Stroke(width = 3.dp.toPx()) else null
+    val topShadowBrush = if (!useShadowLayer) {
+        Brush.linearGradient(
+            colors = listOf(shadowColor.copy(alpha = (shadowColor.alpha * 0.8f).coerceAtMost(0.9f)), Color.Transparent),
+            start = Offset.Zero,
+            end = Offset(size.width * 0.5f, size.height * 0.5f),
+        )
+    } else null
+    val bottomHiBrush = if (!useShadowLayer) {
+        Brush.linearGradient(
+            colors = listOf(Color.Transparent, highlightColor.copy(alpha = (highlightColor.alpha * 0.85f).coerceAtMost(0.92f))),
+            start = Offset(size.width * 0.5f, size.height * 0.5f),
+            end = Offset(size.width, size.height),
+        )
+    } else null
     val borderStroke = if (borderColor.alpha > 0f && borderWidth > 0.dp) Stroke(width = borderWidth.toPx()) else null
 
     onDrawWithContent {
         drawRoundRect(brush = concaveFloor, cornerRadius = corner)
+        if (tintOverlay.alpha > 0f) {
+            drawRoundRect(color = tintOverlay, cornerRadius = corner)
+        }
         drawContent()
         clipPath(clip) {
             if (useShadowLayer && ringPath != null && innerDarkPaint != null && innerLightPaint != null) {
@@ -277,21 +284,22 @@ fun Modifier.neuRecessed(
                     native.drawPath(ringPath, innerDarkPaint)
                     native.drawPath(ringPath, innerLightPaint)
                 }
+            } else if (topShadowBrush != null && bottomHiBrush != null && fallbackDarkStroke != null && fallbackHiStroke != null) {
+                drawRoundRect(
+                    brush = topShadowBrush,
+                    topLeft = Offset(0.5.dp.toPx(), 0.5.dp.toPx()),
+                    size = size,
+                    cornerRadius = corner,
+                    style = fallbackDarkStroke,
+                )
+                drawRoundRect(
+                    brush = bottomHiBrush,
+                    topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()),
+                    size = size,
+                    cornerRadius = corner,
+                    style = fallbackHiStroke,
+                )
             }
-            drawRoundRect(
-                brush = topShadowBrush,
-                topLeft = Offset(0.5.dp.toPx(), 0.5.dp.toPx()),
-                size = size,
-                cornerRadius = corner,
-                style = edgeDarkStroke,
-            )
-            drawRoundRect(
-                brush = bottomHiBrush,
-                topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()),
-                size = size,
-                cornerRadius = corner,
-                style = edgeHiStroke,
-            )
         }
         if (borderStroke != null) {
             drawRoundRect(color = borderColor, cornerRadius = corner, style = borderStroke)
@@ -300,15 +308,15 @@ fun Modifier.neuRecessed(
 }
 
 /**
- * Bold tactile primary accent button surface (sculpted convex dome + ambient glow + specular rim).
+ * Tactile primary accent button surface (sculpted convex dome + warm ambient glow + specular rim).
  */
 fun Modifier.neuPrimary(
     cornerRadius: Dp = 14.dp,
-    elevation: Dp = 6.dp,
+    elevation: Dp = 5.5.dp,
     accentColor: Color,
     primaryColor: Color,
     shadowColor: Color,
-    highlightColor: Color = Color(0x66FFFFFF),
+    highlightColor: Color = Color(0x44FFFFFF),
     isCircle: Boolean = false,
 ): Modifier = this.drawWithCache {
     val radiusPx = if (isCircle) size.minDimension / 2f else cornerRadius.toPx()
@@ -317,18 +325,17 @@ fun Modifier.neuPrimary(
     val elevPx = elevation.toPx()
     val useShadowLayer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
-    // Sculpted convex tonal range so primary buttons look 3D molded, never flat
-    val convexTop = lerp(accentColor, Color.White, 0.18f)
-    val convexBottom = lerp(primaryColor, Color.Black, 0.20f)
+    val convexTop = lerp(accentColor, Color.White, 0.14f)
+    val convexBottom = lerp(primaryColor, Color.Black, 0.16f)
 
     val depthPaint = if (useShadowLayer) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = convexBottom.toArgb()
             style = Paint.Style.FILL
             setShadowLayer(
-                elevPx * 1.85f,
+                elevPx * 1.65f,
+                elevPx * 0.62f,
                 elevPx * 0.72f,
-                elevPx * 0.85f,
                 shadowColor.toArgb(),
             )
         }
@@ -339,10 +346,10 @@ fun Modifier.neuPrimary(
             color = primaryColor.toArgb()
             style = Paint.Style.FILL
             setShadowLayer(
-                elevPx * 2.2f,
+                elevPx * 2.0f,
                 0f,
-                elevPx * 0.65f,
-                accentColor.copy(alpha = 0.48f).toArgb(),
+                elevPx * 0.55f,
+                accentColor.copy(alpha = 0.42f).toArgb(),
             )
         }
     } else null
@@ -352,9 +359,9 @@ fun Modifier.neuPrimary(
             color = convexTop.toArgb()
             style = Paint.Style.FILL
             setShadowLayer(
-                elevPx * 1.35f,
-                -elevPx * 0.52f,
-                -elevPx * 0.52f,
+                elevPx * 1.15f,
+                -elevPx * 0.42f,
+                -elevPx * 0.42f,
                 highlightColor.toArgb(),
             )
         }
@@ -366,23 +373,23 @@ fun Modifier.neuPrimary(
         end = Offset(size.width, size.height),
     )
     val rimBrush = Brush.linearGradient(
-        colors = listOf(Color.White.copy(alpha = 0.48f), Color.Transparent),
+        colors = listOf(Color.White.copy(alpha = 0.36f), Color.Transparent),
         start = Offset.Zero,
         end = Offset(size.width * 0.62f, size.height * 0.62f),
     )
     val bottomBevelBrush = Brush.linearGradient(
-        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
-        start = Offset(size.width * 0.42f, size.height * 0.42f),
+        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f)),
+        start = Offset(size.width * 0.45f, size.height * 0.45f),
         end = Offset(size.width, size.height),
     )
-    val inset = 1.25.dp.toPx()
+    val inset = 1.15.dp.toPx()
     val innerSize = size.copy(
         width = (size.width - inset * 2f).coerceAtLeast(0f),
         height = (size.height - inset * 2f).coerceAtLeast(0f),
     )
     val innerCorner = CornerRadius((radiusPx - inset).coerceAtLeast(0f), (radiusPx - inset).coerceAtLeast(0f))
-    val rimStroke = Stroke(width = 1.5.dp.toPx())
-    val bottomStroke = Stroke(width = 1.25.dp.toPx())
+    val rimStroke = Stroke(width = 1.3.dp.toPx())
+    val bottomStroke = Stroke(width = 1.1.dp.toPx())
 
     onDrawBehind {
         if (useShadowLayer && depthPaint != null && glowPaint != null && liftPaint != null) {
@@ -399,16 +406,15 @@ fun Modifier.neuPrimary(
                 }
             }
         } else {
-            // API 26-27 fallback: soft ambient halo + dark offset
             drawRoundRect(
-                color = shadowColor.copy(alpha = shadowColor.alpha * 0.48f),
-                topLeft = Offset(3.dp.toPx(), 4.dp.toPx()),
+                color = shadowColor.copy(alpha = shadowColor.alpha * 0.44f),
+                topLeft = Offset(2.5.dp.toPx(), 3.5.dp.toPx()),
                 size = size,
                 cornerRadius = corner,
             )
             drawRoundRect(
-                color = accentColor.copy(alpha = 0.28f),
-                topLeft = Offset(0f, 4.dp.toPx()),
+                color = accentColor.copy(alpha = 0.24f),
+                topLeft = Offset(0f, 3.5.dp.toPx()),
                 size = size,
                 cornerRadius = corner,
             )

@@ -71,6 +71,8 @@ import id.banksal.player.core.formatMs
 import id.banksal.player.ui.CollectionsSubtab
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.neuRaised
+import id.banksal.player.ui.theme.neuRecessed
 
 /**
  * Konten tab Koleksi (Favorit & Playlist) pada BrowseScreen Android.
@@ -120,24 +122,44 @@ fun CollectionsTabContent(
         else state.playlists.filter { it.name.contains(q, true) || it.description.contains(q, true) }
     }
 
+    val neu = BanksalTheme.isNeumorphism
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Sub-tab switcher: Favorit | Playlist + Tombol Aksi Cepat
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
+            val subTrayMod = if (neu) {
+                Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .neuRecessed(
+                        cornerRadius = 12.dp,
+                        depth = 3.5.dp,
+                        backgroundColor = if (c.isDark) c.low else c.lowest,
+                        shadowColor = c.neuRecessShadow,
+                        highlightColor = c.neuRecessHighlight,
+                        borderColor = c.border,
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .padding(4.dp)
+            } else {
+                Modifier
                     .weight(1f)
                     .height(34.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(c.lowest)
                     .border(1.dp, c.border, RoundedCornerShape(11.dp))
-                    .padding(3.dp),
+                    .padding(3.dp)
+            }
+            Row(
+                modifier = subTrayMod,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 listOf(
@@ -145,32 +167,49 @@ fun CollectionsTabContent(
                     CollectionsSubtab.PLAYLISTS to "Playlist (${filteredPlaylists.size})",
                 ).forEach { (tab, label) ->
                     val active = state.collectionsSubtab == tab
-                    Surface(
-                        modifier = Modifier
+                    val itemMod = if (neu && active) {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .neuRaised(
+                                cornerRadius = 8.dp,
+                                elevation = 3.5.dp,
+                                topColor = if (c.isDark) c.high else c.highest,
+                                bottomColor = if (c.isDark) c.base else c.surface,
+                                shadowColor = c.neuRaiseShadow,
+                                highlightColor = c.neuRaiseHighlight,
+                                rimColor = c.neuRim,
+                                borderColor = c.accentBorder,
+                                borderWidth = 1.dp,
+                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectSubtab(tab) }
+                    } else if (active) {
+                        Modifier
                             .weight(1f)
                             .fillMaxSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectSubtab(tab) },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (active) c.surface else Color.Transparent,
+                            .background(c.surface)
+                            .border(1.dp, c.accentBorder, RoundedCornerShape(8.dp))
+                            .clickable { onSelectSubtab(tab) }
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectSubtab(tab) }
+                    }
+                    Box(
+                        modifier = itemMod,
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (active) Modifier.border(1.dp, c.accentBorder, RoundedCornerShape(8.dp))
-                                    else Modifier,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) c.accent else c.soft,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = label,
+                            color = if (active) c.accent else c.soft,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -350,8 +389,8 @@ fun CollectionsTabContent(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = bottomPadding),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(filteredFavs, key = { idx, t -> "fav_${t.id}_$idx" }) { idx, track ->
                         val isActive = curTrackId == track.id
@@ -370,14 +409,11 @@ fun CollectionsTabContent(
                             trackTitle = track.title,
                             trackArtist = track.artist,
                         ) {
-                            BanksalCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPlayTracks(filteredFavs, idx) },
+                            BanksalTrackCard(
+                                isActive = isActive,
+                                onClick = { onPlayTracks(filteredFavs, idx) },
+                                modifier = Modifier.fillMaxWidth(),
                                 radius = 14.dp,
-                                backgroundColor = c.surface,
-                                borderColor = if (isActive) c.accent else c.border,
-                                borderWidth = if (isActive) 1.6.dp else 1.dp,
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -460,7 +496,7 @@ fun CollectionsTabContent(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = bottomPadding),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filteredPlaylists, key = { it.id }) { pl ->

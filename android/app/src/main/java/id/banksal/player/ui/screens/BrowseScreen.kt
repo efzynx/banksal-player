@@ -101,8 +101,12 @@ import id.banksal.player.ui.DetailSheetState
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
+import id.banksal.player.ui.components.BanksalTrackCard
 import id.banksal.player.ui.components.CollectionsTabContent
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.theme.neuPrimary
+import id.banksal.player.ui.theme.neuRaised
+import id.banksal.player.ui.theme.neuRecessed
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.components.SwipeableTrackContainer
 import id.banksal.player.ui.theme.BanksalTheme
@@ -153,27 +157,47 @@ fun BrowseScreen(
 
     val hasActiveFilter = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
     val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
+    val neu = BanksalTheme.isNeumorphism
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(top = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Baris 1 Ringkas: Pencarian + 1 Tombol Popup Filter/Sort/Hi-Res
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
+            val searchBoxMod = if (neu) {
+                Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .neuRecessed(
+                        cornerRadius = 14.dp,
+                        depth = 3.8.dp,
+                        backgroundColor = if (c.isDark) c.low else c.lowest,
+                        shadowColor = c.neuRecessShadow,
+                        highlightColor = c.neuRecessHighlight,
+                        borderColor = if (searchFocused) c.accentBorder else c.border,
+                    )
+                    .clip(RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp)
+            } else {
+                Modifier
                     .weight(1f)
                     .height(40.dp)
                     .clip(RoundedCornerShape(13.dp))
                     .background(c.lowest)
                     .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 12.dp)
+            }
+            Row(
+                modifier = searchBoxMod,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -213,8 +237,37 @@ fun BrowseScreen(
             }
 
             if (state.detailSheet == null && state.browseTab != BrowseTab.COLLECTIONS) {
-                Box(
-                    modifier = Modifier
+                val filterBtnMod = if (neu) {
+                    val surf = if (hasActiveFilter) {
+                        Modifier.neuRecessed(
+                            cornerRadius = 13.dp,
+                            depth = 3.8.dp,
+                            backgroundColor = if (c.isDark) c.low else c.lowest,
+                            tintOverlay = scopeAccent.copy(alpha = 0.08f),
+                            shadowColor = c.neuRecessShadow,
+                            highlightColor = c.neuRecessHighlight,
+                            borderColor = scopeAccent.copy(alpha = 0.6f),
+                            borderWidth = 1.2.dp,
+                        )
+                    } else {
+                        Modifier.neuRaised(
+                            cornerRadius = 13.dp,
+                            elevation = 4.5.dp,
+                            topColor = if (c.isDark) c.high else c.highest,
+                            bottomColor = c.base,
+                            shadowColor = c.neuRaiseShadow,
+                            highlightColor = c.neuRaiseHighlight,
+                            rimColor = c.neuRim,
+                            borderColor = c.border,
+                        )
+                    }
+                    Modifier
+                        .size(42.dp)
+                        .then(surf)
+                        .clip(RoundedCornerShape(13.dp))
+                        .clickable { showFilterSheet = true }
+                } else {
+                    Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(if (hasActiveFilter) scopeAccent.copy(alpha = 0.14f) else c.lowest)
@@ -223,7 +276,10 @@ fun BrowseScreen(
                             color = if (hasActiveFilter) scopeAccent.copy(alpha = 0.6f) else c.borderSolid,
                             shape = RoundedCornerShape(13.dp),
                         )
-                        .clickable { showFilterSheet = true },
+                        .clickable { showFilterSheet = true }
+                }
+                Box(
+                    modifier = filterBtnMod,
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -255,6 +311,7 @@ fun BrowseScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -345,20 +402,39 @@ fun BrowseScreen(
         // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album · Koleksi] + Dropdown Filter Cakupan
         val isEn = !str.isIndonesian
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Segmented Tab Switcher
-            Row(
-                modifier = Modifier
+            val trayMod = if (neu) {
+                Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .neuRecessed(
+                        cornerRadius = 13.dp,
+                        depth = 3.6.dp,
+                        backgroundColor = if (c.isDark) c.low else c.lowest,
+                        shadowColor = c.neuRecessShadow,
+                        highlightColor = c.neuRecessHighlight,
+                        borderColor = c.border,
+                    )
+                    .clip(RoundedCornerShape(13.dp))
+                    .padding(4.dp)
+            } else {
+                Modifier
                     .weight(1f)
                     .height(36.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.lowest)
                     .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(3.dp)
+            }
+            Row(
+                modifier = trayMod,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 listOf(
@@ -368,37 +444,50 @@ fun BrowseScreen(
                     BrowseTab.COLLECTIONS to (if (isEn) "Library" else "Koleksi"),
                 ).forEach { (tab, label) ->
                     val selected = state.browseTab == tab
-                    Surface(
-                        modifier = Modifier
+                    val tabMod = if (neu && selected) {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .neuRaised(
+                                cornerRadius = 9.dp,
+                                elevation = 3.5.dp,
+                                topColor = if (c.isDark) c.high else c.highest,
+                                bottomColor = if (c.isDark) c.base else c.surface,
+                                shadowColor = c.neuRaiseShadow,
+                                highlightColor = c.neuRaiseHighlight,
+                                rimColor = c.neuRim,
+                                borderColor = c.accentBorder,
+                                borderWidth = 1.dp,
+                            )
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onBrowseTabChanged(tab) }
+                    } else if (selected) {
+                        Modifier
                             .weight(1f)
                             .fillMaxSize()
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable { onBrowseTabChanged(tab) },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (selected) c.surface else Color.Transparent,
-                        shadowElevation = if (selected) 1.dp else 0.dp,
+                            .background(c.surface)
+                            .border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
+                            .clickable { onBrowseTabChanged(tab) }
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onBrowseTabChanged(tab) }
+                    }
+                    Box(
+                        modifier = tabMod,
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) c.accent else c.soft,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            text = label,
+                            color = if (selected) c.accent else c.soft,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -450,8 +539,8 @@ fun BrowseScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = bottomPadding),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         itemsIndexed(state.visibleTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                             val isActive = curTrack?.id == track.id
@@ -495,8 +584,8 @@ fun BrowseScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = bottomPadding),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(state.visibleArtists, key = { it.artist }) { artist ->
                             val isActive = curTrack?.artist?.equals(artist.artist, ignoreCase = true) == true
@@ -524,9 +613,9 @@ fun BrowseScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = bottomPadding),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.visibleAlbums, key = { "${it.artist}|${it.album}|${it.scope}" }) { album ->
                             val isActive = curTrack != null &&
@@ -775,14 +864,11 @@ private fun TrackRowItem(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    BanksalCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+    BanksalTrackCard(
+        isActive = isActive,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         radius = 14.dp,
-        backgroundColor = c.surface,
-        borderColor = if (isActive) c.accent else c.border,
-        borderWidth = if (isActive) 1.6.dp else 1.dp,
     ) {
         Row(
             modifier = Modifier
@@ -871,14 +957,11 @@ private fun ArtistRowItem(
     onClick: () -> Unit,
 ) {
     val c = BanksalTheme.colors
-    BanksalCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+    BanksalTrackCard(
+        isActive = isActive,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         radius = 14.dp,
-        backgroundColor = c.surface,
-        borderColor = if (isActive) c.accent else c.border,
-        borderWidth = if (isActive) 1.6.dp else 1.dp,
     ) {
         Row(
             modifier = Modifier
@@ -1084,7 +1167,7 @@ private fun DetailTrackListCard(
     BanksalCard(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
         radius = 20.dp,
     ) {
         Column(
@@ -1198,97 +1281,113 @@ private fun DetailTrackListCard(
                             trackTitle = track.title,
                             trackArtist = track.artist,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.surface)
-                                    .border(
-                                        width = if (isActive) 1.5.dp else 0.dp,
-                                        color = if (isActive) c.accent else Color.Transparent,
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    .clickable { onPlay(idx) }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            val neu = BanksalTheme.isNeumorphism
+                            BanksalTrackCard(
+                                isActive = isActive,
+                                onClick = { onPlay(idx) },
+                                modifier = Modifier.fillMaxWidth(),
+                                radius = 13.dp,
+                                nestedInCard = true,
                             ) {
-                                if (isActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(c.primary),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        AnimatedEqualizerBars(
-                                            isPlaying = isActivelyPlaying,
-                                            color = c.onPrimary,
-                                            barWidth = 2.4.dp,
-                                            maxHeight = 12.dp,
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (isActive) {
+                                        val eqMod = if (neu) {
+                                            Modifier
+                                                .size(32.dp)
+                                                .neuPrimary(
+                                                    elevation = 4.dp,
+                                                    accentColor = c.accent,
+                                                    primaryColor = c.primary,
+                                                    shadowColor = c.neuRaiseShadow,
+                                                    highlightColor = c.neuRaiseHighlight,
+                                                    isCircle = true,
+                                                )
+                                                .clip(CircleShape)
+                                        } else {
+                                            Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(c.primary)
+                                        }
+                                        Box(
+                                            modifier = eqMod,
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            AnimatedEqualizerBars(
+                                                isPlaying = isActivelyPlaying,
+                                                color = c.onPrimary,
+                                                barWidth = 2.4.dp,
+                                                maxHeight = 12.dp,
+                                            )
+                                        }
+                                    } else {
+                                        RoundIconButton(
+                                            icon = Icons.Rounded.PlayArrow,
+                                            contentDescription = str.playTrackDesc,
+                                            onClick = { onPlay(idx) },
+                                            size = 30.dp,
                                         )
                                     }
-                                } else {
-                                    RoundIconButton(
-                                        icon = Icons.Rounded.PlayArrow,
-                                        contentDescription = str.playTrackDesc,
-                                        onClick = { onPlay(idx) },
-                                        size = 30.dp,
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        color = if (isActive) c.accent else c.ink,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
-                                        color = c.soft,
-                                        fontSize = 10.5.sp,
-                                    )
-                                    val credit = track.publicVaultCredit
-                                    if (credit.isNotBlank()) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = str.publicVaultCreditLabel(credit),
-                                            color = c.vault,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = track.title,
+                                            color = if (isActive) c.accent else c.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        Text(
+                                            text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
+                                            color = c.soft,
+                                            fontSize = 10.5.sp,
+                                        )
+                                        val credit = track.publicVaultCredit
+                                        if (credit.isNotBlank()) {
+                                            Text(
+                                                text = str.publicVaultCreditLabel(credit),
+                                                color = c.vault,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                }
-                                if (!isLocal) {
-                                    RoundIconButton(
-                                        icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = str.favoriteDesc,
-                                        onClick = { onToggleFavorite(track) },
-                                        size = 30.dp,
-                                        active = track.favorite,
-                                    )
-                                    RoundIconButton(
-                                        icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                                        contentDescription = when {
-                                            isCached -> str.removeThisTrack
-                                            canDownload -> str.saveOfflineDesc
-                                            else -> str.saveOfflineDisabledDesc
-                                        },
-                                        onClick = { onToggleCache(track) },
-                                        size = 30.dp,
-                                        active = isCached,
-                                    )
-                                }
-                                if (detail.playlistId != null) {
-                                    RoundIconButton(
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        contentDescription = str.removeFromPlaylistDesc,
-                                        onClick = { onRemoveFromPlaylist(idx) },
-                                        size = 30.dp,
-                                    )
+                                    if (!isLocal) {
+                                        RoundIconButton(
+                                            icon = if (track.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = str.favoriteDesc,
+                                            onClick = { onToggleFavorite(track) },
+                                            size = 30.dp,
+                                            active = track.favorite,
+                                        )
+                                        RoundIconButton(
+                                            icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                            contentDescription = when {
+                                                isCached -> str.removeThisTrack
+                                                canDownload -> str.saveOfflineDesc
+                                                else -> str.saveOfflineDisabledDesc
+                                            },
+                                            onClick = { onToggleCache(track) },
+                                            size = 30.dp,
+                                            active = isCached,
+                                        )
+                                    }
+                                    if (detail.playlistId != null) {
+                                        RoundIconButton(
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            contentDescription = str.removeFromPlaylistDesc,
+                                            onClick = { onRemoveFromPlaylist(idx) },
+                                            size = 30.dp,
+                                        )
+                                    }
                                 }
                             }
                         }

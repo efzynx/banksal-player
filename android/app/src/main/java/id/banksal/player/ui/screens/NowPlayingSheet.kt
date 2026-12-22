@@ -2,6 +2,7 @@ package id.banksal.player.ui.screens
 
 import android.content.res.Configuration
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,10 +103,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -2149,6 +2154,7 @@ private fun QueuePanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsPanel(
     modifier: Modifier,
@@ -2168,11 +2174,53 @@ private fun LyricsPanel(
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val density = LocalDensity.current
     val track = state.player.currentTrack
+    val trackId = track?.id.orEmpty()
     val lines = state.lyrics
     val plain = state.plainLyrics
     val offsetMs = state.lyricsOffsetMs
-    val effectivePosMs = (posMs + offsetMs).coerceAtLeast(0L)
+    val isPlaying = state.player.snapshot.isPlaying && !state.player.snapshot.isLoading
+
+    // Vsync-driven 60fps/120fps interpolated lyrics clock (eliminates 250ms polling steps)
+    var smoothPosMs by remember(trackId) { mutableLongStateOf(posMs) }
+    var anchorPosMs by remember(trackId) { mutableLongStateOf(posMs) }
+    var anchorRealtimeMs by remember(trackId) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+
+    LaunchedEffect(posMs, isPlaying, trackId) {
+        val now = SystemClock.elapsedRealtime()
+        if (!isPlaying) {
+            smoothPosMs = posMs
+            anchorPosMs = posMs
+            anchorRealtimeMs = now
+        } else {
+            val est = anchorPosMs + (now - anchorRealtimeMs)
+            val drift = posMs - est
+            if (kotlin.math.abs(drift) > 420L) {
+                // Seek, track change, or reopen: snap immediately
+                smoothPosMs = posMs
+                anchorPosMs = posMs
+                anchorRealtimeMs = now
+            } else {
+                // Gently steer anchor toward polled engine clock without visible jumps
+                anchorPosMs = est + (drift * 0.35f).toLong()
+                anchorRealtimeMs = now
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, trackId, lines.isNotEmpty()) {
+        if (!isPlaying || lines.isEmpty()) return@LaunchedEffect
+        while (true) {
+            withFrameNanos {
+                val now = SystemClock.elapsedRealtime()
+                val rawEst = (anchorPosMs + (now - anchorRealtimeMs)).coerceAtLeast(0L)
+                smoothPosMs = if (durationMs > 0L) rawEst.coerceAtMost(durationMs) else rawEst
+            }
+        }
+    }
+
+    val effectivePosMs = (smoothPosMs + offsetMs).coerceAtLeast(0L)
 
     val activeIdx = remember(lines, effectivePosMs) {
         if (lines.isEmpty()) -1
@@ -2373,36 +2421,71 @@ private fun LyricsPanel(
                                     val latencyCompMs = (state.player.snapshot.bufferMs.coerceAtMost(120) / 2L)
                                     val syncPosMs = effectivePosMs - latencyCompMs
                                     if (line.words.isNotEmpty()) {
-                                        val annotated = buildAnnotatedString {
-                                            line.words.forEachIndexed { wi, w ->
+                                        val dimInk = c.ink.copy(alpha = 0.34f)
+                                        val maxGlowAlpha = if (c.isDark) 0.42f else 0.18f
+                                        val liftMaxPx = with(density) { 1.8.dp.toPx() }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            line.words.forEach { w ->
                                                 val span = (w.endMs - w.startMs).coerceAtLeast(80L).toFloat()
                                                 val wordProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
-                                                val wordAlpha = 0.36f + 0.64f * wordProg
-                                                val isLit = wordProg > 0.25f
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = c.ink.copy(alpha = wordAlpha),
-                                                        shadow = if (isLit) {
-                                                            Shadow(
-                                                                color = c.accent.copy(alpha = if (c.isDark) 0.38f else 0.18f),
-                                                                blurRadius = 12f,
-                                                            )
-                                                        } else null,
-                                                    )
-                                                ) {
-                                                    append(w.text)
+                                                val liftY = if (!state.settings.reduceMotion && wordProg > 0f && wordProg < 1f) {
+                                                    -(sin(wordProg * Math.PI).toFloat() * liftMaxPx)
+                                                } else {
+                                                    0f
                                                 }
-                                                if (wi < line.words.lastIndex) append(" ")
+                                                val glowShadow = if (wordProg > 0.04f) {
+                                                    Shadow(
+                                                        color = c.accent.copy(alpha = (wordProg * maxGlowAlpha).coerceIn(0f, maxGlowAlpha)),
+                                                        blurRadius = 10f + 6f * wordProg,
+                                                    )
+                                                } else null
+                                                val wordStyle = when {
+                                                    wordProg <= 0.001f -> TextStyle(
+                                                        color = dimInk,
+                                                        fontSize = 25.sp,
+                                                        lineHeight = 33.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                    )
+                                                    wordProg >= 0.999f -> TextStyle(
+                                                        color = c.ink,
+                                                        fontSize = 25.sp,
+                                                        lineHeight = 33.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        shadow = glowShadow,
+                                                    )
+                                                    else -> {
+                                                        val softEdge = 0.16f
+                                                        val s0 = (wordProg - softEdge).coerceIn(0f, 1f)
+                                                        val s1 = (wordProg + softEdge).coerceIn(0f, 1f)
+                                                        TextStyle(
+                                                            brush = Brush.horizontalGradient(
+                                                                colorStops = arrayOf(
+                                                                    0.0f to c.ink,
+                                                                    s0 to c.ink,
+                                                                    s1 to dimInk,
+                                                                    1.0f to dimInk,
+                                                                ),
+                                                            ),
+                                                            fontSize = 25.sp,
+                                                            lineHeight = 33.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            shadow = glowShadow,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = w.text,
+                                                    style = wordStyle,
+                                                    modifier = Modifier.graphicsLayer {
+                                                        translationY = liftY
+                                                    },
+                                                )
                                             }
                                         }
-                                        Text(
-                                            text = annotated,
-                                            style = TextStyle(
-                                                fontSize = 25.sp,
-                                                lineHeight = 33.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                            ),
-                                        )
                                     } else {
                                         // Line-synced only (e.g. LRCLIB): illuminate whole line accurately without fake word drift
                                         Text(

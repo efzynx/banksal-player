@@ -136,8 +136,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 172.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 172.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when (state.settingsSubpage) {

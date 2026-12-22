@@ -53,6 +53,7 @@ import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalActionButton
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalMeterBar
+import id.banksal.player.ui.components.BanksalTrackCard
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.SwipeableTrackContainer
 import id.banksal.player.ui.theme.BanksalTheme
@@ -89,11 +90,16 @@ fun OfflineScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Cache Summary Card
-        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        BanksalCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            radius = 20.dp,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -174,7 +180,7 @@ fun OfflineScreen(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 168.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
             ) {
                 if (state.offlineDownloads.isNotEmpty()) {
                     item(key = "active_downloads_header") {
@@ -234,14 +240,11 @@ fun OfflineScreen(
                         trackArtist = track.artist,
                         isOfflineRemoveOnly = true,
                     ) {
-                        BanksalCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPlayOfflineList(offlineTracks, idx) },
+                        BanksalTrackCard(
+                            isActive = isPlaying,
+                            onClick = { onPlayOfflineList(offlineTracks, idx) },
+                            modifier = Modifier.fillMaxWidth(),
                             radius = 15.dp,
-                            borderColor = if (isPlaying) c.accent else c.border,
-                            borderWidth = if (isPlaying) 1.6.dp else 1.dp,
-                            backgroundColor = c.surface,
                         ) {
                             Row(
                                 modifier = Modifier

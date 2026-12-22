@@ -45,18 +45,21 @@ data class BanksalColors(
     val errorBg: Color,
     val onError: Color,
 ) {
+    // Calibrated 1:1 with Figcraft v2 Desktop matte Hi-Fi Dark & Retro Sage tokens:
+    // Dark mode uses subtle warm specular rims and soft charcoal depth (never pitch-black holes),
+    // while Light mode uses balanced sage cast shadows and crisp white top-left light catches.
     val neuRaiseShadow: Color
-        get() = if (isDark) Color(0xCC000000) else Color(0x9E5E7068)
+        get() = if (isDark) Color(0x8A000000) else Color(0x7A65776F)
     val neuRaiseHighlight: Color
-        get() = if (isDark) Color(0x2AFFF8EC) else Color(0xF7FFFFFF)
+        get() = if (isDark) Color(0x10FFF8EC) else Color(0xD8FFFFFF)
     val neuRecessShadow: Color
-        get() = if (isDark) Color(0xDE000000) else Color(0xB5556860)
+        get() = if (isDark) Color(0x99000000) else Color(0x8C5D7068)
     val neuRecessHighlight: Color
-        get() = if (isDark) Color(0x26FFF8EC) else Color(0xF2FFFFFF)
+        get() = if (isDark) Color(0x0FFFF8EC) else Color(0xD2FFFFFF)
     val neuRim: Color
-        get() = if (isDark) Color(0x32FFF8EC) else Color(0xF0FFFFFF)
+        get() = if (isDark) Color(0x16FFF8EC) else Color(0xD4FFFFFF)
     val neuInnerDark: Color
-        get() = if (isDark) Color(0x6E000000) else Color(0x4D556860)
+        get() = if (isDark) Color(0x47000000) else Color(0x365D7068)
 }
 
 @Immutable
