@@ -118,7 +118,7 @@
 	let curDlRatio = $derived(cur ? app.downloadingTracks[cur.id] : undefined);
 	let curDownloading = $derived(curDlRatio !== undefined);
 
-	let imgSrc = $derived(coverUrl(cur?.cover_hash));
+	let imgSrc = $derived(coverUrl(cur?.cover_hash, 640));
 	let bpFixed = $derived(app.pipeline.bit_perfect_active && !app.pipeline.app_volume_enabled);
 	let effVol = $derived(bpFixed ? 1 : app.playback.muted ? 0 : app.playback.volume);
 
@@ -640,7 +640,7 @@
 							<p class="empty">{t('queue_empty', app.isEnglish)}</p>
 						{:else}
 							{#each app.playback.queue as trk, idx}
-								{@const qCover = coverUrl(trk.cover_hash)}
+								{@const qCover = coverUrl(trk.cover_hash, 128)}
 								<div
 									data-queue-active={trk.active ? 'true' : undefined}
 									class="mp-q-row"

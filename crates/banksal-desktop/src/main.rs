@@ -49,6 +49,17 @@ fn main() -> anyhow::Result<()> {
                 if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
                     let _ = w.set_icon(icon);
                 }
+                // Gunakan CacheModel::DocumentViewer pada WebKitGTK agar tidak menimbun
+                // bitmap gambar terdekode & halaman lama hingga ratusan MB di RAM.
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+                    let _ = w.with_webview(|wv| {
+                        if let Some(ctx) = wv.inner().context() {
+                            ctx.set_cache_model(CacheModel::DocumentViewer);
+                        }
+                    });
+                }
             }
 
             // Pasang OS Media Controls (MPRIS Linux / SMTC Windows)

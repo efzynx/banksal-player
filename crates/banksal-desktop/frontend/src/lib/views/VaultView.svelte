@@ -310,7 +310,12 @@
 									role="button"
 									tabindex="0"
 									onclick={() => toggleGroup('artist', row.key)}
-									onkeydown={(e) => e.key === 'Enter' && toggleGroup('artist', row.key)}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											toggleGroup('artist', row.key);
+										}
+									}}
 								>
 									<button
 										type="button"
@@ -342,7 +347,7 @@
 									</span>
 								</div>
 							{:else if row.kind === 'album'}
-								{@const img = coverUrl(row.cover_hash)}
+								{@const img = coverUrl(row.cover_hash, 128)}
 								<div
 									class="tree-row album"
 									class:expanded={row.expanded}
@@ -350,7 +355,12 @@
 									role="button"
 									tabindex="0"
 									onclick={() => toggleGroup('album', row.key)}
-									onkeydown={(e) => e.key === 'Enter' && toggleGroup('album', row.key)}
+									onkeydown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											toggleGroup('album', row.key);
+										}
+									}}
 								>
 									<button
 										type="button"

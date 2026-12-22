@@ -236,7 +236,7 @@
 							</span>
 						</div>
 					{:else if row.kind === 'album'}
-						{@const img = coverUrl(row.cover_hash)}
+						{@const img = coverUrl(row.cover_hash, 128)}
 						<div
 							class="tree-row album"
 							class:expanded={row.expanded}
@@ -277,7 +277,7 @@
 						</div>
 					{:else}
 						{@const isFlat = data.group_mode === 'tracks' || data.group_mode === 'recent'}
-						{@const tImg = isFlat ? coverUrl(row.cover_hash) : null}
+						{@const tImg = isFlat ? coverUrl(row.cover_hash, 128) : null}
 						{@const isPlayingTrack = row.active || app.isCurrentTrack(row.track_id)}
 						<div
 							class="tree-row track"

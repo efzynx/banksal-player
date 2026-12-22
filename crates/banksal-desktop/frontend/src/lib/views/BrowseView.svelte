@@ -9,12 +9,22 @@
 	import { t } from '$lib/i18n/strings';
 	import type { AlbumDto, TrackDto } from '$lib/types/ipc';
 
+	const ALBUMS_PAGE_SIZE = 24;
 	const TRACKS_PAGE_SIZE = 30;
+	let albumsPage = $state(1);
 	let tracksPage = $state(1);
+	let pagedAlbums = $derived(
+		app.albums.slice((albumsPage - 1) * ALBUMS_PAGE_SIZE, albumsPage * ALBUMS_PAGE_SIZE)
+	);
 	let pagedLibraryTracks = $derived(
 		app.libraryTracks.slice((tracksPage - 1) * TRACKS_PAGE_SIZE, tracksPage * TRACKS_PAGE_SIZE)
 	);
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		const maxA = Math.max(1, Math.ceil(app.albums.length / ALBUMS_PAGE_SIZE));
+		if (albumsPage > maxA) albumsPage = 1;
+	});
 
 	$effect(() => {
 		const maxP = Math.max(1, Math.ceil(app.libraryTracks.length / TRACKS_PAGE_SIZE));
@@ -170,13 +180,13 @@
 				{#if app.libraryTab === 'albums'}
 					{#if app.albums.length > 0}
 						<div class="album-grid">
-							{#each app.albums as al}
-								{@const src = coverUrl(al.cover_hash)}
+							{#each pagedAlbums as al (`${al.scope}:${al.artist}:${al.album}`)}
+								{@const src = coverUrl(al.cover_hash, 320)}
 								{@const playingAlbum = app.isCurrentAlbum(al.album, al.artist)}
 								<button class="album-card" class:playing={playingAlbum} onclick={() => openAlbum(al)}>
 									<div class="album-art">
 										{#if src}
-											<img src={src} alt={al.album} loading="lazy" />
+											<img src={src} alt={al.album} loading="lazy" decoding="async" />
 										{:else}
 											<Icon
 												name="album"
@@ -201,6 +211,12 @@
 								</button>
 							{/each}
 						</div>
+						<PaginationBar
+							page={albumsPage}
+							total={app.albums.length}
+							pageSize={ALBUMS_PAGE_SIZE}
+							onchange={(p) => (albumsPage = p)}
+						/>
 					{:else}
 						<p class="empty">{t('no_albums', app.isEnglish)}</p>
 					{/if}
@@ -234,7 +250,7 @@
 		{:else}
 			<!-- Album Detail (N09) -->
 			{@const detail = app.albumDetail}
-			{@const cover = coverUrl(detail.cover_hash)}
+			{@const cover = coverUrl(detail.cover_hash, 640)}
 			{@const albumAllBlocked =
 				detail.tracks.length > 0 &&
 				detail.tracks.every((t) => t.can_download === false && !t.cached)}
@@ -417,6 +433,8 @@
 		border: 1px solid transparent;
 		text-align: left;
 		min-width: 0;
+		content-visibility: auto;
+		contain-intrinsic-size: 205px 258px;
 		transition:
 			transform 200ms var(--ease-out),
 			background 180ms var(--ease-out),

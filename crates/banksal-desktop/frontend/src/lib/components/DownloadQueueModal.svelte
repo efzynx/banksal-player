@@ -145,7 +145,7 @@
 				</p>
 			{:else}
 				{#each app.downloadQueue as job (job.track_id)}
-					{@const img = coverUrl(job.cover_hash)}
+					{@const img = coverUrl(job.cover_hash, 128)}
 					{@const pct = Math.round(job.ratio * 100)}
 					<div
 						class="job-row"

@@ -24,22 +24,24 @@ export async function listen<T>(
 	return tauriListen<T>(event, (ev) => handler(ev.payload));
 }
 
-export function coverUrl(hash: string | null | undefined): string | null {
+export function coverUrl(hash: string | null | undefined, size = 320): string | null {
 	if (!hash || !hash.trim()) return null;
 	const clean = encodeURIComponent(hash.trim());
+	const qs = size > 0 ? `?w=${size}` : '';
 	if (typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent)) {
-		return `http://banksal-cover.localhost/cover/${clean}`;
+		return `http://banksal-cover.localhost/cover/${clean}${qs}`;
 	}
-	return `banksal-cover://localhost/cover/${clean}`;
+	return `banksal-cover://localhost/cover/${clean}${qs}`;
 }
 
-export function avatarUrl(cacheKey: string | null | undefined): string | null {
+export function avatarUrl(cacheKey: string | null | undefined, size = 128): string | null {
 	if (!cacheKey || !cacheKey.trim()) return null;
 	const clean = encodeURIComponent(cacheKey.trim());
+	const qs = size > 0 ? `?w=${size}` : '';
 	if (typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent)) {
-		return `http://banksal-cover.localhost/avatar/${clean}`;
+		return `http://banksal-cover.localhost/avatar/${clean}${qs}`;
 	}
-	return `banksal-cover://localhost/avatar/${clean}`;
+	return `banksal-cover://localhost/avatar/${clean}${qs}`;
 }
 
 export async function pickAudioFiles(): Promise<string[]> {

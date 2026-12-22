@@ -24,7 +24,7 @@
 		onInspect
 	}: Props = $props();
 
-	let imgSrc = $derived(showCover ? coverUrl(item.cover_hash) : null);
+	let imgSrc = $derived(showCover ? coverUrl(item.cover_hash, 128) : null);
 	let numStr = $derived(`${item.index < 9 ? '0' : ''}${item.index + 1}.`);
 	let isActive = $derived(item.active || app.isCurrentTrack(item.id));
 	let dlRatio = $derived(app.downloadingTracks[item.id]);
@@ -51,7 +51,7 @@
 	{#if showCover}
 		<div class="thumb">
 			{#if imgSrc}
-				<img src={imgSrc} alt={item.title} loading="lazy" />
+				<img src={imgSrc} alt={item.title} loading="lazy" decoding="async" />
 			{:else}
 				<Icon
 					name="album"

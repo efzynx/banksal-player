@@ -8,7 +8,7 @@
 
 	let home = $derived(app.homeData);
 	let cur = $derived(app.playback.current_track);
-	let curCover = $derived(coverUrl(cur?.cover_hash));
+	let curCover = $derived(coverUrl(cur?.cover_hash, 320));
 
 	function openHomeAlbum(al: AlbumDto) {
 		void app.openAlbumDirect(al, 'home', 'all');
@@ -191,12 +191,12 @@
 	{#if home && home.albums.length > 0}
 		<div class="album-shelf">
 			{#each home.albums as al}
-				{@const src = coverUrl(al.cover_hash)}
+				{@const src = coverUrl(al.cover_hash, 320)}
 				{@const playingAlbum = app.isCurrentAlbum(al.album, al.artist)}
 				<button class="shelf-card" class:playing={playingAlbum} onclick={() => openHomeAlbum(al)}>
 					<div class="shelf-cover">
 						{#if src}
-							<img src={src} alt={al.album} loading="lazy" />
+							<img src={src} alt={al.album} loading="lazy" decoding="async" />
 						{:else}
 							<Icon
 								name="album"
@@ -240,7 +240,7 @@
 			{#if home && home.top_songs.length > 0}
 				<div class="top-list">
 					{#each home.top_songs as song}
-						{@const src = coverUrl(song.cover_hash)}
+						{@const src = coverUrl(song.cover_hash, 128)}
 						{@const isCur = song.active || app.isCurrentTrack(song.id)}
 						<button
 							class="top-row"
@@ -249,7 +249,7 @@
 						>
 							<div class="mini-art">
 								{#if src}
-									<img src={src} alt={song.title} loading="lazy" />
+									<img src={src} alt={song.title} loading="lazy" decoding="async" />
 								{:else}
 									<Icon name="album" size={16} color="var(--accent)" />
 								{/if}
@@ -284,7 +284,7 @@
 			{#if home && home.hi_res_tracks.length > 0}
 				<div class="hires-grid">
 					{#each home.hi_res_tracks as trk, idx}
-						{@const src = coverUrl(trk.cover_hash)}
+						{@const src = coverUrl(trk.cover_hash, 128)}
 						{@const isCur = trk.active || app.isCurrentTrack(trk.id)}
 						<button
 							class="hires-card"
@@ -293,7 +293,7 @@
 						>
 							<div class="hires-art">
 								{#if src}
-									<img src={src} alt={trk.title} loading="lazy" />
+									<img src={src} alt={trk.title} loading="lazy" decoding="async" />
 								{:else}
 									<Icon name="graphic_eq" size={17} color="var(--vault)" />
 								{/if}

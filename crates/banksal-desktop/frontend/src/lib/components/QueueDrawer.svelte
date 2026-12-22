@@ -70,7 +70,7 @@
 				<p class="empty">{t('queue_empty', app.isEnglish)}</p>
 			{:else}
 				{#each app.playback.queue as trk, idx}
-					{@const qImg = coverUrl(trk.cover_hash)}
+					{@const qImg = coverUrl(trk.cover_hash, 128)}
 					<div
 						data-queue-active={trk.active ? 'true' : undefined}
 						class="q-row"
@@ -107,7 +107,7 @@
 						</span>
 						<div class="q-art">
 							{#if qImg}
-								<img src={qImg} alt={trk.title} loading="lazy" />
+								<img src={qImg} alt={trk.title} loading="lazy" decoding="async" />
 							{:else}
 								<Icon name="album" size={15} color="var(--accent)" />
 							{/if}

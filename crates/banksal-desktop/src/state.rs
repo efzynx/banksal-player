@@ -118,6 +118,8 @@ pub struct AppState {
     pub shuffle_on: bool,
     pub shuffle_order: Vec<usize>,
     pub playback_gen: Arc<AtomicU64>,
+    pub account_gen: Arc<AtomicU64>,
+    pub local_scan_gen: Arc<AtomicU64>,
     pub last_ended_gen: Option<u64>,
     pub tray: Option<TrayController>,
     pub media: Option<OsMediaController>,
@@ -255,6 +257,8 @@ impl AppState {
             shuffle_on: false,
             shuffle_order: Vec::new(),
             playback_gen: Arc::new(AtomicU64::new(0)),
+            account_gen: Arc::new(AtomicU64::new(0)),
+            local_scan_gen: Arc::new(AtomicU64::new(0)),
             last_ended_gen: None,
             tray: None,
             media: None,
@@ -304,6 +308,7 @@ impl AppState {
             position_ms: snap.position_ms,
             shuffle_on: self.shuffle_on,
             repeat_on: self.repeat_on,
+            repeat_mode: self.repeat_mode.clone(),
             updated_at: now_s,
         };
         let _ = self.store.save_playback_session(&self.account_id, &session);

@@ -392,30 +392,56 @@ class AppStore {
 		}
 
 		await listen<PlaybackTickDto>('playback:tick', (tick) => {
-			this.playback.playing = tick.playing;
-			this.playback.buffering = tick.buffering;
-			this.playback.progress = tick.progress;
-			this.playback.position_ms = tick.position_ms;
-			this.playback.duration_ms = tick.duration_ms;
-			this.playback.time_elapsed = tick.time_elapsed;
-			this.playback.time_total = tick.time_total;
-			this.playback.active_lyric_index = tick.active_lyric_index;
-			this.playback.sleep_timer_label = tick.sleep_timer_label;
-			this.pipeline.bit_perfect_active = tick.bit_perfect_active;
-			this.pipeline.live_peak_l_db = tick.live_peak_l_db;
-			this.pipeline.live_peak_r_db = tick.live_peak_r_db;
-			this.pipeline.live_rms_db = tick.live_rms_db;
-			this.pipeline.live_peak_db = tick.live_peak_db;
-			this.pipeline.live_bass_db = tick.live_bass_db;
-			this.pipeline.buffer_fill_pct = tick.buffer_fill_pct;
-			this.pipeline.played_frames = tick.played_frames;
-			this.pipeline.stream_buffered_ahead_ms = tick.stream_buffered_ahead_ms;
-			if (tick.pcm_kbps > 0) {
-				this.pipeline.pcm_kbps = tick.pcm_kbps;
-				this.pipeline.pcm_rate = `${tick.pcm_kbps} kbps`;
+			if (this.playback.playing !== tick.playing) this.playback.playing = tick.playing;
+			if (this.playback.buffering !== tick.buffering) this.playback.buffering = tick.buffering;
+			if (this.playback.time_elapsed !== tick.time_elapsed) {
+				this.playback.time_elapsed = tick.time_elapsed;
 			}
-			if (tick.buffer_ms > 0) {
-				this.pipeline.buffer_ms = tick.buffer_ms;
+			if (this.playback.time_total !== tick.time_total) {
+				this.playback.time_total = tick.time_total;
+			}
+			if (this.playback.active_lyric_index !== tick.active_lyric_index) {
+				this.playback.active_lyric_index = tick.active_lyric_index;
+			}
+			if (this.playback.sleep_timer_label !== tick.sleep_timer_label) {
+				this.playback.sleep_timer_label = tick.sleep_timer_label;
+			}
+			if (this.pipeline.bit_perfect_active !== tick.bit_perfect_active) {
+				this.pipeline.bit_perfect_active = tick.bit_perfect_active;
+			}
+
+			// Hanya perbarui progress/posisi 13Hz bila tampilan yang memakainya sedang aktif
+			if (this.nowOpen || this.activeRoute === 'home') {
+				this.playback.progress = tick.progress;
+				this.playback.position_ms = tick.position_ms;
+				if (this.playback.duration_ms !== tick.duration_ms) {
+					this.playback.duration_ms = tick.duration_ms;
+				}
+			} else if (Math.abs(this.playback.position_ms - tick.position_ms) >= 900) {
+				this.playback.progress = tick.progress;
+				this.playback.position_ms = tick.position_ms;
+				this.playback.duration_ms = tick.duration_ms;
+			}
+
+			// Hindari 100+ mutasi reaktif/detik untuk meter DSP saat tidak membuka Settings / Live Pipeline
+			const needsLiveMeters =
+				this.livePipelineOpen || (this.activeRoute === 'settings' && !this.nowOpen);
+			if (needsLiveMeters) {
+				this.pipeline.live_peak_l_db = tick.live_peak_l_db;
+				this.pipeline.live_peak_r_db = tick.live_peak_r_db;
+				this.pipeline.live_rms_db = tick.live_rms_db;
+				this.pipeline.live_peak_db = tick.live_peak_db;
+				this.pipeline.live_bass_db = tick.live_bass_db;
+				this.pipeline.buffer_fill_pct = tick.buffer_fill_pct;
+				this.pipeline.played_frames = tick.played_frames;
+				this.pipeline.stream_buffered_ahead_ms = tick.stream_buffered_ahead_ms;
+				if (tick.pcm_kbps > 0 && this.pipeline.pcm_kbps !== tick.pcm_kbps) {
+					this.pipeline.pcm_kbps = tick.pcm_kbps;
+					this.pipeline.pcm_rate = `${tick.pcm_kbps} kbps`;
+				}
+				if (tick.buffer_ms > 0 && this.pipeline.buffer_ms !== tick.buffer_ms) {
+					this.pipeline.buffer_ms = tick.buffer_ms;
+				}
 			}
 		});
 

@@ -443,10 +443,13 @@ fn spawn_lyrics_fetch_for_track(
             }
         }
 
-        // Emit fallback segera agar lirik cepat muncul, lalu upgrade ke word-synced jika belum punya timing kata
+        // Emit fallback segera agar lirik cepat muncul, lalu upgrade ke word-synced hanya jika
+        // bukan pilihan manual user sebelumnya dan belum punya timing kata.
         let mut need_word_upgrade = false;
         if let Some((ref lines, ref plain, ref src)) = found {
-            need_word_upgrade = auto_lyrics && !banksal_core::lyrics::has_word_timing(lines);
+            let is_manual_choice = src.ends_with("(Manual)");
+            need_word_upgrade =
+                auto_lyrics && !is_manual_choice && !banksal_core::lyrics::has_word_timing(lines);
             let updated = {
                 let mut st = state_lyr.lock().unwrap();
                 if st.playback_gen.load(Ordering::SeqCst) == gen {
@@ -484,7 +487,16 @@ fn spawn_lyrics_fetch_for_track(
             if let Some(online) = online_opt {
                 let lines = clean_lyric_lines(online.lines);
                 let plain = clean_plain_lyrics(&online.text);
-                if !lines.is_empty() || !plain.is_empty() {
+                // Jika ini upgrade atas lirik yang sudah terverifikasi, pastikan teks kandidat benar-benar
+                // cocok dengan lagu yang sama & punya word-timing agar tidak menimpa lirik yang benar.
+                let upgrade_valid = if let Some((ref existing_lines, _, _)) = found {
+                    banksal_core::lyrics::has_word_timing(&lines)
+                        && (existing_lines.is_empty()
+                            || banksal_core::lyrics::lyrics_text_compatible(existing_lines, &lines))
+                } else {
+                    true
+                };
+                if upgrade_valid && (!lines.is_empty() || !plain.is_empty()) {
                     let src = if online.source.is_empty() {
                         "Online".to_string()
                     } else {
@@ -569,13 +581,18 @@ pub fn switch_lyrics_provider(
 
         if let Some((lines, plain, src)) = fetched {
             if !lines.is_empty() || !plain.is_empty() {
-                let _ = store.save_cached_lyrics(&trk.id, &src, &lines, &plain);
+                let tagged_src = if !provider.eq_ignore_ascii_case("auto") && !src.ends_with("(Manual)") {
+                    format!("{src} (Manual)")
+                } else {
+                    src
+                };
+                let _ = store.save_cached_lyrics(&trk.id, &tagged_src, &lines, &plain);
                 let ok = {
                     let mut st = state_c.lock().unwrap();
                     if st.playback_gen.load(Ordering::SeqCst) == gen {
                         st.lyrics = lines;
                         st.plain_lyrics = plain;
-                        st.lyrics_source = src;
+                        st.lyrics_source = tagged_src;
                         true
                     } else {
                         false
