@@ -275,15 +275,15 @@ pub fn render_offline(
 
     // ─── Bottom Full-Width Offline Library Card (1:1 Image 15!) ───
     let tab = app.offline_tab.clone();
-    let q = app.offline_search.trim().to_ascii_lowercase();
+    let q = app.offline_search.trim().to_lowercase();
     let filtered: Vec<PlayerTrack> = app
         .offline_tracks
         .iter()
         .filter(|t| {
             q.is_empty()
-                || t.title.to_ascii_lowercase().contains(&q)
-                || t.artist.to_ascii_lowercase().contains(&q)
-                || t.album.to_ascii_lowercase().contains(&q)
+                || t.title.to_lowercase().contains(&q)
+                || t.artist.to_lowercase().contains(&q)
+                || t.album.to_lowercase().contains(&q)
         })
         .cloned()
         .collect();

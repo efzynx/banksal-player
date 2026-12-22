@@ -1291,6 +1291,17 @@ impl BanksalApp {
     // ─── Account Sync & Isolation ────────────────────────────────────────────────
 
     pub fn sync_account(&mut self, acct: SavedAccount) {
+        if acct.token.trim().is_empty() {
+            self.client = None;
+            self.account_id.clear();
+            self.route = Route::Login;
+            self.login_error = if self.is_english() {
+                "Saved account has no API token. Please sign in again.".into()
+            } else {
+                "Akun tersimpan tidak memiliki token API. Silakan masuk ulang.".into()
+            };
+            return;
+        }
         let gen = self.account_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) else {
             self.show_toast("URL server akun tidak valid.");
@@ -1624,12 +1635,15 @@ impl BanksalApp {
                     let user = sess
                         .user
                         .ok_or_else(|| "Respons login tidak menyertakan data pengguna.".to_string())?;
-                    let tok = minted
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .ok_or_else(|| {
-                            "Server tidak mengembalikan token API. Gunakan Token API (bks_pat_...).".to_string()
-                        })?;
+                    let tok = match minted.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+                        Some(t) => t,
+                        None => {
+                            let _ = cli.logout().await;
+                            return Err(
+                                "Server tidak mengembalikan token API. Gunakan Token API (bks_pat_...).".to_string(),
+                            );
+                        }
+                    };
                     let acct = SavedAccount {
                         id: format!("{}::{}", server.trim_end_matches('/'), user.username),
                         server_url: server.trim_end_matches('/').to_string(),

@@ -277,15 +277,23 @@ impl PlayerTrack {
     }
 
     /// Mengembalikan `true` hanya untuk codec lossless terverifikasi.
-    /// Jika `codec` kosong dan `container` adalah `m4a`/`mp4`, kita tidak bisa
-    /// mengasumsikan file tersebut ALAC karena kontainer M4A juga umum berisi AAC lossy.
+    /// Jika `codec` kosong pada kontainer `m4a`/`mp4` (yang bisa berisi AAC lossy maupun ALAC
+    /// lossless), hanya anggap lossless bila metadata `quality` secara eksplisit menyatakan
+    /// lossless — jangan pernah cocokkan `"HIGH"` atau substring `"hi"`.
     pub fn is_lossless(&self) -> bool {
         let c = self.codec.trim().to_ascii_lowercase();
         if c.is_empty() {
             let ct = self.container.trim().to_ascii_lowercase();
+            if matches!(ct.as_str(), "m4a" | "mp4") {
+                let q = self.quality.trim().to_ascii_lowercase();
+                return matches!(
+                    q.as_str(),
+                    "lossless" | "hi-res" | "hi_res" | "hi-res lossless" | "hi_res_lossless"
+                );
+            }
             return !matches!(
                 ct.as_str(),
-                "mp3" | "aac" | "mp4" | "m4a" | "opus" | "ogg" | "vorbis" | "wma" | "webm"
+                "mp3" | "aac" | "opus" | "ogg" | "vorbis" | "wma" | "webm"
             );
         }
         matches!(
@@ -981,5 +989,70 @@ mod tests {
         assert!(!empty_lossy_container.is_lossless());
         assert!(!empty_lossy_container.is_hi_res());
         assert_eq!(empty_lossy_container.quality_label(), "MP3");
+
+        // Kontainer M4A dengan codec ALAC terdeteksi -> Lossless / Hi-Res Lossless.
+        let alac_m4a = PlayerTrack {
+            codec: "alac".into(),
+            container: "m4a".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(alac_m4a.is_lossless());
+        assert!(alac_m4a.is_hi_res());
+        assert_eq!(alac_m4a.quality_label(), "Hi-Res Lossless");
+
+        // Kontainer M4A tanpa codec tapi metadata kualitas eksplisit LOSSLESS (mis. ALAC server).
+        let missing_codec_alac = PlayerTrack {
+            codec: String::new(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 16,
+            sample_rate: 44_100,
+            ..Default::default()
+        };
+        assert!(missing_codec_alac.is_lossless());
+        assert!(!missing_codec_alac.is_hi_res());
+        assert_eq!(missing_codec_alac.quality_label(), "Lossless");
+
+        let missing_codec_alac_hires = PlayerTrack {
+            codec: String::new(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(missing_codec_alac_hires.is_lossless());
+        assert!(missing_codec_alac_hires.is_hi_res());
+        assert_eq!(missing_codec_alac_hires.quality_label(), "Hi-Res Lossless");
+
+        // Kontainer M4A tanpa codec dengan quality HIGH atau kosong tetap TIDAK dianggap lossless.
+        for q in ["", "HIGH", "standard"] {
+            let ambiguous_m4a = PlayerTrack {
+                codec: String::new(),
+                container: "m4a".into(),
+                quality: q.into(),
+                bit_depth: 24,
+                sample_rate: 96_000,
+                ..Default::default()
+            };
+            assert!(!ambiguous_m4a.is_lossless(), "m4a with quality={q:?} must not be lossless");
+            assert!(!ambiguous_m4a.is_hi_res());
+            assert_eq!(ambiguous_m4a.quality_label(), "M4A");
+        }
+
+        // Codec lossy eksplisit (aac) tetap lossy meskipun quality tertulis LOSSLESS.
+        let explicit_aac = PlayerTrack {
+            codec: "aac".into(),
+            container: "m4a".into(),
+            quality: "LOSSLESS".into(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        assert!(!explicit_aac.is_lossless());
+        assert!(!explicit_aac.is_hi_res());
+        assert_eq!(explicit_aac.quality_label(), "AAC");
     }
 }

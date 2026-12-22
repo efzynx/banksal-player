@@ -419,15 +419,15 @@ pub fn render_vault(
     root = root.child(top_card);
 
     // ─── Bottom Card: Manage Vault (2-Column: Tree Left + Edit Selected Track Metadata Right — 1:1 Image 14!) ───
-    let q = app.vault_search.trim().to_ascii_lowercase();
+    let q = app.vault_search.trim().to_lowercase();
     let filtered: Vec<PlayerTrack> = app
         .vault_tracks
         .iter()
         .filter(|t| {
             q.is_empty()
-                || t.title.to_ascii_lowercase().contains(&q)
-                || t.artist.to_ascii_lowercase().contains(&q)
-                || t.album.to_ascii_lowercase().contains(&q)
+                || t.title.to_lowercase().contains(&q)
+                || t.artist.to_lowercase().contains(&q)
+                || t.album.to_lowercase().contains(&q)
         })
         .cloned()
         .collect();
@@ -559,7 +559,7 @@ pub fn render_vault(
             let total_bytes: i64 = gtracks.iter().map(|t| t.size_bytes.max(0)).sum();
             let uniq_albums: HashSet<String> = gtracks
                 .iter()
-                .map(|t| t.album.trim().to_ascii_lowercase())
+                .map(|t| t.album.trim().to_lowercase())
                 .collect();
 
             let mut row_card = recessed_box(p, neu)
