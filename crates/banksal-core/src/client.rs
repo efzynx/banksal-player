@@ -595,6 +595,37 @@ impl BanksalClient {
         Ok(Some(body))
     }
 
+    /// Mengambil statistik mendengarkan beserta deret grafik untuk periode
+    /// `day` / `week` / `month` / `year` / `all` pada offset zona waktu lokal (menit).
+    pub async fn get_me_stats_for_period(
+        &self,
+        limit: u32,
+        period: &str,
+        tz_offset_min: i32,
+        tz_iana: Option<&str>,
+    ) -> Result<Option<ProfileStatsResponse>, ApiError> {
+        let mut url = self.endpoint("/api/v1/me/stats")?;
+        {
+            let mut qp = url.query_pairs_mut();
+            qp.append_pair("limit", &limit.to_string())
+                .append_pair("period", period)
+                .append_pair("tz_offset", &tz_offset_min.clamp(-720, 840).to_string());
+            if let Some(tz) = tz_iana.map(str::trim).filter(|s| !s.is_empty()) {
+                qp.append_pair("tz", tz);
+            }
+        }
+        let resp = self.send_raw::<()>(Method::GET, url, None).await?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        let body: ProfileStatsResponse = resp.json().await?;
+        Ok(Some(body))
+    }
+
     pub async fn record_history(
         &self,
         track_id: &str,

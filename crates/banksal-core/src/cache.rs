@@ -823,6 +823,93 @@ impl LocalStore {
         }
     }
 
+    /// Menyimpan foto profil akun ke file ber-hash konten unik (`av_<acct>_<hash>.png`)
+    /// sekaligus membersihkan file avatar lama milik akun tersebut agar cache tekstur UI
+    /// langsung memuat foto terbaru tanpa perlu restart aplikasi.
+    pub fn write_account_avatar(&self, account_id: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let _ = fs::create_dir_all(&self.cache_cover_dir);
+        let prefix = account_avatar_prefix(account_id);
+        let content_hash = fnv1a64_hex(bytes);
+        let file_name = format!("{prefix}{content_hash}.png");
+        let target = self.cache_cover_dir.join(&file_name);
+
+        if !target.is_file() {
+            let tmp = self.cache_cover_dir.join(format!(".{file_name}.part"));
+            fs::write(&tmp, bytes)?;
+            fs::rename(&tmp, &target)?;
+        }
+
+        // Hapus berkas avatar versi lama milik akun yang sama (termasuk nama legacy).
+        let legacy_name = legacy_avatar_filename(account_id);
+        if let Ok(entries) = fs::read_dir(&self.cache_cover_dir) {
+            for ent in entries.flatten() {
+                let name = ent.file_name();
+                let name_str = name.to_string_lossy();
+                if (name_str.starts_with(&prefix) && name_str != file_name)
+                    || (!legacy_name.is_empty() && name_str == legacy_name)
+                {
+                    let _ = fs::remove_file(ent.path());
+                }
+            }
+        }
+        Ok(target)
+    }
+
+    /// Membaca path avatar tersimpan terbaru milik akun (mendukung migrasi nama legacy).
+    pub fn read_account_avatar(&self, account_id: &str) -> Option<PathBuf> {
+        let prefix = account_avatar_prefix(account_id);
+        let mut best: Option<(SystemTime, PathBuf)> = None;
+        if let Ok(entries) = fs::read_dir(&self.cache_cover_dir) {
+            for ent in entries.flatten() {
+                let name = ent.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with(&prefix)
+                    && (name_str.ends_with(".png") || name_str.ends_with(".jpg"))
+                {
+                    let path = ent.path();
+                    if path.is_file() {
+                        let mtime = ent
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(UNIX_EPOCH);
+                        if best.as_ref().map(|(t, _)| mtime >= *t).unwrap_or(true) {
+                            best = Some((mtime, path));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            return Some(p);
+        }
+        let legacy = legacy_avatar_filename(account_id);
+        if !legacy.is_empty() {
+            let p = self.cache_cover_dir.join(legacy);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Menghapus seluruh berkas avatar tersimpan milik akun dari cache lokal.
+    pub fn delete_account_avatar(&self, account_id: &str) -> Result<()> {
+        let prefix = account_avatar_prefix(account_id);
+        let legacy_name = legacy_avatar_filename(account_id);
+        if let Ok(entries) = fs::read_dir(&self.cache_cover_dir) {
+            for ent in entries.flatten() {
+                let name = ent.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with(&prefix)
+                    || (!legacy_name.is_empty() && name_str == legacy_name)
+                {
+                    let _ = fs::remove_file(ent.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_cached_lyrics(&self, track_key: &str) -> Result<Option<(Vec<LyricLine>, String, String)>> {
         let conn = self.conn.lock().expect("lock store");
         let row: Option<(String, String, String)> = conn
@@ -987,6 +1074,31 @@ fn safe_audio_ext(codec: &str) -> &'static str {
         "opus" => "opus",
         "wav" => "wav",
         _ => "flac",
+    }
+}
+
+fn fnv1a64_hex(data: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in data {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn account_avatar_prefix(account_id: &str) -> String {
+    format!("av_{}_", fnv1a64_hex(account_id.as_bytes()))
+}
+
+fn legacy_avatar_filename(account_id: &str) -> String {
+    let clean: String = account_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!("avatar{clean}")
     }
 }
 
@@ -1320,6 +1432,33 @@ mod tests {
         assert_eq!(store.cache_total_bytes_for("srv::alice").unwrap(), (0, 0));
         assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));
         assert!(pb.is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_avatar_versioned_cache_roundtrip() {
+        let dir = temp_dir();
+        let store = LocalStore::open_in(&dir).unwrap();
+
+        assert!(store.read_account_avatar("srv::alice").is_none());
+        let p1 = store.write_account_avatar("srv::alice", b"img-v1").unwrap();
+        assert!(p1.is_file());
+        assert_eq!(store.read_account_avatar("srv::alice"), Some(p1.clone()));
+
+        // Foto baru harus menghasilkan path unik agar cache tekstur UI langsung diperbarui.
+        let p2 = store.write_account_avatar("srv::alice", b"img-v2-updated").unwrap();
+        assert_ne!(p1, p2);
+        assert!(!p1.exists(), "berkas avatar lama harus dibersihkan");
+        assert!(p2.is_file());
+        assert_eq!(store.read_account_avatar("srv::alice"), Some(p2.clone()));
+
+        // Akun lain tetap terisolasi.
+        let pb = store.write_account_avatar("srv::bob", b"bob-img").unwrap();
+        store.delete_account_avatar("srv::alice").unwrap();
+        assert!(store.read_account_avatar("srv::alice").is_none());
+        assert!(!p2.exists());
+        assert_eq!(store.read_account_avatar("srv::bob"), Some(pb));
 
         let _ = fs::remove_dir_all(&dir);
     }
