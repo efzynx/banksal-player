@@ -3,19 +3,21 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, HeaderValue, RANGE,
+    HeaderMap, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, RANGE,
 };
 use reqwest::{Client, Method, Response, StatusCode};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use thiserror::Error;
 use url::Url;
 
 use crate::models::{
-    AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse, AdminUserDetail,
-    AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage, ApiErrorBody,
-    ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse, LyricsResponse,
-    PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
+    AdminCurrentJobResponse, AdminIndexJob, AdminJobStartResponse, AdminKeyEnvelope, AdminKeyInput,
+    AdminKeysResponse, AdminOrganizePreviewResponse, AdminRevokeAllResponse, AdminSettingsResponse,
+    AdminSettingsValues, AdminStatsResponse, AdminStorageDeleteResponse, AdminStorageResponse,
+    AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
+    ApiErrorBody, ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse,
+    LyricsResponse, PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
     PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
     ProfileStatsResponse, ProfileUpdateResponse, SessionResponse, StreamResponse,
     TokenCreatedResponse, TracksPage, UserInfo, UsernameCheckResponse, VaultDeleteResponse,
@@ -47,22 +49,18 @@ impl ApiError {
     /// Pesan ramah pengguna tanpa kode HTTP mentah, mengikuti bahasa aktif (`en`).
     pub fn user_message(&self, en: bool) -> String {
         match self {
-            ApiError::InvalidUrl(_) => {
-                if en {
-                    "Please enter a valid server address."
-                } else {
-                    "Alamat server tidak valid."
-                }
-                .to_string()
+            ApiError::InvalidUrl(_) => if en {
+                "Please enter a valid server address."
+            } else {
+                "Alamat server tidak valid."
             }
-            ApiError::Network(_) => {
-                if en {
-                    "Couldn't reach the server. Please check your connection."
-                } else {
-                    "Tidak dapat terhubung ke server. Periksa koneksi Anda."
-                }
-                .to_string()
+            .to_string(),
+            ApiError::Network(_) => if en {
+                "Couldn't reach the server. Please check your connection."
+            } else {
+                "Tidak dapat terhubung ke server. Periksa koneksi Anda."
             }
+            .to_string(),
             ApiError::Http {
                 status,
                 code,
@@ -490,9 +488,7 @@ impl BanksalClient {
 
         let mut req = self.http.request(method, url).headers(headers);
         if let Some(payload) = body {
-            req = req
-                .header(CONTENT_TYPE, "application/json")
-                .json(payload);
+            req = req.header(CONTENT_TYPE, "application/json").json(payload);
         }
         Ok(req.send().await?)
     }
@@ -586,7 +582,8 @@ impl BanksalClient {
             .append_pair("sort", sort)
             .append_pair("limit", &limit.to_string())
             .append_pair("offset", &offset.to_string());
-        self.send_json::<AlbumsPage, ()>(Method::GET, url, None).await
+        self.send_json::<AlbumsPage, ()>(Method::GET, url, None)
+            .await
     }
 
     /// Mengambil seluruh album sesuai filter dengan paginasi otomatis (tidak terpotong batas 200/halaman server).
@@ -603,10 +600,7 @@ impl BanksalClient {
             let page = self.list_albums(scope, query, sort, limit, offset).await?;
             let got = page.albums.len();
             all_albums.extend(page.albums);
-            if got == 0
-                || (all_albums.len() as i64) >= page.total
-                || (got as u32) < limit
-            {
+            if got == 0 || (all_albums.len() as i64) >= page.total || (got as u32) < limit {
                 break page.total;
             }
             offset += got as u32;
@@ -631,7 +625,8 @@ impl BanksalClient {
             .append_pair("scope", scope)
             .append_pair("q", query)
             .append_pair("limit", &limit.to_string());
-        self.send_json::<ArtistsPage, ()>(Method::GET, url, None).await
+        self.send_json::<ArtistsPage, ()>(Method::GET, url, None)
+            .await
     }
 
     pub async fn list_tracks(
@@ -659,7 +654,8 @@ impl BanksalClient {
                 qp.append_pair("album", album);
             }
         }
-        self.send_json::<TracksPage, ()>(Method::GET, url, None).await
+        self.send_json::<TracksPage, ()>(Method::GET, url, None)
+            .await
     }
 
     /// Mengambil seluruh track sesuai filter dengan paginasi otomatis (tidak terpotong batas halaman server).
@@ -893,7 +889,8 @@ impl BanksalClient {
 
     pub async fn list_history(&self, limit: u32) -> Result<HistoryResponse, ApiError> {
         let mut url = self.endpoint("/api/v1/history")?;
-        url.query_pairs_mut().append_pair("limit", &limit.to_string());
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
         self.send_json::<HistoryResponse, ()>(Method::GET, url, None)
             .await
     }
@@ -902,7 +899,8 @@ impl BanksalClient {
     /// Mengembalikan `Ok(None)` jika server belum menyediakan endpoint tersebut (HTTP 404/405).
     pub async fn get_me_stats(&self, limit: u32) -> Result<Option<ProfileStatsResponse>, ApiError> {
         let mut url = self.endpoint("/api/v1/me/stats")?;
-        url.query_pairs_mut().append_pair("limit", &limit.to_string());
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
         let resp = self.send_raw::<()>(Method::GET, url, None).await?;
         let status = resp.status();
         if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
@@ -1291,8 +1289,14 @@ impl BanksalClient {
             email: &'a str,
         }
         let url = self.endpoint("/api/v1/password-reset/request")?;
-        self.send_json(Method::POST, url, Some(&Body { email: email.trim() }))
-            .await
+        self.send_json(
+            Method::POST,
+            url,
+            Some(&Body {
+                email: email.trim(),
+            }),
+        )
+        .await
     }
 
     /// Menyelesaikan reset kata sandi memakai kode OTP 6 digit.
@@ -1395,13 +1399,7 @@ impl BanksalClient {
             let mut segs = url
                 .path_segments_mut()
                 .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-            segs.extend([
-                "api",
-                "v1",
-                "users",
-                &user_id.to_string(),
-                "avatar",
-            ]);
+            segs.extend(["api", "v1", "users", &user_id.to_string(), "avatar"]);
         }
         if !version.trim().is_empty() {
             url.query_pairs_mut().append_pair("v", version.trim());
@@ -1476,9 +1474,8 @@ impl BanksalClient {
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
 
-        let meta = std::fs::metadata(file_path).map_err(|e| {
-            ApiError::InvalidUrl(format!("Gagal membaca berkas lokal: {e}"))
-        })?;
+        let meta = std::fs::metadata(file_path)
+            .map_err(|e| ApiError::InvalidUrl(format!("Gagal membaca berkas lokal: {e}")))?;
         let total_size = meta.len();
         if total_size == 0 {
             return Err(ApiError::InvalidUrl("Berkas audio kosong (0 byte).".into()));
@@ -1525,7 +1522,10 @@ impl BanksalClient {
 
         if cancel.load(Ordering::SeqCst) {
             if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                tracing::warn!(
+                    "gagal membatalkan sesi upload Vault {}: {err}",
+                    init_resp.upload_id
+                );
             }
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
@@ -1542,7 +1542,10 @@ impl BanksalClient {
             Ok(f) => f,
             Err(e) => {
                 if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                    tracing::warn!(
+                        "gagal membatalkan sesi upload Vault {}: {err}",
+                        init_resp.upload_id
+                    );
                 }
                 clear_active();
                 return Err(ApiError::InvalidUrl(format!(
@@ -1557,7 +1560,10 @@ impl BanksalClient {
         while offset < total_size {
             if cancel.load(Ordering::SeqCst) {
                 if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                    tracing::warn!(
+                        "gagal membatalkan sesi upload Vault {}: {err}",
+                        init_resp.upload_id
+                    );
                 }
                 clear_active();
                 return Err(ApiError::InvalidUrl("CANCELLED".into()));
@@ -1569,7 +1575,10 @@ impl BanksalClient {
                     Ok(n) => n,
                     Err(e) => {
                         if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                            tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                            tracing::warn!(
+                                "gagal membatalkan sesi upload Vault {}: {err}",
+                                init_resp.upload_id
+                            );
                         }
                         clear_active();
                         return Err(ApiError::InvalidUrl(format!(
@@ -1602,13 +1611,19 @@ impl BanksalClient {
             for attempt in 0..3 {
                 if cancel.load(Ordering::SeqCst) {
                     if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                        tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                        tracing::warn!(
+                            "gagal membatalkan sesi upload Vault {}: {err}",
+                            init_resp.upload_id
+                        );
                     }
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
                 let mut headers = HeaderMap::new();
-                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+                headers.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
                 if let Some(tok) = self.bearer_token() {
                     if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                         headers.insert(AUTHORIZATION, val);
@@ -1623,7 +1638,10 @@ impl BanksalClient {
                     .await;
                 if cancel.load(Ordering::SeqCst) {
                     if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                        tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                        tracing::warn!(
+                            "gagal membatalkan sesi upload Vault {}: {err}",
+                            init_resp.upload_id
+                        );
                     }
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
@@ -1651,7 +1669,10 @@ impl BanksalClient {
 
             if let Some(err) = last_err {
                 if let Err(cerr) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!("gagal membatalkan sesi upload Vault {}: {cerr}", init_resp.upload_id);
+                    tracing::warn!(
+                        "gagal membatalkan sesi upload Vault {}: {cerr}",
+                        init_resp.upload_id
+                    );
                 }
                 clear_active();
                 return Err(err);
@@ -1663,7 +1684,10 @@ impl BanksalClient {
 
         if cancel.load(Ordering::SeqCst) {
             if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                tracing::warn!("gagal membatalkan sesi upload Vault {}: {err}", init_resp.upload_id);
+                tracing::warn!(
+                    "gagal membatalkan sesi upload Vault {}: {err}",
+                    init_resp.upload_id
+                );
             }
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
@@ -1729,7 +1753,10 @@ impl BanksalClient {
     }
 
     /// Mengunduh byte audio penuh untuk penyimpanan offline dengan streaming chunk + otomatis resume via HTTP Range.
-    pub async fn download_stream_bytes(&self, stream: &StreamResponse) -> Result<Vec<u8>, ApiError> {
+    pub async fn download_stream_bytes(
+        &self,
+        stream: &StreamResponse,
+    ) -> Result<Vec<u8>, ApiError> {
         self.download_stream_bytes_with_progress(stream, |_, _| {})
             .await
     }
@@ -1823,7 +1850,10 @@ impl BanksalClient {
                 match resp.chunk().await {
                     Ok(Some(chunk)) => {
                         buf.extend_from_slice(&chunk);
-                        on_progress(buf.len() as u64, expected_total.map(|t| t as u64).unwrap_or(0));
+                        on_progress(
+                            buf.len() as u64,
+                            expected_total.map(|t| t as u64).unwrap_or(0),
+                        );
                     }
                     Ok(None) => break,
                     Err(e) => {
@@ -1849,7 +1879,10 @@ impl BanksalClient {
             }
 
             let final_len = buf.len() as u64;
-            on_progress(final_len, expected_total.map(|t| t as u64).unwrap_or(final_len));
+            on_progress(
+                final_len,
+                expected_total.map(|t| t as u64).unwrap_or(final_len),
+            );
             return Ok(buf);
         }
 
@@ -2002,6 +2035,382 @@ impl BanksalClient {
         let url = self.endpoint("/api/v1/settings")?;
         self.send_json(Method::PUT, url, Some(values)).await
     }
+
+    // ─── Admin: API Key addon ────────────────────────────────────────────────
+
+    pub async fn admin_list_keys(
+        &self,
+        query: &str,
+        status: &str,
+        sort: &str,
+        page: i64,
+        limit: i64,
+    ) -> Result<AdminKeysResponse, ApiError> {
+        let mut url = self.endpoint("/api/v1/keys")?;
+        {
+            let mut qp = url.query_pairs_mut();
+            if !query.trim().is_empty() {
+                qp.append_pair("q", query.trim());
+            }
+            if !status.trim().is_empty() {
+                qp.append_pair("status", status.trim());
+            }
+            if !sort.trim().is_empty() {
+                qp.append_pair("sort", sort.trim());
+            }
+            qp.append_pair("page", &page.max(1).to_string());
+            qp.append_pair("limit", &limit.clamp(1, 100).to_string());
+        }
+        self.send_json::<AdminKeysResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_create_key(
+        &self,
+        input: &AdminKeyInput,
+    ) -> Result<AdminKeyEnvelope, ApiError> {
+        let url = self.endpoint("/api/v1/keys")?;
+        self.send_json(Method::POST, url, Some(input)).await
+    }
+
+    pub async fn admin_patch_key(
+        &self,
+        key_id: i64,
+        input: &AdminKeyInput,
+    ) -> Result<AdminKeyEnvelope, ApiError> {
+        let url = self.endpoint(&format!("/api/v1/keys/{key_id}"))?;
+        self.send_json(Method::PATCH, url, Some(input)).await
+    }
+
+    pub async fn admin_revoke_key(&self, key_id: i64) -> Result<AdminKeyEnvelope, ApiError> {
+        let url = self.endpoint(&format!("/api/v1/keys/{key_id}/revoke"))?;
+        self.send_json::<AdminKeyEnvelope, ()>(Method::POST, url, None)
+            .await
+    }
+
+    pub async fn admin_restore_key(&self, key_id: i64) -> Result<AdminKeyEnvelope, ApiError> {
+        let url = self.endpoint(&format!("/api/v1/keys/{key_id}/restore"))?;
+        self.send_json::<AdminKeyEnvelope, ()>(Method::POST, url, None)
+            .await
+    }
+
+    pub async fn admin_delete_key(&self, key_id: i64) -> Result<(), ApiError> {
+        let url = self.endpoint(&format!("/api/v1/keys/{key_id}"))?;
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub async fn admin_revoke_all_keys(&self) -> Result<AdminRevokeAllResponse, ApiError> {
+        let url = self.endpoint("/api/v1/keys/revoke-all")?;
+        self.send_json::<AdminRevokeAllResponse, ()>(Method::POST, url, None)
+            .await
+    }
+
+    // ─── Admin: Penyimpanan global ───────────────────────────────────────────
+
+    pub async fn admin_list_storage(
+        &self,
+        prefix: &str,
+        status: &str,
+        after: &str,
+    ) -> Result<AdminStorageResponse, ApiError> {
+        let mut url = self.endpoint("/api/v1/storage")?;
+        {
+            let mut qp = url.query_pairs_mut();
+            if !prefix.is_empty() {
+                qp.append_pair("prefix", prefix);
+            }
+            if !status.trim().is_empty() {
+                qp.append_pair("status", status.trim());
+            }
+            if !after.is_empty() {
+                qp.append_pair("after", after);
+            }
+        }
+        self.send_json::<AdminStorageResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_storage_current_job(&self) -> Result<AdminCurrentJobResponse, ApiError> {
+        let url = self.endpoint("/api/v1/storage/jobs")?;
+        self.send_json::<AdminCurrentJobResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_storage_cancel_job(&self, job_id: &str) -> Result<AdminIndexJob, ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "storage", "jobs", job_id, "cancel"]);
+        }
+        self.send_json::<AdminIndexJob, ()>(Method::POST, url, None)
+            .await
+    }
+
+    /// Indeks objek tertentu (`keys`) atau semua yang belum terindeks pada
+    /// `prefix` (`mode="belum"`), mengikuti halaman Penyimpanan web.
+    pub async fn admin_storage_start_index(
+        &self,
+        keys: &[String],
+        prefix: &str,
+    ) -> Result<AdminJobStartResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            keys: Option<&'a [String]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mode: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            prefix: Option<&'a str>,
+        }
+        let body = if keys.is_empty() {
+            Body {
+                keys: None,
+                mode: Some("belum"),
+                prefix: Some(prefix),
+            }
+        } else {
+            Body {
+                keys: Some(keys),
+                mode: None,
+                prefix: None,
+            }
+        };
+        let url = self.endpoint("/api/v1/storage/index")?;
+        self.send_json(Method::POST, url, Some(&body)).await
+    }
+
+    pub async fn admin_storage_organize_preview(
+        &self,
+        prefix: &str,
+    ) -> Result<AdminOrganizePreviewResponse, ApiError> {
+        let mut url = self.endpoint("/api/v1/storage/organize")?;
+        if !prefix.is_empty() {
+            url.query_pairs_mut().append_pair("prefix", prefix);
+        }
+        self.send_json::<AdminOrganizePreviewResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_storage_organize_start(
+        &self,
+        prefix: &str,
+    ) -> Result<AdminJobStartResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            prefix: &'a str,
+        }
+        let url = self.endpoint("/api/v1/storage/organize")?;
+        self.send_json(Method::POST, url, Some(&Body { prefix }))
+            .await
+    }
+
+    pub async fn admin_storage_delete(
+        &self,
+        keys: &[String],
+        delete_file: bool,
+    ) -> Result<AdminStorageDeleteResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            keys: &'a [String],
+            delete_file: bool,
+        }
+        let url = self.endpoint("/api/v1/storage/delete")?;
+        self.send_json(Method::POST, url, Some(&Body { keys, delete_file }))
+            .await
+    }
+
+    /// Unggah satu berkas audio ke penyimpanan global:
+    /// `POST /api/v1/storage/uploads` -> `PUT .../{id}?offset=...` ->
+    /// `POST .../{id}/complete`. Sesi dibatalkan di server bila gagal.
+    pub async fn admin_storage_upload_file<F>(
+        &self,
+        file_path: &std::path::Path,
+        prefix: &str,
+        auto_organize: bool,
+        mut on_progress: F,
+    ) -> Result<(), ApiError>
+    where
+        F: FnMut(u64, u64),
+    {
+        let filename = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "upload.flac".to_string());
+        let total_size = std::fs::metadata(file_path)
+            .map_err(|e| ApiError::InvalidUrl(format!("Gagal membaca berkas lokal: {e}")))?
+            .len();
+        if total_size == 0 {
+            return Err(ApiError::InvalidUrl("Berkas audio kosong (0 byte).".into()));
+        }
+
+        #[derive(Serialize)]
+        struct InitBody<'a> {
+            filename: &'a str,
+            size_bytes: u64,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            prefix: &'a str,
+            auto_organize: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct InitResp {
+            upload_id: String,
+            #[serde(default)]
+            chunk_size: usize,
+        }
+
+        let init_url = self.endpoint("/api/v1/storage/uploads")?;
+        let init_resp: InitResp = self
+            .send_json(
+                Method::POST,
+                init_url,
+                Some(&InitBody {
+                    filename: &filename,
+                    size_bytes: total_size,
+                    prefix,
+                    auto_organize,
+                }),
+            )
+            .await?;
+
+        let result = self
+            .admin_storage_upload_chunks(
+                file_path,
+                &init_resp.upload_id,
+                init_resp.chunk_size,
+                total_size,
+                &mut on_progress,
+            )
+            .await;
+        if result.is_err() {
+            let _ = self.admin_storage_cancel_upload(&init_resp.upload_id).await;
+        }
+        result
+    }
+
+    async fn admin_storage_upload_chunks<F>(
+        &self,
+        file_path: &std::path::Path,
+        upload_id: &str,
+        server_chunk: usize,
+        total_size: u64,
+        on_progress: &mut F,
+    ) -> Result<(), ApiError>
+    where
+        F: FnMut(u64, u64),
+    {
+        use std::io::Read;
+
+        let chunk_size = if server_chunk > 0 {
+            server_chunk.clamp(256 * 1024, 2 * 1024 * 1024)
+        } else {
+            2 * 1024 * 1024
+        };
+        let mut file = std::fs::File::open(file_path)
+            .map_err(|e| ApiError::InvalidUrl(format!("Gagal membuka berkas untuk unggah: {e}")))?;
+        let mut offset: u64 = 0;
+        let mut buf = vec![0u8; chunk_size];
+        on_progress(0, total_size);
+
+        while offset < total_size {
+            let want = ((total_size - offset) as usize).min(chunk_size);
+            let mut filled = 0usize;
+            while filled < want {
+                let n = file.read(&mut buf[filled..want]).map_err(|e| {
+                    ApiError::InvalidUrl(format!("Gagal membaca chunk berkas: {e}"))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                break;
+            }
+
+            let mut chunk_url = self.base_url.clone();
+            {
+                let mut segs = chunk_url
+                    .path_segments_mut()
+                    .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+                segs.extend(["api", "v1", "storage", "uploads", upload_id]);
+            }
+            chunk_url
+                .query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            if let Some(tok) = self.bearer_token() {
+                if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                    headers.insert(AUTHORIZATION, val);
+                }
+            }
+            let resp = self
+                .download_http
+                .put(chunk_url)
+                .headers(headers)
+                .body(buf[..filled].to_vec())
+                .send()
+                .await?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(parse_http_error(resp, status).await);
+            }
+            offset += filled as u64;
+            on_progress(offset, total_size);
+        }
+
+        let mut complete_url = self.base_url.clone();
+        {
+            let mut segs = complete_url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "storage", "uploads", upload_id, "complete"]);
+        }
+        let mut headers = HeaderMap::new();
+        if let Some(tok) = self.bearer_token() {
+            if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+                headers.insert(AUTHORIZATION, val);
+            }
+        }
+        let resp = self
+            .download_http
+            .post(complete_url)
+            .headers(headers)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub async fn admin_storage_cancel_upload(&self, upload_id: &str) -> Result<(), ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "storage", "uploads", upload_id]);
+        }
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
 }
 
 async fn parse_http_error(resp: Response, status: StatusCode) -> ApiError {
@@ -2053,7 +2462,10 @@ mod tests {
             retry_after: None,
         };
         assert_eq!(unauth.user_message(true), "Incorrect username or password.");
-        assert_eq!(unauth.user_message(false), "Username atau kata sandi salah.");
+        assert_eq!(
+            unauth.user_message(false),
+            "Username atau kata sandi salah."
+        );
 
         let rate = ApiError::Http {
             status: StatusCode::TOO_MANY_REQUESTS,
@@ -2091,7 +2503,10 @@ mod tests {
             Some("bks_pat_demo123".to_string()),
         )
         .unwrap();
-        let page = client.list_albums("all", "", "recent", 40, 0).await.unwrap();
+        let page = client
+            .list_albums("all", "", "recent", 40, 0)
+            .await
+            .unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.albums[0].album, "AM");
         assert_eq!(page.albums[0].artist, "Arctic Monkeys");
@@ -2294,7 +2709,9 @@ mod tests {
                     }
                 };
                 let head_str = String::from_utf8_lossy(&head_buf[..header_end]).to_string();
-                assert!(head_str.contains(&format!("PUT /api/v1/me/vault/uploads/up-test-1?offset={expected_off}")));
+                assert!(head_str.contains(&format!(
+                    "PUT /api/v1/me/vault/uploads/up-test-1?offset={expected_off}"
+                )));
                 let cl: usize = head_str
                     .lines()
                     .find_map(|l| {
@@ -2315,7 +2732,9 @@ mod tests {
                     got_body += n;
                 }
                 received_total += got_body;
-                let ok_b = format!(r#"{{"upload_id":"up-test-1","received":{received_total},"total":{expected_len}}}"#);
+                let ok_b = format!(
+                    r#"{{"upload_id":"up-test-1","received":{received_total},"total":{expected_len}}}"#
+                );
                 let ok_r = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                     ok_b.len(),
@@ -2329,7 +2748,8 @@ mod tests {
             let (mut s3, _) = listener.accept().await.unwrap();
             let mut b3 = [0u8; 2048];
             let n3 = s3.read(&mut b3).await.unwrap();
-            assert!(String::from_utf8_lossy(&b3[..n3]).contains("POST /api/v1/me/vault/uploads/up-test-1/complete"));
+            assert!(String::from_utf8_lossy(&b3[..n3])
+                .contains("POST /api/v1/me/vault/uploads/up-test-1/complete"));
             let b3_ok = r#"{"ok":true}"#;
             let r3 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -2339,7 +2759,8 @@ mod tests {
             s3.write_all(r3.as_bytes()).await.unwrap();
         });
 
-        let client = BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_up".into())).unwrap();
+        let client =
+            BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_up".into())).unwrap();
         let mut stages = Vec::new();
         client
             .upload_vault_file_with_progress(&tmp_path, "demo.flac", |sent, tot, stage| {
@@ -2389,7 +2810,8 @@ mod tests {
             s2.write_all(resp2.as_bytes()).await.unwrap();
         });
 
-        let client = BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_v".into())).unwrap();
+        let client =
+            BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_v".into())).unwrap();
         let del = client
             .delete_vault_tracks(&["v-trk-1".into()], true)
             .await
@@ -2402,5 +2824,160 @@ mod tests {
             .await
             .unwrap();
         assert!(!synced);
+    }
+    #[tokio::test]
+    async fn admin_keys_list_create_and_patch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let bodies = [
+                r#"{"keys":[{"id":7,"name":"Addon","masked":"bks_…1234","copy_value":"bks_1234","status":"aktif","status_label":"Aktif","created":"23 Des 2026","expires_label":"22 Jan 2027","days_left":30,"days_total":30,"quota_text":"60 track/hari","daily_tracks":60,"daily_gb":"2","slots":2,"user_id":1}],"total":1,"page":1,"pages":1,"limit":10,"limits":{"days":30,"max_per_key":60,"budget_gb":20}}"#,
+                r#"{"key":{"id":8,"name":"Baru","status":"aktif","status_label":"Aktif"},"plain":"plain-test-key"}"#,
+                r#"{"key":{"id":8,"name":"Baru Edit","status":"dicabut","status_label":"Dicabut","daily_tracks":0,"daily_gb":"","slots":0},"plain":""}"#,
+            ];
+            let expected = [
+                "GET /api/v1/keys?q=addon&status=aktif&sort=terbaru&page=1&limit=10",
+                "POST /api/v1/keys",
+                "PATCH /api/v1/keys/8",
+            ];
+            for (body, want) in bodies.into_iter().zip(expected) {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.contains(want), "request: {req}");
+                assert!(req
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer admin-test-token"));
+                if want.starts_with("POST") {
+                    assert!(req.contains(r#""name":"Baru""#));
+                    assert!(req.contains(r#""daily_tracks":10"#));
+                }
+                if want.starts_with("PATCH") {
+                    assert!(req.contains(r#""note":"Baru Edit""#));
+                    assert!(req.contains(r#""status":"dicabut""#));
+                    assert!(req.contains(r#""daily_tracks":0"#));
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client =
+            BanksalClient::new(&format!("http://{addr}"), Some("admin-test-token".into())).unwrap();
+        let listed = client
+            .admin_list_keys("addon", "aktif", "terbaru", 1, 10)
+            .await
+            .unwrap();
+        assert_eq!(listed.total, 1);
+        assert_eq!(listed.keys[0].id, 7);
+        assert_eq!(listed.keys[0].user_id, Some(1));
+        assert_eq!(listed.limits.max_per_key, 60);
+
+        let created = client
+            .admin_create_key(&AdminKeyInput {
+                name: Some("Baru".into()),
+                daily_tracks: Some(10),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.key.id, 8);
+        assert_eq!(created.plain, "plain-test-key");
+
+        let patched = client
+            .admin_patch_key(
+                8,
+                &AdminKeyInput {
+                    note: Some("Baru Edit".into()),
+                    status: Some("dicabut".into()),
+                    days: Some(30),
+                    daily_tracks: Some(0),
+                    daily_gb: Some(0.0),
+                    slots: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(patched.key.name, "Baru Edit");
+        assert_eq!(patched.key.status, "dicabut");
+    }
+
+    #[tokio::test]
+    async fn admin_storage_list_job_organize_and_delete() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let bodies = [
+                r#"{"available":true,"bucket":"music","prefix":"Album/","status":"belum","next":"","truncated":false,"count_sudah":1,"count_belum":1,"segments":[{"name":"Album","path":"Album/"}],"folders":[{"name":"Live","path":"Album/Live/"}],"objects":[{"key":"Album/a.flac","name":"a.flac","size":"10 MB","size_bytes":10485760,"modified":"23 Des 2026","track_id":"","title":"A","artist":"Artist"}]}"#,
+                r#"{"job":{"id":"job-1","kind":"index","status":"running","percent":40,"total":10,"done":4,"ok":4,"failed":0,"created_at":123,"items":[]}}"#,
+                r#"{"total_tracks":3,"already_organized":2,"pending_count":1,"pending":[{"track_id":"t1","title":"A","artist":"Artist","album":"Album","from":"a.flac","to":"Artist/Album/a.flac"}]}"#,
+                r#"{"deleted":["Album/a.flac"],"failed":[],"deleted_count":1,"failed_count":0,"pruned_covers":1}"#,
+            ];
+            let expected = [
+                "GET /api/v1/storage?prefix=Album%2F&status=belum",
+                "GET /api/v1/storage/jobs",
+                "GET /api/v1/storage/organize?prefix=Album%2F",
+                "POST /api/v1/storage/delete",
+            ];
+            for (body, want) in bodies.into_iter().zip(expected) {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.contains(want), "request: {req}");
+                assert!(req
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer admin-test-token"));
+                if want.contains("delete") {
+                    assert!(req.contains("Album/a.flac"));
+                    assert!(req.contains(r#""delete_file":true"#));
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client =
+            BanksalClient::new(&format!("http://{addr}"), Some("admin-test-token".into())).unwrap();
+        let storage = client
+            .admin_list_storage("Album/", "belum", "")
+            .await
+            .unwrap();
+        assert!(storage.available);
+        assert_eq!(storage.segments[0].path, "Album/");
+        assert_eq!(storage.objects[0].title.as_deref(), Some("A"));
+
+        let job = client
+            .admin_storage_current_job()
+            .await
+            .unwrap()
+            .job
+            .unwrap();
+        assert_eq!(job.id, "job-1");
+        assert_eq!(job.percent, Some(40));
+
+        let preview = client
+            .admin_storage_organize_preview("Album/")
+            .await
+            .unwrap();
+        assert_eq!(preview.pending_count, 1);
+        assert_eq!(preview.pending[0].to, "Artist/Album/a.flac");
+
+        let deleted = client
+            .admin_storage_delete(&["Album/a.flac".into()], true)
+            .await
+            .unwrap();
+        assert_eq!(deleted.deleted_count, 1);
+        assert_eq!(deleted.pruned_covers, 1);
     }
 }

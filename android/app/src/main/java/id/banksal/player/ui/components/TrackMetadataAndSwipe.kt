@@ -485,7 +485,7 @@ fun TrackMetadataDialog(
     val str = BanksalTheme.strings
     val isEn = !str.isIndonesian
     val isLocal = track.scope == "local" || track.id.startsWith("local::")
-    val denial = track.downloadDenial(canDownload)
+    val denial = track.downloadDenial(canDownload, isOwnVault)
     val canOffline = isCached || denial == DownloadDenial.ALLOWED || denial == DownloadDenial.LOCAL
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }

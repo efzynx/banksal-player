@@ -1779,9 +1779,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val idSet = updatedIds
             fun patch(list: List<PlayerTrack>) = list.map { t ->
                 if (t.id in idSet) {
+                    // Pemilik Vault selalu tetap diizinkan mengunduh lagunya sendiri walau visibilitasnya public_stream.
                     t.copy(
                         visibility = vis,
-                        downloadAllowed = vis != "public_stream",
+                        downloadAllowed = true,
+                        downloadDenyReason = "",
                     )
                 } else t
             }
@@ -1798,10 +1800,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     favoriteTracks = patch(s.favoriteTracks),
                     detailSheet = s.detailSheet?.copy(tracks = patch(s.detailSheet.tracks)),
                     offlineEntries = s.offlineEntries.map { e ->
-                        if (e.track.id in idSet) e.copy(track = e.track.copy(visibility = vis, downloadAllowed = vis != "public_stream")) else e
+                        if (e.track.id in idSet) e.copy(track = e.track.copy(visibility = vis, downloadAllowed = true, downloadDenyReason = "")) else e
                     },
                     inspectedTrack = s.inspectedTrack?.let { t ->
-                        if (t.id in idSet) t.copy(visibility = vis, downloadAllowed = vis != "public_stream") else t
+                        if (t.id in idSet) t.copy(visibility = vis, downloadAllowed = true, downloadDenyReason = "") else t
                     },
                     statusMessage = if (updatedTotal > 0) str.vaultVisibilityUpdated(updatedTotal, label) else (failure?.message ?: str.vaultActionFailedMsg),
                 )
@@ -2931,11 +2933,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun canDownloadTrack(track: PlayerTrack): Boolean =
-        track.isDownloadPermitted(_ui.value.userCanDownload)
+        track.isDownloadPermitted(_ui.value.userCanDownload, _ui.value.isOwnVaultTrack(track))
 
     private fun downloadBlockedMessage(track: PlayerTrack): String {
         val str = uiStrings()
-        return when (track.downloadDenial(_ui.value.userCanDownload)) {
+        return when (track.downloadDenial(_ui.value.userCanDownload, _ui.value.isOwnVaultTrack(track))) {
             DownloadDenial.OWNER_STREAM_ONLY -> str.downloadStreamOnlyMsg
             else -> str.downloadNotAllowedMsg
         }

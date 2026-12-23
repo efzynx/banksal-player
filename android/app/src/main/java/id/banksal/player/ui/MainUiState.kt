@@ -203,4 +203,20 @@ data class MainUiState(
     val cachedTrackIds: Set<String> get() = offlineEntries.mapTo(HashSet()) { it.track.id }
     val userCanDownload: Boolean get() = profileUser?.canDownload ?: true
     val userTier: String get() = normalizeTier(profileUser?.tier?.ifBlank { null } ?: account?.tier ?: "free")
+
+    /** Menentukan apakah track Vault dimiliki oleh akun yang sedang aktif. */
+    fun isOwnVaultTrack(track: PlayerTrack): Boolean {
+        if (!track.isPersonalVaultTrack) return false
+        val currentUserId = profileUser?.id ?: 0L
+        if (currentUserId > 0L && track.ownerUserId > 0L && track.ownerUserId == currentUserId) {
+            return true
+        }
+        val currentUsername = profileUser?.username?.takeIf { it.isNotBlank() } ?: account?.username.orEmpty()
+        if (currentUsername.isNotBlank() && track.ownerUsername.isNotBlank() &&
+            track.ownerUsername.equals(currentUsername, ignoreCase = true)
+        ) {
+            return true
+        }
+        return vaultTracks.any { it.id == track.id }
+    }
 }

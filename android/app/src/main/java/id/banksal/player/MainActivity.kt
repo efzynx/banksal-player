@@ -1155,7 +1155,7 @@ private fun BanksalRootApp(
         // ── Track Metadata Inspector Modal ──────────────────────────────────
         val inspected = state.inspectedTrack
         if (inspected != null) {
-            val isOwnVault = state.vaultTracks.any { it.id == inspected.id }
+            val isOwnVault = state.isOwnVaultTrack(inspected)
             val ownUsername = state.profileUser?.username?.takeIf { it.isNotBlank() }
                 ?: state.account?.username.orEmpty()
             TrackMetadataDialog(

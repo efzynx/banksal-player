@@ -248,7 +248,7 @@ fun NowPlayingSheet(
     val isBuffering = snap.isLoading ||
         (snap.isPlaying && snap.streamRangeSupported && snap.streamBufferedAheadMs in 0..500L)
     val canCacheCurrent = track != null && !track.id.startsWith("local::") &&
-        (player.currentCached || track.isDownloadPermitted(state.userCanDownload))
+        (player.currentCached || track.isDownloadPermitted(state.userCanDownload, state.isOwnVaultTrack(track)))
 
     val pillBg = when {
         snap.bitPerfectActive && player.isHires -> c.hiResBitPerfectBg
