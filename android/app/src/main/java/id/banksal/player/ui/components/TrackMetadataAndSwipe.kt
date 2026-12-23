@@ -36,7 +36,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,12 +64,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import id.banksal.player.core.DownloadDenial
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.formatBytes
 import id.banksal.player.core.formatHzKhz
@@ -96,6 +100,7 @@ fun SwipeableTrackContainer(
     trackArtist: String = "",
     isOfflineRemoveOnly: Boolean = false,
     canDownload: Boolean = true,
+    downloadDenial: DownloadDenial = if (canDownload) DownloadDenial.ALLOWED else DownloadDenial.TIER_UPGRADE_REQUIRED,
     content: @Composable () -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -221,6 +226,7 @@ fun SwipeableTrackContainer(
             isFavorite = isFavorite,
             isCached = isCached,
             canDownload = canDownload,
+            downloadDenial = downloadDenial,
             isOfflineRemoveOnly = isOfflineRemoveOnly,
             hasPlaylistAction = hasPlaylistAction,
             hasFavAction = hasFavAction,
@@ -258,6 +264,7 @@ private fun TrackQuickActionsDialog(
     isFavorite: Boolean,
     isCached: Boolean,
     canDownload: Boolean,
+    downloadDenial: DownloadDenial,
     isOfflineRemoveOnly: Boolean,
     hasPlaylistAction: Boolean,
     hasFavAction: Boolean,
@@ -350,21 +357,29 @@ private fun TrackQuickActionsDialog(
                 )
                 if (hasOfflineAction) {
                     val removeMode = isOfflineRemoveOnly || isCached
-                    val offlineAllowed = removeMode || canDownload
+                    val effectiveDenial = when {
+                        removeMode -> DownloadDenial.ALLOWED
+                        downloadDenial == DownloadDenial.ALLOWED && !canDownload -> DownloadDenial.TIER_UPGRADE_REQUIRED
+                        else -> downloadDenial
+                    }
                     QuickActionMenuRow(
                         icon = when {
                             isOfflineRemoveOnly -> Icons.Rounded.DeleteOutline
                             isCached -> Icons.Rounded.CheckCircle
+                            effectiveDenial == DownloadDenial.OWNER_STREAM_ONLY -> Icons.Rounded.Lock
+                            effectiveDenial == DownloadDenial.TIER_UPGRADE_REQUIRED -> Icons.Rounded.WorkspacePremium
                             else -> Icons.Rounded.Download
                         },
                         label = when {
                             removeMode -> if (isEnglish) "Remove Offline Copy" else "Hapus dari Offline"
-                            !offlineAllowed -> str.saveOfflineDisabledDesc
+                            effectiveDenial == DownloadDenial.OWNER_STREAM_ONLY -> str.dlOwnerStreamOnlyShort
+                            effectiveDenial == DownloadDenial.TIER_UPGRADE_REQUIRED -> str.dlTierUpgradeShort
                             else -> if (isEnglish) "Save Offline (Music/banksal/)" else "Simpan Offline (Music/banksal/)"
                         },
                         tint = when {
                             isOfflineRemoveOnly -> c.error
-                            !offlineAllowed -> c.placeholder
+                            effectiveDenial == DownloadDenial.OWNER_STREAM_ONLY -> c.placeholder
+                            effectiveDenial == DownloadDenial.TIER_UPGRADE_REQUIRED -> c.accent
                             else -> c.vault
                         },
                         onClick = onToggleOffline,
@@ -458,6 +473,8 @@ fun TrackMetadataDialog(
     localFilePath: String?,
     isCached: Boolean,
     canDownload: Boolean = true,
+    isOwnVault: Boolean = false,
+    ownUsername: String = "",
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
@@ -468,8 +485,8 @@ fun TrackMetadataDialog(
     val str = BanksalTheme.strings
     val isEn = !str.isIndonesian
     val isLocal = track.scope == "local" || track.id.startsWith("local::")
-    val isVault = track.scope == "personal" && !isLocal
-    val canOffline = isCached || track.isDownloadPermitted(canDownload)
+    val denial = track.downloadDenial(canDownload)
+    val canOffline = isCached || denial == DownloadDenial.ALLOWED || denial == DownloadDenial.LOCAL
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val resolvedPath = localFilePath?.takeIf { it.isNotBlank() }
@@ -486,8 +503,16 @@ fun TrackMetadataDialog(
     }
     val scopeLabel = when {
         isLocal -> str.scopeLocalFull
+        track.isPublicVaultTrack -> str.scopePublicVaultFull
         track.scope == "personal" -> str.scopeVaultFull
         else -> str.scopeGlobalFull
+    }
+    val ownerLabel = when {
+        track.ownerUsername.isNotBlank() -> track.ownerUsername.trim()
+        isOwnVault && ownUsername.isNotBlank() -> ownUsername.trim()
+        isLocal -> str.scopeLocalFull
+        track.scope == "global" -> str.scopeGlobalFull
+        else -> "—"
     }
     val trackDiscLabel = buildString {
         if (track.trackNo > 0) append("#${track.trackNo}")
@@ -594,6 +619,7 @@ fun TrackMetadataDialog(
                     }
                     HorizontalDivider(color = c.border)
                     PipelineSpecRow(str.metaSource, scopeLabel, highlight = isLocal || track.scope == "personal")
+                    PipelineSpecRow(str.ownerLabel, ownerLabel)
                     PipelineSpecRow(
                         str.metaLyrics,
                         when {
@@ -623,12 +649,13 @@ fun TrackMetadataDialog(
                             onDismiss()
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (isLocal) 1f else 0.78f)
                             .height(40.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text(str.swipePlayNextLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(str.swipePlayNextLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     if (!isLocal) {
                         OutlinedButton(
@@ -637,39 +664,61 @@ fun TrackMetadataDialog(
                                 onDismiss()
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.22f)
                                 .height(40.dp),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             border = BorderStroke(
                                 1.dp,
                                 when {
                                     isCached -> c.vaultBorder
+                                    denial == DownloadDenial.TIER_UPGRADE_REQUIRED -> c.accentBorder
                                     canOffline -> c.borderSolid
                                     else -> c.border
                                 },
                             ),
                         ) {
+                            Icon(
+                                imageVector = when {
+                                    isCached -> Icons.Rounded.CheckCircle
+                                    denial == DownloadDenial.OWNER_STREAM_ONLY -> Icons.Rounded.Lock
+                                    denial == DownloadDenial.TIER_UPGRADE_REQUIRED -> Icons.Rounded.WorkspacePremium
+                                    else -> Icons.Rounded.Download
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    isCached -> c.vault
+                                    denial == DownloadDenial.OWNER_STREAM_ONLY -> c.placeholder
+                                    denial == DownloadDenial.TIER_UPGRADE_REQUIRED -> c.accent
+                                    else -> c.ink
+                                },
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = when {
                                     isCached -> str.removeThisTrack
-                                    canOffline -> str.saveOfflineDesc
-                                    else -> str.saveOfflineDisabledDesc
+                                    denial == DownloadDenial.OWNER_STREAM_ONLY -> str.dlOwnerStreamOnlyShort
+                                    denial == DownloadDenial.TIER_UPGRADE_REQUIRED -> str.dlTierUpgradeShort
+                                    else -> str.saveOfflineDesc
                                 },
                                 color = when {
                                     isCached -> c.vault
-                                    canOffline -> c.ink
-                                    else -> c.placeholder
+                                    denial == DownloadDenial.OWNER_STREAM_ONLY -> c.placeholder
+                                    denial == DownloadDenial.TIER_UPGRADE_REQUIRED -> c.accent
+                                    else -> c.ink
                                 },
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
                 }
 
-                if (isVault && (onEditVaultMetadata != null || onDeleteVaultTrack != null)) {
+                if (isOwnVault && (onEditVaultMetadata != null || onDeleteVaultTrack != null)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

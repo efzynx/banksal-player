@@ -546,12 +546,14 @@ fun BrowseScreen(
                             val isActive = curTrack?.id == track.id
                             val isLocal = track.scope == "local" || track.id.startsWith("local::")
                             val isCached = state.cachedTrackIds.contains(track.id)
+                            val denial = track.downloadDenial(state.userCanDownload)
                             val canDownload = track.isDownloadPermitted(state.userCanDownload)
                             SwipeableTrackContainer(
                                 isLocal = isLocal,
                                 isFavorite = track.favorite,
                                 isCached = isCached,
                                 canDownload = canDownload,
+                                downloadDenial = denial,
                                 onInspect = { onInspectTrack(track) },
                                 onEnqueueNext = { onEnqueueNext(track) },
                                 onToggleFavorite = { onToggleFavorite(track) },
@@ -1267,12 +1269,14 @@ private fun DetailTrackListCard(
                         val isActive = curTrackId == track.id
                         val isLocal = track.scope == "local" || track.id.startsWith("local::")
                         val isCached = cachedIds.contains(track.id)
+                        val denial = track.downloadDenial(userCanDownload)
                         val canDownload = track.isDownloadPermitted(userCanDownload)
                         SwipeableTrackContainer(
                             isLocal = isLocal,
                             isFavorite = track.favorite,
                             isCached = isCached,
                             canDownload = canDownload,
+                            downloadDenial = denial,
                             onInspect = { onInspectTrack(track) },
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },

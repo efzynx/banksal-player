@@ -1054,6 +1054,170 @@ impl OutputDeviceProfile {
     }
 }
 
+/// Ringkasan akun pada endpoint owner (`GET /api/v1/users`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminUserDetail {
+    pub id: i64,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub display: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub role_text: String,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub storage_quota_bytes: i64,
+    #[serde(default)]
+    pub storage_used_bytes: i64,
+    #[serde(default)]
+    pub byo_storage_enabled: bool,
+    #[serde(default)]
+    pub byo_active: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub last_login: String,
+    #[serde(default)]
+    pub is_self: bool,
+    #[serde(default)]
+    pub key_count: i64,
+    #[serde(default)]
+    pub active_keys: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminUsersSummary {
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub active: i64,
+    #[serde(default)]
+    pub owners: i64,
+    #[serde(default)]
+    pub members: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminUsersResponse {
+    #[serde(default)]
+    pub users: Vec<AdminUserDetail>,
+    #[serde(default)]
+    pub summary: AdminUsersSummary,
+    #[serde(default)]
+    pub self_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminUserEnvelope {
+    pub user: AdminUserDetail,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminSettingsValues {
+    pub durasi_maksimal_key: i32,
+    pub kuota_per_ip: i32,
+    pub kuota_maks_per_key: i32,
+    pub budget_harian: i32,
+    pub stream_bersamaan: i32,
+    pub buat_key_per_jam: i32,
+    pub stream_free: i32,
+    pub stream_pro: i32,
+    pub stream_premium: i32,
+    pub download_free: i32,
+    pub download_pro: i32,
+    pub download_premium: i32,
+    pub allow_registration: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminSettingsResponse {
+    #[serde(default)]
+    pub settings: AdminSettingsValues,
+    #[serde(default)]
+    pub budget_used: i64,
+    #[serde(default)]
+    pub budget_total: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminKeysSummary {
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub active: i64,
+    #[serde(default)]
+    pub revoked: i64,
+    #[serde(default)]
+    pub expired: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTodayStats {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub tracks: i64,
+    #[serde(default)]
+    pub unique_ips: i64,
+    #[serde(default)]
+    pub budget_used: i64,
+    #[serde(default)]
+    pub budget_total: i64,
+    #[serde(default)]
+    pub budget_pct: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminChartPoint {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: i64,
+    #[serde(default)]
+    pub bar: i64,
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default)]
+    pub today: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTopIp {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub full: String,
+    #[serde(default)]
+    pub tracks: i64,
+    #[serde(default)]
+    pub cap: i64,
+    #[serde(default)]
+    pub pct: i64,
+    #[serde(default)]
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStatsResponse {
+    #[serde(default)]
+    pub keys: AdminKeysSummary,
+    #[serde(default)]
+    pub today: AdminTodayStats,
+    #[serde(default)]
+    pub series: Vec<AdminChartPoint>,
+    #[serde(default)]
+    pub peak: i64,
+    #[serde(default)]
+    pub has_traffic: bool,
+    #[serde(default)]
+    pub top_ips: Vec<AdminTopIp>,
+    #[serde(default)]
+    pub uptime: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -104,6 +104,28 @@ class ModelsTest {
             downloadAllowed = false,
         )
         assertEquals(false, noDownload.isDownloadPermitted(true))
+        assertEquals(DownloadDenial.OWNER_STREAM_ONLY, noDownload.downloadDenial(true))
+
+        val tierDenied = PlayerTrack(
+            id = "v4",
+            scope = "global",
+            downloadAllowed = false,
+            downloadDenyReason = "tier_upgrade_required",
+        )
+        assertEquals(false, tierDenied.isDownloadPermitted(false))
+        assertEquals(DownloadDenial.TIER_UPGRADE_REQUIRED, tierDenied.downloadDenial(true))
+
+        val ownerDenied = PlayerTrack(
+            id = "v5",
+            scope = "personal",
+            visibility = "public_download",
+            downloadAllowed = false,
+            downloadDenyReason = "owner_stream_only",
+        )
+        assertEquals(DownloadDenial.OWNER_STREAM_ONLY, ownerDenied.downloadDenial(false))
+        assertEquals(DownloadDenial.LOCAL, local.downloadDenial(false))
+        assertEquals(DownloadDenial.ALLOWED, global.downloadDenial(true))
+        assertEquals(DownloadDenial.TIER_UPGRADE_REQUIRED, global.downloadDenial(false))
     }
 
     @Test

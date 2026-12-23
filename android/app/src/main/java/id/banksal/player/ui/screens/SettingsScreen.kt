@@ -2092,7 +2092,7 @@ private fun SettingsAboutPage(state: MainUiState) {
             PipelineSpecRow(str.aboutAudioEngine, "Rust banksal-core (Symphonia FLAC/ALAC/WAV)")
             PipelineSpecRow(str.aboutBitPerfect, "Pure Rust USB-OTG UAC1/UAC2 + Oboe/AAudio")
             PipelineSpecRow(str.aboutBackground, "Android Foreground MediaSessionCompat")
-            PipelineSpecRow(str.aboutStorage, "SQLite Offline Cache + SAF Local Scanner")
+            PipelineSpecRow(str.aboutStorage, "SQLite Offline Downloads + SAF Local Scanner")
         }
     }
 

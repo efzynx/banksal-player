@@ -395,12 +395,14 @@ fun CollectionsTabContent(
                     itemsIndexed(filteredFavs, key = { idx, t -> "fav_${t.id}_$idx" }) { idx, track ->
                         val isActive = curTrackId == track.id
                         val isCached = state.cachedTrackIds.contains(track.id)
+                        val denial = track.downloadDenial(state.userCanDownload)
                         val canDownload = track.isDownloadPermitted(state.userCanDownload)
                         SwipeableTrackContainer(
                             isLocal = false,
                             isFavorite = true,
                             isCached = isCached,
                             canDownload = canDownload,
+                            downloadDenial = denial,
                             onInspect = { onInspectTrack(track) },
                             onEnqueueNext = { onEnqueueNext(track) },
                             onToggleFavorite = { onToggleFavorite(track) },

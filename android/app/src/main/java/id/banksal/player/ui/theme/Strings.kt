@@ -48,6 +48,8 @@ interface BanksalStrings {
     val scopeLocalFull: String
     val scopeGlobalFull: String
     val scopeVaultFull: String
+    val scopePublicVaultFull: String
+    val ownerLabel: String
     val publicVaultCreditLabel: (String) -> String
     val emptyLocalBrowse: String
     val emptyVaultBrowse: String
@@ -365,6 +367,8 @@ interface BanksalStrings {
     val vaultUploadNote: String
     val downloadStreamOnlyMsg: String
     val downloadNotAllowedMsg: String
+    val dlOwnerStreamOnlyShort: String
+    val dlTierUpgradeShort: String
     val downloadSkippedBatchMsg: (Int) -> String
     val saveOfflineDisabledDesc: String
     val saveAllOfflineDesc: String
@@ -387,7 +391,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val navSettings: String = "Setelan"
     override val songsCount: (Int) -> String = { "$it lagu" }
     override val albumsCount: (Int) -> String = { "$it album" }
-    override val savedTracksCount: (Int) -> String = { "$it lagu tersimpan" }
+    override val savedTracksCount: (Int) -> String = { "$it unduhan offline" }
     override val toggleThemeDesc: String = "Ganti tema"
     override val refreshDesc: String = "Muat ulang"
     override val backDesc: String = "Kembali"
@@ -419,6 +423,8 @@ val IndonesianStrings = object : BanksalStrings {
     override val scopeLocalFull: String = "Musik Lokal"
     override val scopeGlobalFull: String = "Katalog Global"
     override val scopeVaultFull: String = "Vault Pribadi"
+    override val scopePublicVaultFull: String = "Vault Publik"
+    override val ownerLabel: String = "Pemilik"
     override val publicVaultCreditLabel: (String) -> String = { credit -> "Vault publik · $credit" }
     override val emptyLocalBrowse: String = "Belum ada musik lokal terdeteksi. Buka Setelan → Musik Lokal untuk memilih folder & memindai."
     override val emptyVaultBrowse: String = "Belum ada lagu di Vault Pribadi. Unggah dari Profil → Penyimpanan Vault."
@@ -462,13 +468,13 @@ val IndonesianStrings = object : BanksalStrings {
     override val sharedMode: String = "Shared"
     override val activeOutputPrefix: String = "Output aktif:"
 
-    override val offlineCacheLabel: (Int) -> String = { "Cache FLAC Offline ($it lagu)" }
+    override val offlineCacheLabel: (Int) -> String = { "Unduhan FLAC Offline ($it lagu)" }
     override val saveThisTrack: String = "Simpan lagu ini"
     override val removeThisTrack: String = "Hapus lagu ini"
     override val clearAllBtn: String = "Kosongkan"
-    override val offlineEmptyTitle: String = "Belum ada lagu tersimpan offline"
-    override val offlineEmptySubtitle: String = "Buka tombol utilitas di pemutar untuk mengunduh FLAC ke cache."
-    override val clearCacheDialogTitle: String = "Kosongkan Cache Offline?"
+    override val offlineEmptyTitle: String = "Belum ada unduhan offline"
+    override val offlineEmptySubtitle: String = "Buka menu aksi di lagu atau pemutar untuk mengunduh FLAC untuk didengarkan offline."
+    override val clearCacheDialogTitle: String = "Hapus Semua Unduhan Offline?"
     override val clearCacheDialogBody: (Int, String) -> String = { count, size -> "Seluruh $count file FLAC ($size) akan dihapus dari penyimpanan perangkat." }
     override val deleteAllConfirm: String = "Hapus Semua"
     override val cancelBtn: String = "Batal"
@@ -479,8 +485,8 @@ val IndonesianStrings = object : BanksalStrings {
     override val settingsLocalTitle: String = "Musik Lokal"
     override val settingsAppearanceTitle: String = "Tampilan, Bahasa & Lirik"
     override val settingsAppearanceSub: String = "Tema adaptif, bahasa Indonesia/English, lirik otomatis"
-    override val settingsPlaybackTitle: String = "Pemutaran & Cache"
-    override val settingsPlaybackSub: String = "Kontrol darurat, lepas USB DAC, cache FLAC"
+    override val settingsPlaybackTitle: String = "Pemutaran & Unduhan"
+    override val settingsPlaybackSub: String = "Kontrol darurat, lepas USB DAC, unduhan offline"
     override val settingsAboutTitle: String = "Tentang BANKSAL"
     override val settingsAboutSub: String = "Native Kotlin Compose + Rust Core Audio Engine"
     override val vaultQuotaLabel: String = "Kuota Vault"
@@ -597,7 +603,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val pauseBtn: String = "Jeda"
     override val playBtn: String = "Putar"
     override val stopAndReleaseBtn: String = "Hentikan & Lepas"
-    override val clearEntireCacheBtn: String = "Bersihkan Seluruh Cache"
+    override val clearEntireCacheBtn: String = "Hapus Semua Unduhan"
     override val backgroundPermHeading: String = "Izin Berjalan di Latar Belakang"
     override val backgroundPermSub: String = "Izinkan BANKSAL melewati optimasi baterai agar kontrol layar kunci tetap responsif meski musik dijeda lama."
     override val backgroundPermGranted: String = "Diizinkan"
@@ -725,6 +731,8 @@ val IndonesianStrings = object : BanksalStrings {
     override val vaultUploadNote: String = "Unggahan diproses per berkas dengan progres realtime dan bersifat privat per akun."
     override val downloadStreamOnlyMsg: String = "Lagu ini hanya bisa di-stream (unduhan tidak diizinkan)."
     override val downloadNotAllowedMsg: String = "Akun Anda belum termasuk unduhan offline. Berlangganan paket PRO atau PREMIUM terlebih dahulu."
+    override val dlOwnerStreamOnlyShort: String = "Stream saja (pemilik)"
+    override val dlTierUpgradeShort: String = "Langganan untuk unduh"
     override val downloadSkippedBatchMsg: (Int) -> String = { count -> "$count lagu dilewati karena tidak dapat diunduh." }
     override val saveOfflineDisabledDesc: String = "Unduhan tidak diizinkan"
     override val saveAllOfflineDesc: String = "Simpan semua offline"
@@ -747,7 +755,7 @@ val EnglishStrings = object : BanksalStrings {
     override val navSettings: String = "Settings"
     override val songsCount: (Int) -> String = { if (it == 1) "1 track" else "$it tracks" }
     override val albumsCount: (Int) -> String = { if (it == 1) "1 album" else "$it albums" }
-    override val savedTracksCount: (Int) -> String = { if (it == 1) "1 cached track" else "$it cached tracks" }
+    override val savedTracksCount: (Int) -> String = { if (it == 1) "1 offline download" else "$it offline downloads" }
     override val toggleThemeDesc: String = "Switch theme"
     override val refreshDesc: String = "Refresh"
     override val backDesc: String = "Back"
@@ -779,6 +787,8 @@ val EnglishStrings = object : BanksalStrings {
     override val scopeLocalFull: String = "Local Music"
     override val scopeGlobalFull: String = "Global Catalog"
     override val scopeVaultFull: String = "Personal Vault"
+    override val scopePublicVaultFull: String = "Public Vault"
+    override val ownerLabel: String = "Owner"
     override val publicVaultCreditLabel: (String) -> String = { credit -> "Public Vault · $credit" }
     override val emptyLocalBrowse: String = "No local music detected yet. Open Settings → Local Music to pick a folder & scan."
     override val emptyVaultBrowse: String = "No tracks in Personal Vault yet. Upload from Profile → Vault Storage."
@@ -822,14 +832,14 @@ val EnglishStrings = object : BanksalStrings {
     override val sharedMode: String = "Shared"
     override val activeOutputPrefix: String = "Active output:"
 
-    override val offlineCacheLabel: (Int) -> String = { "Offline FLAC Cache ($it tracks)" }
+    override val offlineCacheLabel: (Int) -> String = { "Offline FLAC Downloads ($it tracks)" }
     override val saveThisTrack: String = "Save current track"
     override val removeThisTrack: String = "Remove current track"
     override val clearAllBtn: String = "Clear All"
-    override val offlineEmptyTitle: String = "No offline tracks cached yet"
-    override val offlineEmptySubtitle: String = "Open the utility menu in the player to download FLAC files for offline listening."
-    override val clearCacheDialogTitle: String = "Clear Offline Cache?"
-    override val clearCacheDialogBody: (Int, String) -> String = { count, size -> "All $count cached FLAC files ($size) will be removed from device storage." }
+    override val offlineEmptyTitle: String = "No offline downloads yet"
+    override val offlineEmptySubtitle: String = "Open the track or player menu to download FLAC files for offline listening."
+    override val clearCacheDialogTitle: String = "Delete All Offline Downloads?"
+    override val clearCacheDialogBody: (Int, String) -> String = { count, size -> "All $count downloaded FLAC files ($size) will be removed from device storage." }
     override val deleteAllConfirm: String = "Delete All"
     override val cancelBtn: String = "Cancel"
 
@@ -839,8 +849,8 @@ val EnglishStrings = object : BanksalStrings {
     override val settingsLocalTitle: String = "Local Music"
     override val settingsAppearanceTitle: String = "Appearance, Language & Lyrics"
     override val settingsAppearanceSub: String = "Adaptive theme, English/Indonesian, online lyrics search"
-    override val settingsPlaybackTitle: String = "Playback & Cache"
-    override val settingsPlaybackSub: String = "Emergency stop, USB DAC release, FLAC cache"
+    override val settingsPlaybackTitle: String = "Playback & Downloads"
+    override val settingsPlaybackSub: String = "Emergency stop, USB DAC release, offline downloads"
     override val settingsAboutTitle: String = "About BANKSAL"
     override val settingsAboutSub: String = "Native Kotlin Compose + Rust Core Audio Engine"
     override val vaultQuotaLabel: String = "Vault Quota"
@@ -957,7 +967,7 @@ val EnglishStrings = object : BanksalStrings {
     override val pauseBtn: String = "Pause"
     override val playBtn: String = "Play"
     override val stopAndReleaseBtn: String = "Stop & Release"
-    override val clearEntireCacheBtn: String = "Clear Entire Cache"
+    override val clearEntireCacheBtn: String = "Delete All Downloads"
     override val backgroundPermHeading: String = "Background & Lock Screen Permission"
     override val backgroundPermSub: String = "Exempt BANKSAL from battery optimization so lock screen controls stay responsive even after long pauses."
     override val backgroundPermGranted: String = "Allowed"
@@ -1085,6 +1095,8 @@ val EnglishStrings = object : BanksalStrings {
     override val vaultUploadNote: String = "Uploads are processed per file with realtime progress and stay private per account."
     override val downloadStreamOnlyMsg: String = "This track is stream-only (downloads are not allowed)."
     override val downloadNotAllowedMsg: String = "Your account does not include offline downloads. Subscribe to PRO or PREMIUM first."
+    override val dlOwnerStreamOnlyShort: String = "Stream only (owner)"
+    override val dlTierUpgradeShort: String = "Upgrade to download"
     override val downloadSkippedBatchMsg: (Int) -> String = { count -> "$count tracks skipped because they cannot be downloaded." }
     override val saveOfflineDisabledDesc: String = "Downloads not allowed"
     override val saveAllOfflineDesc: String = "Save all offline"

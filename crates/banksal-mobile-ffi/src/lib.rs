@@ -1185,13 +1185,17 @@ pub fn op_logout() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     core.audio.stop_and_release_sync();
+    if let Some(cli) = core.client.lock().unwrap().take() {
+        core.rt.spawn(async move {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), cli.logout()).await;
+        });
+    }
     if let Some(acct) = core.account.lock().unwrap().take() {
         let _ = core.store.clear_all_playback_state(&acct.id);
         let _ = core.audio.clear_stream_cache_for_account(&acct.id);
         let _ = core.store.remove_account(&acct.id);
     }
     core.audio.set_stream_cache_account("local");
-    *core.client.lock().unwrap() = None;
     let mut pb = core.playback.lock().unwrap();
     pb.queue.clear();
     pb.queue_index = None;

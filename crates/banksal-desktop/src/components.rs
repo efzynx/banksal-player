@@ -1186,8 +1186,10 @@ pub fn text_input_box(
     cx: &mut Context<BanksalApp>,
 ) -> gpui::Stateful<Div> {
     let focused = app.active_input == Some(field);
+    let is_secret = masked;
+    let effectively_masked = is_secret && !app.revealed_inputs.contains(&field);
     let raw = app.input_value(field);
-    let display: String = if masked {
+    let display: String = if effectively_masked {
         "•".repeat(raw.chars().count())
     } else {
         raw.to_string()
@@ -1323,7 +1325,8 @@ pub fn text_input_box(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.update_input_pointer(field, ev.position.x, masked, window, ev.modifiers.shift);
+                let cur_masked = is_secret && !this.revealed_inputs.contains(&field);
+                this.update_input_pointer(field, ev.position.x, cur_masked, window, ev.modifiers.shift);
                 this.input_dragging = true;
                 cx.notify();
             }),
@@ -1331,7 +1334,34 @@ pub fn text_input_box(
     if neu {
         d = d.shadow(p.neu_recessed(px(4.5)));
     }
-    d.child(div().flex_1().h_full().overflow_hidden().child(text_canvas))
+    let d = d.child(div().flex_1().h_full().overflow_hidden().child(text_canvas));
+    if is_secret {
+        let eye_icon = if effectively_masked { "eye" } else { "eye_off" };
+        let eye_col = if effectively_masked { p.soft } else { p.accent };
+        d.child(
+            div()
+                .id(SharedString::from(format!("eye-{field:?}")))
+                .size(px(26.0))
+                .rounded(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .hover(|s| s.bg(p.high))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_input_reveal(field);
+                    cx.notify();
+                }))
+                .child(icon(eye_icon, px(15.0), eye_col)),
+        )
+    } else {
+        d
+    }
 }
 
 /// Membungkus teks multi-baris sesuai lebar viewport (shared antara paint & hit-test klik).
@@ -2279,7 +2309,7 @@ pub fn render_sidebar(
     };
     let dl_pct = (dl_ratio * 100.0).round() as u32;
 
-    let nav_items: &[(Route, &'static str)] = &[
+    let mut nav_items: Vec<(Route, &'static str)> = vec![
         (Route::Home, "home"),
         (Route::Browse, "library_music"),
         (Route::Collections, "favorite"),
@@ -2287,6 +2317,9 @@ pub fn render_sidebar(
         (Route::Offline, "offline_pin"),
         (Route::Settings, "tune"),
     ];
+    if app.is_owner() {
+        nav_items.push((Route::Admin, "shield_star"));
+    }
 
     let quota_ratio = if app.vault_quota.quota_bytes > 0 {
         (app.vault_quota.used_bytes as f32 / app.vault_quota.quota_bytes as f32).clamp(0.0, 1.0)
@@ -2439,7 +2472,7 @@ pub fn render_sidebar(
         .items_center()
         .gap(px(5.0));
 
-    for &(route, ic_name) in nav_items {
+    for (route, ic_name) in nav_items {
         let is_active =
             app.route == route || (route == Route::Browse && app.route == Route::AlbumDetail);
 
@@ -5107,17 +5140,10 @@ pub fn render_overlays(
             "—".into()
         };
         let scope_str = if trk.is_public_vault() {
-            let credit = trk.public_vault_credit();
-            if credit.is_empty() {
-                if en {
-                    "Public Vault".into()
-                } else {
-                    "Vault Publik".into()
-                }
-            } else if en {
-                format!("Public Vault · {credit}")
+            if en {
+                "Public Vault".into()
             } else {
-                format!("Vault Publik · {credit}")
+                "Vault Publik".into()
             }
         } else {
             match trk.scope.as_str() {
@@ -5149,20 +5175,14 @@ pub fn render_overlays(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "—".into());
 
-        let owner_str = if trk.owner_user_id > 0 && !trk.owner_username.trim().is_empty() {
-            format!("{}({})", trk.owner_user_id, trk.owner_username.trim())
-        } else if !trk.owner_username.trim().is_empty() {
+        let owner_str = if !trk.owner_username.trim().is_empty() {
             trk.owner_username.trim().to_string()
         } else if trk.scope == "personal" && app.vault_tracks.iter().any(|t| t.id == trk.id) {
-            if let Some(ref u) = app.profile {
-                if u.id > 0 && !u.username.trim().is_empty() {
-                    format!("{}({})", u.id, u.username.trim())
-                } else {
-                    u.username.clone()
-                }
-            } else {
-                "—".into()
-            }
+            app.profile
+                .as_ref()
+                .map(|u| u.username.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "—".into())
         } else if trk.scope == "local" {
             tr("local_music", en).to_string()
         } else if en {

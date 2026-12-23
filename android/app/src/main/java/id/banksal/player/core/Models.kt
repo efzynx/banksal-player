@@ -217,6 +217,7 @@ data class PlayerTrack(
     val scope: String = "global",
     val visibility: String = "",
     @SerialName("download_allowed") val downloadAllowed: Boolean = true,
+    @SerialName("download_deny_reason") val downloadDenyReason: String = "",
     @SerialName("owner_username") val ownerUsername: String = "",
     @SerialName("owner_display") val ownerDisplay: String = "",
     @SerialName("storage_id") val storageId: String? = null,
@@ -267,11 +268,21 @@ data class PlayerTrack(
             }
         }
 
+    /** Alasan penolakan unduhan yang membedakan kebijakan pemilik Vault vs batas tier. */
+    fun downloadDenial(userCanDownload: Boolean): DownloadDenial {
+        if (id.startsWith("local::") || scope == "local") return DownloadDenial.LOCAL
+        val reason = downloadDenyReason.trim().lowercase()
+        if (reason == "owner_stream_only") return DownloadDenial.OWNER_STREAM_ONLY
+        if (reason == "tier_upgrade_required") return DownloadDenial.TIER_UPGRADE_REQUIRED
+        if (isStreamOnly || !downloadAllowed) return DownloadDenial.OWNER_STREAM_ONLY
+        if (!userCanDownload) return DownloadDenial.TIER_UPGRADE_REQUIRED
+        return DownloadDenial.ALLOWED
+    }
+
     /** Gate unduhan: track lokal selalu boleh; track server butuh izin tier + kebijakan visibilitas. */
     fun isDownloadPermitted(userCanDownload: Boolean): Boolean {
-        if (id.startsWith("local::") || scope == "local") return true
-        if (!downloadAllowed || isStreamOnly) return false
-        return userCanDownload
+        val denial = downloadDenial(userCanDownload)
+        return denial == DownloadDenial.ALLOWED || denial == DownloadDenial.LOCAL
     }
 
     val shortSpec: String
@@ -286,6 +297,13 @@ data class PlayerTrack(
         } else {
             codec.uppercase().ifEmpty { "FLAC" }
         }
+}
+
+enum class DownloadDenial {
+    ALLOWED,
+    LOCAL,
+    OWNER_STREAM_ONLY,
+    TIER_UPGRADE_REQUIRED,
 }
 
 @Serializable
