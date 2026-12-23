@@ -90,6 +90,7 @@ open class BanksalBridge {
     open fun updateVaultVisibility(trackIds: List<String>, visibility: String): Result<VaultVisibilityResult> = BanksalNativeBridge.updateVaultVisibility(trackIds, visibility)
     open fun getProfile(): Result<UserProfile> = BanksalNativeBridge.getProfile()
     open fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> = BanksalNativeBridge.updateProfile(displayName, bio, email)
+    open fun setResolvedLocale(isEnglish: Boolean): Result<Boolean> = BanksalNativeBridge.setResolvedLocale(isEnglish)
     open fun checkUsername(username: String): Result<UsernameCheckResponse> = BanksalNativeBridge.checkUsername(username)
     open fun changeUsername(username: String, currentPassword: String): Result<UserProfile> = BanksalNativeBridge.changeUsername(username, currentPassword)
     open fun updateProfileV2(

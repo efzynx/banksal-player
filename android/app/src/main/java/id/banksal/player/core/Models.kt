@@ -15,6 +15,7 @@ data class SavedAccount(
     val id: String = "",
     @SerialName("server_url") val serverUrl: String = "",
     val username: String = "",
+    @SerialName("server_user_id") val serverUserId: Long = 0L,
     val tier: String = "free",
     val token: String = "",
     @SerialName("token_hint") val tokenHint: String = "",

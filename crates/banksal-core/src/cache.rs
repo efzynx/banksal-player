@@ -62,6 +62,7 @@ impl LocalStore {
                  id TEXT PRIMARY KEY,
                  server_url TEXT NOT NULL,
                  username TEXT NOT NULL,
+                 server_user_id INTEGER NOT NULL DEFAULT 0,
                  tier TEXT NOT NULL DEFAULT 'free',
                  token TEXT NOT NULL,
                  token_hint TEXT NOT NULL,
@@ -126,6 +127,11 @@ impl LocalStore {
             "ALTER TABLE playback_session ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT ''",
             [],
         );
+        // Migrasi aman untuk basis data lama yang belum memiliki `accounts.server_user_id`.
+        let _ = conn.execute(
+            "ALTER TABLE accounts ADD COLUMN server_user_id INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         // Migrasi aman `cached_tracks` lama (PK `track_id`) -> PK `(account_id, track_id)`.
         migrate_cached_tracks_schema(&conn)?;
 
@@ -167,28 +173,53 @@ impl LocalStore {
     }
 
     pub fn upsert_account(&self, mut acct: SavedAccount, set_active: bool) -> Result<()> {
-        if acct.id.is_empty() {
-            acct.id = format!("{}@{}", acct.username, acct.server_url.trim_end_matches('/'));
-        }
+        let srv = acct.server_url.trim_end_matches('/').to_string();
+        acct.server_url = srv.clone();
         acct.tier = crate::models::normalize_tier(&acct.tier);
         let now = now_epoch();
         let conn = self.conn.lock().expect("lock store");
+
+        // Rekonsiliasi berdasarkan server_user_id stabil bila tersedia agar login ulang
+        // setelah rename username memakai kembali ID lokal yang sama & tidak kehilangan
+        // unduhan offline, progres putar, maupun cache avatar.
+        if acct.server_user_id > 0 {
+            let matched_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM accounts WHERE server_url = ?1 AND server_user_id = ?2 LIMIT 1",
+                    params![&srv, acct.server_user_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(existing_id) = matched_id {
+                acct.id = existing_id;
+            }
+        }
+        if acct.id.is_empty() {
+            acct.id = if acct.server_user_id > 0 {
+                format!("u{}@{}", acct.server_user_id, srv)
+            } else {
+                format!("{}@{}", acct.username, srv)
+            };
+        }
         if set_active {
             conn.execute("UPDATE accounts SET active = 0", [])?;
         }
         conn.execute(
-            "INSERT INTO accounts(id, server_url, username, tier, token, token_hint, active, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO accounts(id, server_url, username, server_user_id, tier, token, token_hint, active, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
+               username = excluded.username,
+               server_user_id = CASE WHEN excluded.server_user_id > 0 THEN excluded.server_user_id ELSE accounts.server_user_id END,
                tier = excluded.tier,
                token = excluded.token,
                token_hint = excluded.token_hint,
-               active = CASE WHEN ?7 = 1 THEN 1 ELSE accounts.active END,
+               active = CASE WHEN ?8 = 1 THEN 1 ELSE accounts.active END,
                updated_at = excluded.updated_at",
             params![
                 acct.id,
-                acct.server_url.trim_end_matches('/'),
+                srv,
                 acct.username,
+                acct.server_user_id,
                 acct.tier,
                 acct.token,
                 acct.token_hint,
@@ -199,10 +230,100 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Menyimpan `SavedAccount` hasil login dan mengembalikan versi yang sudah
+    /// direkonsiliasi (termasuk `id` lokal eksisting jika `server_user_id` cocok).
+    pub fn reconcile_login_account(
+        &self,
+        mut acct: SavedAccount,
+        set_active: bool,
+    ) -> Result<SavedAccount> {
+        let srv = acct.server_url.trim_end_matches('/').to_string();
+        acct.server_url = srv.clone();
+        acct.tier = crate::models::normalize_tier(&acct.tier);
+        let resolved_id = {
+            let conn = self.conn.lock().expect("lock store");
+            let mut id_opt: Option<String> = None;
+            if acct.server_user_id > 0 {
+                id_opt = conn
+                    .query_row(
+                        "SELECT id FROM accounts WHERE server_url = ?1 AND server_user_id = ?2 LIMIT 1",
+                        params![&srv, acct.server_user_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+            }
+            if id_opt.is_none() && !acct.id.is_empty() {
+                let exists: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM accounts WHERE id = ?1 LIMIT 1",
+                        params![&acct.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                id_opt = exists;
+            }
+            id_opt
+        };
+        if let Some(existing_id) = resolved_id {
+            acct.id = existing_id;
+        } else if acct.id.is_empty() {
+            acct.id = if acct.server_user_id > 0 {
+                format!("u{}@{}", acct.server_user_id, srv)
+            } else {
+                format!("{}@{}", acct.username, srv)
+            };
+        }
+        acct.active = set_active;
+        self.upsert_account(acct.clone(), set_active)?;
+        Ok(acct)
+    }
+
+    /// Memperbarui metadata stabil (`server_user_id`, `username`, `tier`) akun tersimpan
+    /// tanpa mengganti `id` lokal maupun menghapus token/cache offline.
+    pub fn backfill_account_identity(
+        &self,
+        id: &str,
+        server_user_id: i64,
+        username: &str,
+        tier: &str,
+    ) -> Result<()> {
+        if id.trim().is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE accounts
+             SET server_user_id = CASE WHEN ?1 > 0 THEN ?1 ELSE server_user_id END,
+                 username = CASE WHEN ?2 != '' THEN ?2 ELSE username END,
+                 tier = CASE WHEN ?3 != '' THEN ?3 ELSE tier END,
+                 updated_at = ?4
+             WHERE id = ?5",
+            params![
+                server_user_id,
+                username.trim(),
+                crate::models::normalize_tier(tier),
+                now_epoch(),
+                id
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Menghapus token tersimpan akun (dipakai saat reset kata sandi dari Profile)
+    /// tanpa menghapus baris akun, unduhan offline, progres putar, maupun avatar.
+    pub fn clear_account_token(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE accounts SET token = '', token_hint = '', active = 0, updated_at = ?1 WHERE id = ?2",
+            params![now_epoch(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_accounts(&self) -> Result<Vec<SavedAccount>> {
         let conn = self.conn.lock().expect("lock store");
         let mut stmt = conn.prepare(
-            "SELECT id, server_url, username, tier, token, token_hint, active
+            "SELECT id, server_url, username, server_user_id, tier, token, token_hint, active
              FROM accounts ORDER BY active DESC, updated_at DESC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -210,10 +331,11 @@ impl LocalStore {
                 id: r.get(0)?,
                 server_url: r.get(1)?,
                 username: r.get(2)?,
-                tier: crate::models::normalize_tier(&r.get::<_, String>(3)?),
-                token: r.get(4)?,
-                token_hint: r.get(5)?,
-                active: r.get::<_, i64>(6)? != 0,
+                server_user_id: r.get(3)?,
+                tier: crate::models::normalize_tier(&r.get::<_, String>(4)?),
+                token: r.get(5)?,
+                token_hint: r.get(6)?,
+                active: r.get::<_, i64>(7)? != 0,
             })
         })?;
         Ok(rows.filter_map(Result::ok).collect())
@@ -1216,6 +1338,7 @@ mod tests {
                     id: String::new(),
                     server_url: "https://api.banksal.my.id".into(),
                     username: "owner".into(),
+                    server_user_id: 0,
                     tier: "vvip".into(),
                     token: "bks_pat_abc".into(),
                     token_hint: "bks_pat_••••".into(),
@@ -1423,6 +1546,7 @@ mod tests {
                     id: "srv::alice".into(),
                     server_url: "https://example.test".into(),
                     username: "alice".into(),
+                    server_user_id: 0,
                     tier: "free".into(),
                     token: "tok-a".into(),
                     token_hint: "tok".into(),
@@ -1492,6 +1616,69 @@ mod tests {
         assert!(!p2.exists());
         assert!(!orphan_del.exists(), "berkas .part sisa harus dibersihkan saat hapus");
         assert_eq!(store.read_account_avatar("srv::bob"), Some(pb));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_login_after_username_rename_preserves_offline_data() {
+        let dir = temp_dir();
+        let store = LocalStore::open_in(&dir).unwrap();
+
+        let first = store
+            .reconcile_login_account(
+                SavedAccount {
+                    id: "https://example.test::alice".into(),
+                    server_url: "https://example.test/".into(),
+                    username: "alice".into(),
+                    server_user_id: 482_910_331,
+                    tier: "pro".into(),
+                    token: "tok-old".into(),
+                    token_hint: "tok-old".into(),
+                    active: true,
+                },
+                true,
+            )
+            .unwrap();
+        let trk = PlayerTrack {
+            id: "trk-rename".into(),
+            title: "Keep Me".into(),
+            artist: "Artis".into(),
+            codec: "flac".into(),
+            ..Default::default()
+        };
+        store
+            .store_cached_audio_for(&first.id, &trk, b"offline-audio")
+            .unwrap();
+
+        // User renames to alice_new on server (same server_user_id), then logs in again.
+        let second = store
+            .reconcile_login_account(
+                SavedAccount {
+                    id: String::new(),
+                    server_url: "https://example.test".into(),
+                    username: "alice_new".into(),
+                    server_user_id: 482_910_331,
+                    tier: "pro".into(),
+                    token: "tok-new".into(),
+                    token_hint: "tok-new".into(),
+                    active: true,
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(second.id, first.id, "must reuse local account id after rename");
+        let list = store.list_accounts().unwrap();
+        assert_eq!(list.len(), 1, "must not duplicate saved account row");
+        assert_eq!(list[0].username, "alice_new");
+        assert_eq!(list[0].token, "tok-new");
+        assert!(
+            store
+                .get_cached_track_path_for(&second.id, "trk-rename")
+                .unwrap()
+                .is_some(),
+            "offline download must stay attached after rename + re-login"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

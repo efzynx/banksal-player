@@ -76,6 +76,7 @@ struct MobileCore {
     client: Mutex<Option<BanksalClient>>,
     account: Mutex<Option<SavedAccount>>,
     settings: Mutex<AppSettings>,
+    ui_is_english: Mutex<Option<bool>>,
     playback: Mutex<PlaybackState>,
     download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
     upload_progress: Mutex<Option<UploadProgressItem>>,
@@ -250,6 +251,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             client: Mutex::new(None),
             account: Mutex::new(None),
             settings: Mutex::new(settings),
+            ui_is_english: Mutex::new(None),
             playback: Mutex::new(PlaybackState::default()),
             download_progress: Mutex::new(HashMap::new()),
             upload_progress: Mutex::new(None),
@@ -1092,10 +1094,12 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
             .await?;
         let token = token.unwrap_or_default();
         let u = sess.user.unwrap_or_default();
+        let srv = server.trim_end_matches('/').to_string();
         let acct = SavedAccount {
-            id: format!("{server}|{}", u.username),
-            server_url: server,
+            id: String::new(),
+            server_url: srv,
             username: u.username,
+            server_user_id: u.id,
             tier: banksal_core::models::normalize_tier(&u.tier),
             token_hint: token.chars().take(10).collect::<String>() + "…",
             token,
@@ -1107,11 +1111,14 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
         Ok((cli, acct)) => {
             // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
             reset_playback_for_account_change(&core);
-            let _ = core.store.upsert_account(acct.clone(), true);
+            let reconciled = core
+                .store
+                .reconcile_login_account(acct.clone(), true)
+                .unwrap_or(acct);
             *core.client.lock().unwrap() = Some(cli);
-            *core.account.lock().unwrap() = Some(acct.clone());
-            core.audio.set_stream_cache_account(&acct.id);
-            ok_json(acct)
+            *core.account.lock().unwrap() = Some(reconciled.clone());
+            core.audio.set_stream_cache_account(&reconciled.id);
+            ok_json(reconciled)
         }
         Err(e) => err_json(e.to_string()),
     }
@@ -1126,16 +1133,28 @@ pub fn op_login_token(server: &str, token: &str) -> String {
     let res = core.rt.block_on(async {
         let client = BanksalClient::new(&server, Some(token.clone()))?;
         let _ = client.list_albums("all", "", "recent", 1, 0).await?;
+        let profile = client.get_me_profile().await.ok();
         let quota = client.vault_quota().await.ok();
-        let tier = quota
+        let tier = profile
             .as_ref()
-            .map(|q| q.tier.clone())
+            .map(|u| u.tier.clone())
             .filter(|s| !s.is_empty())
+            .or_else(|| quota.as_ref().map(|q| q.tier.clone()).filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "free".to_string());
+        let srv = server.trim_end_matches('/').to_string();
         let acct = SavedAccount {
-            id: format!("token@{server}"),
-            server_url: server,
-            username: "Token API".to_string(),
+            id: if profile.is_some() {
+                String::new()
+            } else {
+                format!("token@{srv}")
+            },
+            server_url: srv,
+            username: profile
+                .as_ref()
+                .map(|u| u.username.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Token API".to_string()),
+            server_user_id: profile.as_ref().map(|u| u.id).unwrap_or(0),
             tier: banksal_core::models::normalize_tier(&tier),
             token_hint: token.chars().take(10).collect::<String>() + "…",
             token,
@@ -1147,11 +1166,14 @@ pub fn op_login_token(server: &str, token: &str) -> String {
         Ok((cli, acct)) => {
             // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
             reset_playback_for_account_change(&core);
-            let _ = core.store.upsert_account(acct.clone(), true);
+            let reconciled = core
+                .store
+                .reconcile_login_account(acct.clone(), true)
+                .unwrap_or(acct);
             *core.client.lock().unwrap() = Some(cli);
-            *core.account.lock().unwrap() = Some(acct.clone());
-            core.audio.set_stream_cache_account(&acct.id);
-            ok_json(acct)
+            *core.account.lock().unwrap() = Some(reconciled.clone());
+            core.audio.set_stream_cache_account(&reconciled.id);
+            ok_json(reconciled)
         }
         Err(e) => err_json(e.to_string()),
     }
@@ -2455,7 +2477,17 @@ pub fn op_get_profile() -> String {
         return err_json("Belum login");
     };
     match core.rt.block_on(cli.get_me_profile()) {
-        Ok(user) => ok_json(user),
+        Ok(user) => {
+            if let Ok(Some(acct)) = core.store.active_account() {
+                let _ = core.store.backfill_account_identity(
+                    &acct.id,
+                    user.id,
+                    &user.username,
+                    &user.tier,
+                );
+            }
+            ok_json(user)
+        }
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -2477,9 +2509,21 @@ pub fn op_update_profile(display_name: &str, bio: &str, email: &str) -> String {
     }
 }
 
+pub fn op_set_resolved_locale(is_english: bool) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    *core.ui_is_english.lock().unwrap() = Some(is_english);
+    ok_json(true)
+}
+
 fn core_is_english(core: &Arc<MobileCore>) -> bool {
+    if let Some(resolved) = *core.ui_is_english.lock().unwrap() {
+        return resolved;
+    }
     let lang = core.settings.lock().unwrap().language.trim().to_ascii_lowercase();
-    lang != "id" && lang != "indonesian"
+    !matches!(lang.as_str(), "id" | "in" | "indonesian")
 }
 
 pub fn op_check_username(username: &str) -> String {
@@ -3905,6 +3949,15 @@ mod android_jni {
         let cur = jstr(&mut env, current_password);
         let new = jstr(&mut env, new_password);
         ret_str(&env, op_change_password(&cur, &new))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSetResolvedLocale(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        is_english: jni::sys::jboolean,
+    ) -> jstring {
+        ret_str(&env, op_set_resolved_locale(is_english != 0))
     }
 
     #[unsafe(no_mangle)]

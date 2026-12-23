@@ -350,6 +350,8 @@ pub struct BanksalApp {
     pub input_anchor: Option<usize>,
     pub input_dragging: bool,
     pub input_scroll_x: Rc<Cell<f32>>,
+    pub bio_scroll_y: Rc<Cell<f32>>,
+    pub bio_input_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub input_text_bounds: Rc<std::cell::RefCell<HashMap<ActiveInput, Bounds<Pixels>>>>,
     pub account_popover_open: bool,
     pub download_popover_open: bool,
@@ -525,7 +527,7 @@ pub struct BanksalApp {
     pub profile_username_password_input: String,
     pub username_check_status: String, // "" | "checking" | "available" | "taken" | "invalid" | "unchanged" | "error"
     pub username_check_reason: String,
-    pub username_check_gen: u64,
+    pub username_check_gen: Arc<AtomicU64>,
     pub username_busy: bool,
     pub profile_display_input: String,
     pub profile_bio_input: String,
@@ -738,6 +740,8 @@ impl BanksalApp {
             input_anchor: None,
             input_dragging: false,
             input_scroll_x: Rc::new(Cell::new(0.0)),
+            bio_scroll_y: Rc::new(Cell::new(0.0)),
+            bio_input_bounds: Rc::new(Cell::new(Bounds::default())),
             input_text_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             account_popover_open: false,
             download_popover_open: false,
@@ -897,7 +901,7 @@ impl BanksalApp {
             profile_username_password_input: String::new(),
             username_check_status: String::new(),
             username_check_reason: String::new(),
-            username_check_gen: 0,
+            username_check_gen: Arc::new(AtomicU64::new(0)),
             username_busy: false,
             profile_display_input: String::new(),
             profile_bio_input: String::new(),
@@ -1487,6 +1491,12 @@ impl BanksalApp {
             let mut avatar_cleared = false;
             match prof_res {
                 Ok(ref user) => {
+                    let _ = store.backfill_account_identity(
+                        &acct.id,
+                        user.id,
+                        &user.username,
+                        &user.tier,
+                    );
                     if user.avatar_url.trim().is_empty() {
                         if let Ok(guard) = avatar_gens.lock() {
                             if guard.get(&acct.id).copied().unwrap_or(0) == sync_av_gen {
@@ -1718,7 +1728,7 @@ impl BanksalApp {
         self.profile_username_password_input.clear();
         self.username_check_status.clear();
         self.username_check_reason.clear();
-        self.username_check_gen = self.username_check_gen.wrapping_add(1);
+        self.username_check_gen.fetch_add(1, Ordering::SeqCst);
         self.username_busy = false;
         self.profile_display_input.clear();
         self.profile_bio_input.clear();
@@ -1762,6 +1772,21 @@ impl BanksalApp {
                 "Berpindah akun…"
             });
         }
+    }
+
+    /// Keluar dari sesi saat ini tanpa menghapus akun tersimpan, unduhan offline,
+    /// progres putar, maupun avatar lokal (dipakai setelah reset kata sandi dari Profile).
+    pub fn sign_out_preserving_data(&mut self, cx: &mut Context<Self>) {
+        let acct_id = self.account_id.clone();
+        self.reset_playback_and_account_state(cx);
+        if !acct_id.is_empty() {
+            let _ = self.store.clear_account_token(&acct_id);
+        }
+        self.accounts = self.store.list_accounts().unwrap_or_default();
+        self.client = None;
+        self.account_id.clear();
+        self.route = Route::Login;
+        self.login_is_add_account = false;
     }
 
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1846,16 +1871,17 @@ impl BanksalApp {
                         .await
                         .map_err(|e| e.user_message(en))?;
                     let acct = SavedAccount {
-                        id: format!("{}::{}", server.trim_end_matches('/'), user.username),
+                        id: String::new(),
                         server_url: server.trim_end_matches('/').to_string(),
                         username: user.username.clone(),
+                        server_user_id: user.id,
                         tier: normalize_tier(&user.tier),
                         token: token_raw.clone(),
                         token_hint: token_raw.chars().take(12).collect(),
                         active: true,
                     };
-                    store
-                        .upsert_account(acct.clone(), true)
+                    let acct = store
+                        .reconcile_login_account(acct, true)
                         .map_err(|_| {
                             if en {
                                 "Couldn't save your account locally."
@@ -1901,16 +1927,17 @@ impl BanksalApp {
                         }
                     };
                     let acct = SavedAccount {
-                        id: format!("{}::{}", server.trim_end_matches('/'), user.username),
+                        id: String::new(),
                         server_url: server.trim_end_matches('/').to_string(),
                         username: user.username.clone(),
+                        server_user_id: user.id,
                         tier: normalize_tier(&user.tier),
                         token: tok.clone(),
                         token_hint: tok.chars().take(12).collect(),
                         active: true,
                     };
-                    store
-                        .upsert_account(acct.clone(), true)
+                    let acct = store
+                        .reconcile_login_account(acct, true)
                         .map_err(|_| {
                             if en {
                                 "Couldn't save your account locally."
@@ -4241,8 +4268,8 @@ impl BanksalApp {
     }
 
     pub fn schedule_username_check(&mut self) {
-        self.username_check_gen = self.username_check_gen.wrapping_add(1);
-        let gen = self.username_check_gen;
+        let gen = self.username_check_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_ref = self.username_check_gen.clone();
         self.username_check_reason.clear();
         let val = self.profile_username_input.trim().to_string();
         let current = self
@@ -4272,8 +4299,15 @@ impl BanksalApp {
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            // Debounce sesungguhnya: batalkan sebelum mengirim request HTTP bila ada ketikan baru.
+            if gen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
             match cli.check_username_availability(&val).await {
                 Ok(res) => {
+                    if gen_ref.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
                     let (status, reason) = if !res.valid {
                         (
                             "invalid",
@@ -4313,6 +4347,9 @@ impl BanksalApp {
                     });
                 }
                 Err(e) => {
+                    if gen_ref.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
                     let _ = tx.send(BgEvent::UsernameCheckResult {
                         gen,
                         account_id: acct_id,
@@ -4357,6 +4394,8 @@ impl BanksalApp {
         };
         let pw = self.profile_username_password_input.clone();
         self.username_busy = true;
+        // Batalkan pengecekan username lama yang mungkin masih berjalan.
+        self.username_check_gen.fetch_add(1, Ordering::SeqCst);
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
         let acct_id = self.account_id.clone();
@@ -4870,7 +4909,11 @@ impl BanksalApp {
             if is_ctrl && ks.key.eq_ignore_ascii_case("v") {
                 if let Some(clip) = cx.read_from_clipboard() {
                     if let Some(text) = clip.text() {
-                        let clean = text.replace(['\r', '\n'], "");
+                        let clean = if field == ActiveInput::ProfileBio {
+                            text.replace("\r\n", "\n").replace('\r', "\n")
+                        } else {
+                            text.replace(['\r', '\n'], "")
+                        };
                         self.replace_selection_with(field, &clean);
                         cx.notify();
                     }
@@ -4939,6 +4982,11 @@ impl BanksalApp {
                 return;
             }
             if ks.key == "enter" {
+                if field == ActiveInput::ProfileBio {
+                    self.replace_selection_with(field, "\n");
+                    cx.notify();
+                    return;
+                }
                 self.input_anchor = None;
                 self.input_dragging = false;
                 match field {
@@ -5211,6 +5259,70 @@ impl BanksalApp {
         if field == ActiveInput::ProfileUsername {
             self.schedule_username_check();
         }
+    }
+
+    pub fn update_multiline_pointer(
+        &mut self,
+        field: ActiveInput,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        extend: bool,
+    ) {
+        let switching = self.active_input != Some(field);
+        if switching {
+            self.active_input = Some(field);
+            self.input_anchor = None;
+        }
+        let raw = self.input_value(field).to_string();
+        let char_len = raw.chars().count();
+        let b = self.bio_input_bounds.get();
+        let target_char = if raw.is_empty() || f32::from(b.size.width) <= 1.0 {
+            0
+        } else {
+            let vw = f32::from(b.size.width).max(40.0);
+            let lines = crate::components::wrap_multiline_lines(
+                &raw,
+                vw,
+                gpui::rgba(0xffffffff).into(),
+                window,
+            );
+            let line_h_f = 18.0_f32;
+            let scroll_y = self.bio_scroll_y.get().max(0.0);
+            let rel_y = (f32::from(y - b.top()) + scroll_y).max(0.0);
+            let row_idx = ((rel_y / line_h_f).floor() as usize).min(lines.len().saturating_sub(1));
+            let (lstart, lend, line_str) = &lines[row_idx];
+            if line_str.is_empty() {
+                *lstart
+            } else {
+                let run = gpui::TextRun {
+                    len: line_str.len(),
+                    font: gpui::font(crate::theme::font_sans()),
+                    color: gpui::rgba(0xffffffff).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(
+                    gpui::SharedString::from(line_str.clone()),
+                    px(13.0),
+                    &[run],
+                    None,
+                );
+                let rel_x = (x - b.left()).max(px(0.0));
+                let byte_idx = shaped.closest_index_for_x(rel_x);
+                let local_chars = line_str[..byte_idx.min(line_str.len())].chars().count();
+                (*lstart + local_chars).min(*lend).min(char_len)
+            }
+        };
+        if extend {
+            if self.input_anchor.is_none() {
+                self.input_anchor = Some(self.input_cursor.min(char_len));
+            }
+        } else {
+            self.input_anchor = None;
+        }
+        self.input_cursor = target_char;
     }
 
     pub fn update_input_pointer(
@@ -6225,7 +6337,7 @@ impl BanksalApp {
                     self.username_check_reason = reason;
                     return;
                 }
-                if gen != self.username_check_gen {
+                if gen != self.username_check_gen.load(Ordering::SeqCst) {
                     return;
                 }
                 self.username_check_status = status.to_string();
@@ -6275,8 +6387,16 @@ impl BanksalApp {
                     self.login_password_input.clear();
                     self.login_error.clear();
                     if from_profile {
-                        let acct_id = self.account_id.clone();
-                        self.remove_account(&acct_id, cx);
+                        let own_email = self
+                            .profile
+                            .as_ref()
+                            .map(|u| u.email.trim().to_string())
+                            .unwrap_or_default();
+                        if !own_email.is_empty()
+                            && self.reset_email_input.trim().eq_ignore_ascii_case(&own_email)
+                        {
+                            self.sign_out_preserving_data(cx);
+                        }
                     }
                     self.show_toast(info);
                 }

@@ -60,10 +60,26 @@ impl ApiError {
             ApiError::Http {
                 status,
                 code,
+                message,
                 retry_after,
-                ..
             } => {
+                let _ = retry_after;
                 let norm = code.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                let clean_detail = {
+                    let m = message.trim();
+                    let raw_status = status.as_str();
+                    let canonical = status.canonical_reason().unwrap_or("");
+                    if !m.is_empty()
+                        && !m.eq_ignore_ascii_case(norm.as_str())
+                        && !m.eq_ignore_ascii_case(raw_status)
+                        && !m.eq_ignore_ascii_case(canonical)
+                        && !m.contains("http_")
+                    {
+                        Some(m.to_string())
+                    } else {
+                        None
+                    }
+                };
                 let msg = match norm.as_str() {
                     "invalid credentials" => {
                         if en {
@@ -277,7 +293,40 @@ impl ApiError {
                                 "Server sedang tidak tersedia sementara. Coba lagi nanti."
                             }
                         }
+                        StatusCode::PAYLOAD_TOO_LARGE => {
+                            if let Some(ref d) = clean_detail {
+                                return d.clone();
+                            }
+                            if en {
+                                "The file is too large."
+                            } else {
+                                "Ukuran file terlalu besar."
+                            }
+                        }
+                        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+                            if let Some(ref d) = clean_detail {
+                                return d.clone();
+                            }
+                            if en {
+                                "This file format is not supported."
+                            } else {
+                                "Format file tidak didukung."
+                            }
+                        }
+                        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                            if let Some(ref d) = clean_detail {
+                                return d.clone();
+                            }
+                            if en {
+                                "Please check your input and try again."
+                            } else {
+                                "Periksa kembali data yang dimasukkan lalu coba lagi."
+                            }
+                        }
                         _ => {
+                            if let Some(ref d) = clean_detail {
+                                return d.clone();
+                            }
                             if en {
                                 "Something went wrong. Please try again."
                             } else {

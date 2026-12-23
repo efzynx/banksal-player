@@ -227,17 +227,15 @@ fun LoginScreen(
                     if (resetStep == "confirm") {
                         Text(
                             text = str.emailResendCodeBtn,
-                            color = c.accent,
+                            color = if (resetBusy) c.placeholder else c.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
-                                .clickable {
+                                .clickable(enabled = !resetBusy) {
                                     resetCode = ""
-                                    resetNewPw = ""
-                                    resetConfirmPw = ""
                                     localResetError = null
-                                    onRestartReset()
+                                    onRequestPasswordReset(serverUrl, resetEmail)
                                 },
                         )
                     }

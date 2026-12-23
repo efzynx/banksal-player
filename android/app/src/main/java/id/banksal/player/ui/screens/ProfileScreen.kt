@@ -1332,14 +1332,15 @@ private fun EditProfileContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             if (state.resetStep == "confirm") {
-                                TextButton(onClick = {
-                                    resetCode = ""
-                                    resetNewPw = ""
-                                    resetConfirmPw = ""
-                                    resetLocalError = null
-                                    onRestartPasswordReset()
-                                }) {
-                                    Text(str.emailResendCodeBtn, color = c.accent, fontSize = 12.sp)
+                                TextButton(
+                                    enabled = !state.resetBusy,
+                                    onClick = {
+                                        resetCode = ""
+                                        resetLocalError = null
+                                        onRequestPasswordReset(resetEmail.trim())
+                                    },
+                                ) {
+                                    Text(str.emailResendCodeBtn, color = if (state.resetBusy) c.placeholder else c.accent, fontSize = 12.sp)
                                 }
                             } else {
                                 Spacer(Modifier.width(1.dp))

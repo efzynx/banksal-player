@@ -885,6 +885,8 @@ pub struct SavedAccount {
     pub id: String,
     pub server_url: String,
     pub username: String,
+    #[serde(default)]
+    pub server_user_id: i64,
     pub tier: String,
     pub token: String,
     pub token_hint: String,

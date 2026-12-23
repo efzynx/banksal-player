@@ -1334,7 +1334,70 @@ pub fn text_input_box(
     d.child(div().flex_1().h_full().overflow_hidden().child(text_canvas))
 }
 
-/// Kotak input multi-baris (wrap otomatis) untuk field teks panjang seperti Bio profil.
+/// Membungkus teks multi-baris sesuai lebar viewport (shared antara paint & hit-test klik).
+pub fn wrap_multiline_lines(
+    text_src: &str,
+    vw: f32,
+    fg_col: gpui::Hsla,
+    window: &mut gpui::Window,
+) -> Vec<(usize, usize, String)> {
+    let mut lines: Vec<(usize, usize, String)> = Vec::new();
+    let chars: Vec<char> = text_src.chars().collect();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut end = start;
+        let mut last_space: Option<usize> = None;
+        while end < chars.len() {
+            let ch = chars[end];
+            if ch == '\n' {
+                break;
+            }
+            let next_end = end + 1;
+            let candidate: String = chars[start..next_end].iter().collect();
+            let run = TextRun {
+                len: candidate.len(),
+                font: font(font_sans()),
+                color: fg_col,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                SharedString::from(candidate),
+                px(13.0),
+                &[run],
+                None,
+            );
+            if f32::from(shaped.width) > vw - 2.0 && end > start {
+                if let Some(sp) = last_space.filter(|&s| s > start) {
+                    end = sp + 1;
+                }
+                break;
+            }
+            if ch.is_whitespace() {
+                last_space = Some(end);
+            }
+            end = next_end;
+        }
+        let slice: String = chars[start..end].iter().collect();
+        lines.push((start, end, slice));
+        if end < chars.len() && chars[end] == '\n' {
+            start = end + 1;
+            if start == chars.len() {
+                lines.push((start, start, String::new()));
+            }
+        } else {
+            start = end;
+        }
+    }
+    if lines.is_empty() {
+        lines.push((0, 0, String::new()));
+    }
+    lines
+}
+
+/// Kotak input multi-baris (wrap otomatis, scroll vertikal mengikuti kursor, klik & drag-select)
+/// untuk field teks panjang seperti Bio profil.
 pub fn multiline_input_box(
     app: &BanksalApp,
     id: impl Into<gpui::ElementId>,
@@ -1365,72 +1428,63 @@ pub fn multiline_input_box(
     let caret_col = p.accent;
     let sel_bg = p.accent.opacity(0.28);
     let placeholder_owned = placeholder.to_string();
+    let bounds_rc = app.bio_input_bounds.clone();
+    let scroll_rc = app.bio_scroll_y.clone();
+    let scroll_wheel_rc = app.bio_scroll_y.clone();
 
     let text_canvas = canvas(
         move |_bounds, _window, _cx| (),
         move |bounds, _, window, cx| {
+            bounds_rc.set(bounds);
             let vw = f32::from(bounds.size.width).max(40.0);
-            let line_h = px(18.0);
+            let vh = f32::from(bounds.size.height).max(18.0);
+            let line_h_f = 18.0_f32;
+            let line_h = px(line_h_f);
             let text_src = if is_empty {
                 &placeholder_owned
             } else {
                 &raw
             };
-            // Bungkus teks berdasarkan batas lebar kotak (prioritaskan spasi).
-            let mut lines: Vec<(usize, usize, String)> = Vec::new();
-            let chars: Vec<char> = text_src.chars().collect();
-            let mut start = 0usize;
-            while start < chars.len() {
-                let mut end = start;
-                let mut last_space: Option<usize> = None;
-                while end < chars.len() {
-                    let ch = chars[end];
-                    if ch == '\n' {
-                        break;
-                    }
-                    let next_end = end + 1;
-                    let candidate: String = chars[start..next_end].iter().collect();
-                    let run = TextRun {
-                        len: candidate.len(),
-                        font: font(font_sans()),
-                        color: fg_col,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(candidate),
-                        px(13.0),
-                        &[run],
-                        None,
-                    );
-                    if f32::from(shaped.width) > vw - 2.0 && end > start {
-                        if let Some(sp) = last_space.filter(|&s| s > start) {
-                            end = sp + 1;
+            let lines = wrap_multiline_lines(text_src, vw, fg_col, window);
+
+            let caret_row = if is_empty {
+                0usize
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, (ls, le, _))| {
+                        if *idx + 1 == lines.len() {
+                            cursor >= *ls && cursor <= *le
+                        } else {
+                            cursor >= *ls && cursor < *le
                         }
-                        break;
-                    }
-                    if ch.is_whitespace() {
-                        last_space = Some(end);
-                    }
-                    end = next_end;
+                    })
+                    .map(|(i, _)| i)
+                    .unwrap_or(lines.len().saturating_sub(1))
+            };
+
+            let total_h = (lines.len() as f32) * line_h_f;
+            let max_scroll = (total_h - vh).max(0.0);
+            let mut scroll_y = scroll_rc.get().clamp(0.0, max_scroll);
+            if focused {
+                let top_c = (caret_row as f32) * line_h_f;
+                let bot_c = top_c + line_h_f;
+                if top_c < scroll_y {
+                    scroll_y = top_c;
+                } else if bot_c > scroll_y + vh {
+                    scroll_y = (bot_c - vh).clamp(0.0, max_scroll);
                 }
-                let slice: String = chars[start..end].iter().collect();
-                lines.push((start, end, slice));
-                if end < chars.len() && chars[end] == '\n' {
-                    start = end + 1;
-                } else {
-                    start = end;
-                }
-            }
-            if lines.is_empty() {
-                lines.push((0, 0, String::new()));
+                scroll_rc.set(scroll_y);
             }
 
             let mut caret_drawn = false;
             for (row_idx, (lstart, lend, line_str)) in lines.iter().enumerate() {
-                let y = bounds.top() + line_h * (row_idx as f32);
-                if y + line_h > bounds.bottom() + px(2.0) {
+                let y = bounds.top() + px((row_idx as f32) * line_h_f - scroll_y);
+                if y + line_h < bounds.top() {
+                    continue;
+                }
+                if y > bounds.bottom() {
                     break;
                 }
                 let run = TextRun {
@@ -1465,30 +1519,21 @@ pub fn multiline_input_box(
                     }
                 }
                 let _ = shaped.paint(point(bounds.left(), y), line_h, TextAlign::Left, None, window, cx);
-                if focused && !caret_drawn {
-                    let on_this_line = if is_empty {
-                        row_idx == 0
-                    } else if row_idx + 1 == lines.len() {
-                        cursor >= *lstart && cursor <= *lend
+                if focused && !caret_drawn && row_idx == caret_row {
+                    let cx_off = if is_empty || line_str.is_empty() {
+                        px(0.0)
                     } else {
-                        cursor >= *lstart && cursor < *lend
+                        let local_c = cursor.saturating_sub(*lstart).min(line_str.chars().count());
+                        shaped.x_for_index(char_to_byte(line_str, local_c))
                     };
-                    if on_this_line {
-                        let cx_off = if is_empty || line_str.is_empty() {
-                            px(0.0)
-                        } else {
-                            let local_c = cursor.saturating_sub(*lstart).min(line_str.chars().count());
-                            shaped.x_for_index(char_to_byte(line_str, local_c))
-                        };
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: point(bounds.left() + cx_off, y),
-                                size: size(px(1.5), line_h),
-                            },
-                            caret_col,
-                        ));
-                        caret_drawn = true;
-                    }
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(bounds.left() + cx_off, y),
+                            size: size(px(1.5), line_h),
+                        },
+                        caret_col,
+                    ));
+                    caret_drawn = true;
                 }
             }
         },
@@ -1506,15 +1551,23 @@ pub fn multiline_input_box(
         .border_color(if focused { p.accent_border } else { p.border_soft })
         .cursor_text()
         .overflow_hidden()
+        .on_scroll(cx.listener(move |_, ev: &gpui::ScrollEvent, _, cx| {
+            let dy = f32::from(ev.delta.pixel_delta(px(18.0)).y);
+            scroll_wheel_rc.set((scroll_wheel_rc.get() - dy).max(0.0));
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _ev: &MouseDownEvent, _window, cx| {
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.active_input = Some(field);
-                let len = this.input_value(field).chars().count();
-                this.input_cursor = len;
-                this.input_anchor = None;
-                this.input_dragging = false;
+                this.update_multiline_pointer(
+                    field,
+                    ev.position.x,
+                    ev.position.y,
+                    window,
+                    ev.modifiers.shift,
+                );
+                this.input_dragging = true;
                 cx.notify();
             }),
         );
@@ -5100,7 +5153,7 @@ pub fn render_overlays(
             format!("{}({})", trk.owner_user_id, trk.owner_username.trim())
         } else if !trk.owner_username.trim().is_empty() {
             trk.owner_username.trim().to_string()
-        } else if trk.scope == "personal" {
+        } else if trk.scope == "personal" && app.vault_tracks.iter().any(|t| t.id == trk.id) {
             if let Some(ref u) = app.profile {
                 if u.id > 0 && !u.username.trim().is_empty() {
                     format!("{}({})", u.id, u.username.trim())
