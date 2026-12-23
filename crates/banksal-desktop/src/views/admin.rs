@@ -12,6 +12,17 @@ use crate::icons::icon;
 use crate::state::{format_bytes, ActiveInput, BanksalApp};
 use crate::theme::Palette;
 
+fn format_quota_gb(bytes: i64) -> String {
+    let gb = (bytes.max(0) as f64) / (1024.0 * 1024.0 * 1024.0);
+    let s = format!("{gb:.6}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".into()
+    } else {
+        trimmed.into()
+    }
+}
+
 pub fn render_admin(
     app: &BanksalApp,
     p: &Palette,
@@ -123,6 +134,7 @@ pub fn render_admin(
                 .child(
                     icon_btn("admin-refresh", "refresh", 36.0, false, p, neu).on_click(
                         cx.listener(|this, _, _, cx| {
+                            this.admin_settings_dirty = false;
                             this.load_admin_all();
                             cx.notify();
                         }),
@@ -683,7 +695,7 @@ fn render_admin_users(
                     } else {
                         u_quota.tier.clone()
                     };
-                    this.admin_quota_gb = format!("{:.1}", quota_gb_val);
+                    this.admin_quota_gb = format_quota_gb(u_quota.storage_quota_bytes);
                     this.admin_quota_byo = u_quota.byo_storage_enabled;
                     this.admin_quota_error.clear();
                     this.admin_quota_user = Some(u_quota.clone());
@@ -719,6 +731,7 @@ fn render_admin_users(
                         neu,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.admin_disable_error.clear();
                         this.admin_disable_user = Some(u_disable.clone());
                         cx.notify();
                     })),
@@ -734,6 +747,7 @@ fn render_admin_users(
                     neu,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.admin_delete_error.clear();
                     this.admin_delete_user = Some(u_delete.clone());
                     cx.notify();
                 })),
@@ -983,6 +997,7 @@ fn render_admin_settings(
             .child(
                 console_toggle(id, checked, vault_tone, p, neu).on_click(cx.listener(
                     move |this, _, _, cx| {
+                        this.admin_settings_dirty = true;
                         on_toggle(this);
                         cx.notify();
                     },
@@ -1578,6 +1593,14 @@ fn render_admin_modal_overlay(
                             "Nonaktifkan Akun?"
                         }),
                 )
+                .when(!app.admin_disable_error.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.error)
+                            .child(app.admin_disable_error.clone()),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(12.5))
@@ -1609,7 +1632,7 @@ fn render_admin_modal_overlay(
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.admin_disable_user = None;
-                    this.admin_delete_user = None;
+                                this.admin_disable_error.clear();
                                 cx.notify();
                             })),
                         )
@@ -1653,6 +1676,14 @@ fn render_admin_modal_overlay(
                             "Hapus Akun Permanen?"
                         }),
                 )
+                .when(!app.admin_delete_error.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.error)
+                            .child(app.admin_delete_error.clone()),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(12.5))
@@ -1684,6 +1715,7 @@ fn render_admin_modal_overlay(
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.admin_delete_user = None;
+                                this.admin_delete_error.clear();
                                 cx.notify();
                             })),
                         )
@@ -1728,7 +1760,9 @@ fn render_admin_modal_overlay(
                     this.admin_reset_user = None;
                     this.admin_reset_password.clear();
                     this.admin_disable_user = None;
+                    this.admin_disable_error.clear();
                     this.admin_delete_user = None;
+                    this.admin_delete_error.clear();
                     this.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
                     this.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
                     cx.notify();
