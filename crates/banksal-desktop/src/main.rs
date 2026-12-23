@@ -216,6 +216,7 @@ impl Render for BanksalApp {
                                 field,
                                 ActiveInput::LoginPassword
                                     | ActiveInput::LoginToken
+                                    | ActiveInput::ProfileUsernamePassword
                                     | ActiveInput::ProfileEmailPassword
                                     | ActiveInput::PasswordCurrent
                                     | ActiveInput::PasswordNew
@@ -223,7 +224,17 @@ impl Render for BanksalApp {
                                     | ActiveInput::ResetNewPassword
                                     | ActiveInput::ResetConfirmPassword
                             );
-                            this.update_input_pointer(field, ev.position.x, masked, window, true);
+                            if field == ActiveInput::ProfileBio {
+                                this.update_multiline_pointer(
+                                    field,
+                                    ev.position.x,
+                                    ev.position.y,
+                                    window,
+                                    true,
+                                );
+                            } else {
+                                this.update_input_pointer(field, ev.position.x, masked, window, true);
+                            }
                             cx.notify();
                         }
                     } else {

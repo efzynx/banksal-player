@@ -305,6 +305,32 @@ interface BanksalStrings {
     val passwordMinMsg: String
     val passwordMismatchMsg: String
     val passwordCurrentRequiredMsg: String
+    val emailVerifiedBadge: String
+    val emailUnverifiedBadge: String
+    val emailPendingBadge: String
+    val emailSendCodeBtn: String
+    val emailResendCodeBtn: String
+    val emailVerifyBtn: String
+    val emailCancelBtn: String
+    val emailOtpHint: String
+    val emailReauthHint: String
+    val pwOtpLabel: String
+    val pwSendCodeBtn: String
+    val forgotPasswordLink: String
+    val resetPasswordTitle: String
+    val usernameLabel: String
+    val usernameHint: String
+    val usernameSaveBtn: String
+    val usernameChecking: String
+    val usernameAvailable: String
+    val usernameTaken: String
+    val usernameInvalid: String
+    val resetSendCodeBtn: String
+    val resetConfirmBtn: String
+    val resetBackToLoginBtn: String
+    val resetNeutralSentMsg: String
+    val resetSuccessMsg: String
+    val otpCodePlaceholder: String
     val tierLabelFree: String
     val tierLabelPro: String
     val tierLabelPremium: String
@@ -639,6 +665,32 @@ val IndonesianStrings = object : BanksalStrings {
     override val passwordMinMsg: String = "Kata sandi baru minimal 8 karakter."
     override val passwordMismatchMsg: String = "Konfirmasi kata sandi baru tidak cocok."
     override val passwordCurrentRequiredMsg: String = "Kata sandi saat ini wajib diisi."
+    override val emailVerifiedBadge: String = "Terverifikasi"
+    override val emailUnverifiedBadge: String = "Belum terverifikasi"
+    override val emailPendingBadge: String = "Menunggu verifikasi"
+    override val emailSendCodeBtn: String = "Kirim kode"
+    override val emailResendCodeBtn: String = "Kirim ulang"
+    override val emailVerifyBtn: String = "Konfirmasi"
+    override val emailCancelBtn: String = "Batal"
+    override val emailOtpHint: String = "Harus diverifikasi OTP sebelum reset & konfirmasi ganti sandi aktif."
+    override val emailReauthHint: String = "Wajib untuk ubah/hapus email terverifikasi"
+    override val pwOtpLabel: String = "Kode konfirmasi email (6 digit)"
+    override val pwSendCodeBtn: String = "Kirim kode"
+    override val forgotPasswordLink: String = "Lupa kata sandi?"
+    override val resetPasswordTitle: String = "Reset kata sandi"
+    override val usernameLabel: String = "Username"
+    override val usernameHint: String = "User ID acak bersifat permanen, sehingga username dapat diubah kapan saja."
+    override val usernameSaveBtn: String = "Simpan username"
+    override val usernameChecking: String = "Mengecek…"
+    override val usernameAvailable: String = "Tersedia"
+    override val usernameTaken: String = "Sudah dipakai"
+    override val usernameInvalid: String = "Tidak valid"
+    override val resetSendCodeBtn: String = "Kirim kode reset"
+    override val resetConfirmBtn: String = "Reset kata sandi"
+    override val resetBackToLoginBtn: String = "Kembali"
+    override val resetNeutralSentMsg: String = "Jika email terdaftar dan terverifikasi, kode reset telah dikirim."
+    override val resetSuccessMsg: String = "Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru."
+    override val otpCodePlaceholder: String = "Kode OTP 6 digit"
     override val tierLabelFree: String = "FREE"
     override val tierLabelPro: String = "PRO"
     override val tierLabelPremium: String = "PREMIUM"
@@ -973,6 +1025,32 @@ val EnglishStrings = object : BanksalStrings {
     override val passwordMinMsg: String = "New password must be at least 8 characters."
     override val passwordMismatchMsg: String = "New password confirmation does not match."
     override val passwordCurrentRequiredMsg: String = "Current password is required."
+    override val emailVerifiedBadge: String = "Verified"
+    override val emailUnverifiedBadge: String = "Unverified"
+    override val emailPendingBadge: String = "Pending"
+    override val emailSendCodeBtn: String = "Send code"
+    override val emailResendCodeBtn: String = "Resend"
+    override val emailVerifyBtn: String = "Verify"
+    override val emailCancelBtn: String = "Cancel"
+    override val emailOtpHint: String = "Must be verified via OTP before password reset & change codes work."
+    override val emailReauthHint: String = "Required to change or remove a verified email"
+    override val pwOtpLabel: String = "Email confirmation code (6 digits)"
+    override val pwSendCodeBtn: String = "Send code"
+    override val forgotPasswordLink: String = "Forgot password?"
+    override val resetPasswordTitle: String = "Reset password"
+    override val usernameLabel: String = "Username"
+    override val usernameHint: String = "Your random User ID is permanent, so you can change your username anytime."
+    override val usernameSaveBtn: String = "Save username"
+    override val usernameChecking: String = "Checking…"
+    override val usernameAvailable: String = "Available"
+    override val usernameTaken: String = "Taken"
+    override val usernameInvalid: String = "Invalid"
+    override val resetSendCodeBtn: String = "Send reset code"
+    override val resetConfirmBtn: String = "Reset password"
+    override val resetBackToLoginBtn: String = "Back"
+    override val resetNeutralSentMsg: String = "If this email is registered and verified, a reset code has been sent."
+    override val resetSuccessMsg: String = "Password reset successfully. Please sign in with your new password."
+    override val otpCodePlaceholder: String = "6-digit OTP code"
     override val tierLabelFree: String = "FREE"
     override val tierLabelPro: String = "PRO"
     override val tierLabelPremium: String = "PREMIUM"

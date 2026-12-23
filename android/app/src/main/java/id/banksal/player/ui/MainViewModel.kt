@@ -53,6 +53,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var bridge: BanksalBridge = BanksalBridge()
 
     private var searchDebounceJob: Job? = null
+    private var usernameCheckJob: Job? = null
+    private val accountGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -88,6 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         account = payload.account,
                     )
                 }
+                bridge.setResolvedLocale(!resolveBanksalStrings(payload.settings.language).isIndonesian)
                 refreshOffline()
                 refreshStreamCacheStats()
                 refreshDacDevices()
@@ -335,6 +338,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bridge.login(server, user, pass)
                 .onSuccess { acct ->
                     // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
+                    accountGen.incrementAndGet()
+                    usernameCheckJob?.cancel()
                     BanksalPlaybackService.stop(getApplication())
                     cancelSleepTimer()
                     lastLoadedLyricsTrackId = ""
@@ -363,6 +368,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            usernameBusy = false,
+                            usernameCheckState = "",
+                            usernameCheckReason = "",
+                            usernameCheckGen = it.usernameCheckGen + 1L,
+                            emailOtpBusy = false,
+                            passwordCodeBusy = false,
+                            passwordOtpSentTo = "",
                             avatarBusy = false,
                             passwordBusy = false,
                             vaultBulkBusy = false,
@@ -391,6 +403,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bridge.loginToken(server, token)
                 .onSuccess { acct ->
                     // Isolasi akun penuh: hentikan service & bersihkan seluruh state akun sebelumnya
+                    accountGen.incrementAndGet()
+                    usernameCheckJob?.cancel()
                     BanksalPlaybackService.stop(getApplication())
                     cancelSleepTimer()
                     lastLoadedLyricsTrackId = ""
@@ -419,6 +433,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            usernameBusy = false,
+                            usernameCheckState = "",
+                            usernameCheckReason = "",
+                            usernameCheckGen = it.usernameCheckGen + 1L,
+                            emailOtpBusy = false,
+                            passwordCodeBusy = false,
+                            passwordOtpSentTo = "",
                             avatarBusy = false,
                             passwordBusy = false,
                             vaultBulkBusy = false,
@@ -437,7 +458,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun logout() {
+    fun logout(message: String? = null) {
+        accountGen.incrementAndGet()
+        usernameCheckJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             bridge.logout()
             BanksalPlaybackService.stop(getApplication())
@@ -463,10 +486,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     profileUser = null,
                     profileAvatarPath = null,
                     profileBusy = false,
+                    usernameBusy = false,
+                    usernameCheckState = "",
+                    usernameCheckReason = "",
+                    usernameCheckGen = it.usernameCheckGen + 1L,
+                    emailOtpBusy = false,
+                    passwordCodeBusy = false,
+                    passwordOtpSentTo = "",
                     avatarBusy = false,
                     passwordBusy = false,
                     vaultBulkBusy = false,
-                    statusMessage = null,
+                    statusMessage = message,
                 )
             }
         }
@@ -1038,6 +1068,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Profil, Statistik Nyata, Multi-Akun & Upload Personal Vault (Fase 6) ─
 
     fun refreshProfileData() {
+        val gen = accountGen.get()
         _ui.update { it.copy(profileStatsLoading = true, vaultTracksLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val accts = bridge.listAccounts().getOrDefault(emptyList())
@@ -1045,7 +1076,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val stats = bridge.getProfileStats().getOrNull()
             val profile = bridge.getProfile().getOrNull()
             val vaultLib = bridge.loadLibrary("personal", "").getOrNull()
+            if (accountGen.get() != gen) return@launch
             val avatarPath = profile?.let { resolveAvatarPath(it) }
+            if (accountGen.get() != gen) return@launch
             _ui.update { s ->
                 s.copy(
                     savedAccounts = accts,
@@ -1078,36 +1111,162 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return bridge.fetchAvatarPath(profile.id, version)
     }
 
-    fun saveProfile(displayName: String, bio: String, email: String) {
+    fun onUsernameDraftChanged(raw: String) {
+        usernameCheckJob?.cancel()
+        val valTrim = raw.trim()
+        val current = _ui.value.profileUser?.username.orEmpty()
+        val gen = _ui.value.usernameCheckGen + 1L
+        if (valTrim.isEmpty()) {
+            _ui.update {
+                it.copy(
+                    usernameCheckGen = gen,
+                    usernameCheckState = "invalid",
+                    usernameCheckReason = if (uiStrings().isIndonesian) "Username wajib diisi." else "Username is required.",
+                )
+            }
+            return
+        }
+        if (valTrim == current) {
+            _ui.update {
+                it.copy(
+                    usernameCheckGen = gen,
+                    usernameCheckState = "unchanged",
+                    usernameCheckReason = "",
+                )
+            }
+            return
+        }
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(usernameCheckGen = gen, usernameCheckState = "checking", usernameCheckReason = "") }
+        usernameCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(350)
+            bridge.checkUsername(valTrim)
+                .onSuccess { res ->
+                    if (accountGen.get() != acctGen || _ui.value.usernameCheckGen != gen) return@onSuccess
+                    val (st, reason) = when {
+                        !res.valid -> "invalid" to res.reason.ifBlank { uiStrings().usernameInvalid }
+                        res.unchanged -> "unchanged" to ""
+                        res.available -> "available" to ""
+                        else -> "taken" to res.reason.ifBlank { uiStrings().usernameTaken }
+                    }
+                    _ui.update { it.copy(usernameCheckState = st, usernameCheckReason = reason) }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen || _ui.value.usernameCheckGen != gen) return@onFailure
+                    _ui.update { it.copy(usernameCheckState = "error", usernameCheckReason = err.message.orEmpty()) }
+                }
+        }
+    }
+
+    fun changeUsername(username: String, currentPassword: String) {
+        if (_ui.value.usernameBusy) return
         val str = uiStrings()
-        val display = displayName.trim()
-        val cleanBio = bio.trim()
-        val cleanEmail = email.trim()
-        if (display.isEmpty()) {
-            _ui.update { it.copy(statusMessage = str.profileDisplayRequiredMsg) }
+        val next = username.trim()
+        if (next.isEmpty() || currentPassword.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
             return
         }
-        if (display.length > 60 || cleanBio.length > 240 || cleanEmail.length > 160 ||
-            (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail))
-        ) {
-            _ui.update { it.copy(statusMessage = if (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)) str.profileEmailInvalidMsg else str.profileSaveFailedMsg) }
-            return
+        usernameCheckJob?.cancel()
+        val acctGen = accountGen.get()
+        _ui.update {
+            it.copy(
+                usernameBusy = true,
+                usernameCheckGen = it.usernameCheckGen + 1L,
+            )
         }
-        _ui.update { it.copy(profileBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.updateProfile(display, cleanBio, cleanEmail)
+            bridge.changeUsername(next, currentPassword)
                 .onSuccess { user ->
-                    val avatarPath = resolveAvatarPath(user)
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val accts = bridge.listAccounts().getOrDefault(emptyList())
+                    val msg = if (str.isIndonesian) "Username diubah menjadi ${user.username}."
+                    else "Username updated to ${user.username}."
                     _ui.update { s ->
                         s.copy(
                             profileUser = user,
-                            profileAvatarPath = avatarPath,
-                            profileBusy = false,
-                            statusMessage = str.profileSavedMsg,
+                            account = s.account?.copy(username = user.username),
+                            savedAccounts = accts,
+                            usernameBusy = false,
+                            usernameCheckState = "unchanged",
+                            usernameCheckReason = "",
+                            statusMessage = msg,
                         )
                     }
                 }
                 .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    _ui.update {
+                        it.copy(
+                            usernameBusy = false,
+                            usernameCheckState = "error",
+                            usernameCheckReason = err.message.orEmpty(),
+                            statusMessage = err.message,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun saveProfile(
+        displayName: String,
+        bio: String,
+        email: String,
+        currentPassword: String = "",
+    ) {
+        val str = uiStrings()
+        val display = displayName.trim()
+        val cleanBio = bio.trim()
+        val cleanEmail = email.trim()
+        val curProfile = _ui.value.profileUser
+        val needsReauth = curProfile?.emailVerified == true &&
+            !cleanEmail.equals(curProfile.email.trim(), ignoreCase = true)
+        if (display.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.profileDisplayRequiredMsg) }
+            return
+        }
+        if (display.length > 60 || cleanBio.length > 300 || cleanEmail.length > 160 ||
+            (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail))
+        ) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)) {
+                        str.profileEmailInvalidMsg
+                    } else {
+                        str.profileSaveFailedMsg
+                    },
+                )
+            }
+            return
+        }
+        if (needsReauth && currentPassword.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
+            return
+        }
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(profileBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.updateProfileV2(display, cleanBio, cleanEmail, if (needsReauth) currentPassword else "")
+                .onSuccess { res ->
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val avatarPath = resolveAvatarPath(res.user)
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val msg = if (res.verificationSent && res.pendingEmail.isNotBlank()) {
+                        if (str.isIndonesian) "Kode verifikasi dikirim ke ${res.pendingEmail}."
+                        else "Verification code sent to ${res.pendingEmail}."
+                    } else {
+                        str.profileSavedMsg
+                    }
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = res.user,
+                            profileAvatarPath = avatarPath,
+                            profileBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
                     _ui.update {
                         it.copy(
                             profileBusy = false,
@@ -1118,7 +1277,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changePassword(currentPassword: String, newPassword: String) {
+    fun sendEmailVerification(email: String = "", currentPassword: String = "") {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestEmailBind(email.trim(), currentPassword)
+                .onSuccess { res ->
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val msg = if (str.isIndonesian) "Kode verifikasi dikirim ke ${res.pendingEmail}."
+                    else "Verification code sent to ${res.pendingEmail}."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = res.user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun confirmEmailBind(code: String) {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        val clean = code.trim()
+        if (clean.length != 6) {
+            _ui.update { it.copy(statusMessage = str.otpCodePlaceholder) }
+            return
+        }
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.confirmEmailBind(clean)
+                .onSuccess { user ->
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val msg = if (str.isIndonesian) "Email berhasil diverifikasi." else "Email verified successfully."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun cancelPendingEmail() {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.cancelPendingEmail()
+                .onSuccess { user ->
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val msg = if (str.isIndonesian) "Perubahan email dibatalkan." else "Pending email canceled."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun sendPasswordChangeCode() {
+        if (_ui.value.passwordCodeBusy) return
+        val str = uiStrings()
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(passwordCodeBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestPasswordChangeCode()
+                .onSuccess { res ->
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    val msg = if (str.isIndonesian) "Kode konfirmasi dikirim ke ${res.emailMasked}."
+                    else "Confirmation code sent to ${res.emailMasked}."
+                    _ui.update { s ->
+                        s.copy(
+                            passwordCodeBusy = false,
+                            passwordOtpSentTo = res.emailMasked,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    _ui.update { it.copy(passwordCodeBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, code: String = "") {
         val str = uiStrings()
         if (currentPassword.isEmpty()) {
             _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
@@ -1128,19 +1394,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(statusMessage = str.passwordMinMsg) }
             return
         }
+        val needsOtp = _ui.value.profileUser?.emailVerified == true
+        if (needsOtp && code.trim().length != 6) {
+            _ui.update { it.copy(statusMessage = str.otpCodePlaceholder) }
+            return
+        }
         if (_ui.value.passwordBusy) return
+        val acctGen = accountGen.get()
         _ui.update { it.copy(passwordBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.changePassword(currentPassword, newPassword)
+            bridge.changePasswordWithCode(currentPassword, newPassword, if (needsOtp) code.trim() else "")
                 .onSuccess {
+                    if (accountGen.get() != acctGen) return@onSuccess
                     _ui.update {
                         it.copy(
                             passwordBusy = false,
+                            passwordOtpSentTo = "",
                             statusMessage = str.passwordChangedMsg,
                         )
                     }
                 }
                 .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
                     _ui.update {
                         it.copy(
                             passwordBusy = false,
@@ -1151,10 +1426,140 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "request",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun restartPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "request",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun cancelPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun requestPasswordReset(serverUrl: String, email: String) {
+        if (_ui.value.resetBusy) return
+        val str = uiStrings()
+        val cleanEmail = email.trim()
+        val cleanServer = serverUrl.trim()
+        if (cleanServer.isEmpty() || cleanEmail.isEmpty() ||
+            !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)
+        ) {
+            _ui.update { it.copy(resetError = str.profileEmailInvalidMsg) }
+            return
+        }
+        val gen = _ui.value.resetGen + 1L
+        _ui.update { it.copy(resetGen = gen, resetBusy = true, resetError = null, resetInfo = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestPasswordReset(cleanServer, cleanEmail)
+                .onSuccess {
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetStep = "confirm",
+                            resetInfo = str.resetNeutralSentMsg,
+                            resetError = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetError = err.message ?: str.profileSaveFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun confirmPasswordReset(
+        serverUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+        logoutOnSuccess: Boolean = false,
+    ) {
+        if (_ui.value.resetBusy) return
+        val str = uiStrings()
+        if (code.trim().length != 6) {
+            _ui.update { it.copy(resetError = str.otpCodePlaceholder) }
+            return
+        }
+        if (newPassword.length < 8) {
+            _ui.update { it.copy(resetError = str.passwordMinMsg) }
+            return
+        }
+        val gen = _ui.value.resetGen + 1L
+        val ownEmail = _ui.value.profileUser?.email?.trim().orEmpty()
+        val matchesOwnAccount = ownEmail.isNotEmpty() && email.trim().equals(ownEmail, ignoreCase = true)
+        _ui.update { it.copy(resetGen = gen, resetBusy = true, resetError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.confirmPasswordReset(serverUrl.trim(), email.trim(), code.trim(), newPassword)
+                .onSuccess {
+                    var matched = false
+                    _ui.update { s ->
+                        if (s.resetGen != gen) {
+                            s
+                        } else {
+                            matched = true
+                            s.copy(
+                                resetBusy = false,
+                                resetStep = "",
+                                resetInfo = null,
+                                resetError = null,
+                                statusMessage = str.resetSuccessMsg,
+                            )
+                        }
+                    }
+                    if (matched && logoutOnSuccess && matchesOwnAccount) {
+                        logout(str.resetSuccessMsg)
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetError = err.message ?: str.passwordChangeFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
     fun uploadAvatarUri(uri: Uri) {
         val app = getApplication<Application>()
         val str = uiStrings()
         if (_ui.value.avatarBusy) return
+        val acctGen = accountGen.get()
         _ui.update { it.copy(avatarBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val tmpDir = File(app.cacheDir, "avatar_upload_tmp").apply { mkdirs() }
@@ -1163,7 +1568,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val resolver = app.contentResolver
                 val input = resolver.openInputStream(uri)
                 if (input == null) {
-                    _ui.update { it.copy(avatarBusy = false, statusMessage = str.avatarUpdateFailedMsg) }
+                    if (accountGen.get() == acctGen) {
+                        _ui.update { it.copy(avatarBusy = false, statusMessage = str.avatarUpdateFailedMsg) }
+                    }
                     return@launch
                 }
                 var total = 0L
@@ -1185,27 +1592,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (tooLarge) {
                     tmpFile.delete()
-                    _ui.update {
-                        it.copy(
-                            avatarBusy = false,
-                            statusMessage = if (str.isIndonesian) "Ukuran avatar maksimal 1 MB." else "Avatar size must be 1 MB or less.",
-                        )
+                    if (accountGen.get() == acctGen) {
+                        _ui.update {
+                            it.copy(
+                                avatarBusy = false,
+                                statusMessage = if (str.isIndonesian) "Ukuran avatar maksimal 1 MB." else "Avatar size must be 1 MB or less.",
+                            )
+                        }
                     }
                     return@launch
                 }
                 if (total <= 0L) {
                     tmpFile.delete()
-                    _ui.update {
-                        it.copy(
-                            avatarBusy = false,
-                            statusMessage = if (str.isIndonesian) "Berkas avatar kosong." else "Avatar file is empty.",
-                        )
+                    if (accountGen.get() == acctGen) {
+                        _ui.update {
+                            it.copy(
+                                avatarBusy = false,
+                                statusMessage = if (str.isIndonesian) "Berkas avatar kosong." else "Avatar file is empty.",
+                            )
+                        }
                     }
                     return@launch
                 }
                 bridge.uploadAvatar(tmpFile.absolutePath)
                     .onSuccess { user ->
+                        if (accountGen.get() != acctGen) return@onSuccess
                         val avatarPath = resolveAvatarPath(user)
+                        if (accountGen.get() != acctGen) return@onSuccess
                         _ui.update { s ->
                             s.copy(
                                 profileUser = user,
@@ -1216,6 +1629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     .onFailure { err ->
+                        if (accountGen.get() != acctGen) return@onFailure
                         _ui.update {
                             it.copy(
                                 avatarBusy = false,
@@ -1224,11 +1638,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
             } catch (_: Throwable) {
-                _ui.update {
-                    it.copy(
-                        avatarBusy = false,
-                        statusMessage = str.avatarUpdateFailedMsg,
-                    )
+                if (accountGen.get() == acctGen) {
+                    _ui.update {
+                        it.copy(
+                            avatarBusy = false,
+                            statusMessage = str.avatarUpdateFailedMsg,
+                        )
+                    }
                 }
             } finally {
                 runCatching { tmpFile.delete() }
@@ -1239,10 +1655,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteAvatar() {
         val str = uiStrings()
         if (_ui.value.avatarBusy) return
+        val acctGen = accountGen.get()
         _ui.update { it.copy(avatarBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.deleteAvatar()
                 .onSuccess { user ->
+                    if (accountGen.get() != acctGen) return@onSuccess
                     _ui.update {
                         it.copy(
                             profileUser = user,
@@ -1253,6 +1671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
                     _ui.update {
                         it.copy(
                             avatarBusy = false,
@@ -1481,6 +1900,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchAccount(accountId: String) {
         if (_ui.value.account?.id == accountId) return
+        accountGen.incrementAndGet()
+        usernameCheckJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             BanksalPlaybackService.stop(getApplication())
             bridge.switchAccount(accountId)
@@ -1503,6 +1924,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            usernameBusy = false,
+                            usernameCheckState = "",
+                            usernameCheckReason = "",
+                            usernameCheckGen = s.usernameCheckGen + 1L,
+                            emailOtpBusy = false,
+                            passwordCodeBusy = false,
+                            passwordOtpSentTo = "",
                             avatarBusy = false,
                             passwordBusy = false,
                             vaultBulkBusy = false,
@@ -1523,6 +1951,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeSavedAccount(accountId: String) {
         val wasActive = _ui.value.account?.id == accountId
+        if (wasActive) {
+            accountGen.incrementAndGet()
+            usernameCheckJob?.cancel()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (wasActive) {
                 BanksalPlaybackService.stop(getApplication())
@@ -1542,6 +1974,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 player = PlayerStatePayload(),
                                 profileUser = null,
                                 profileAvatarPath = null,
+                                usernameBusy = false,
+                                usernameCheckState = "",
+                                usernameCheckReason = "",
+                                usernameCheckGen = it.usernameCheckGen + 1L,
+                                emailOtpBusy = false,
+                                passwordCodeBusy = false,
+                                passwordOtpSentTo = "",
                                 vaultUploads = emptyList(),
                                 vaultBulkBusy = false,
                             )
@@ -2751,6 +3190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = transform(_ui.value.settings)
         _ui.update { it.copy(settings = next) }
         viewModelScope.launch(Dispatchers.IO) {
+            bridge.setResolvedLocale(!resolveBanksalStrings(next.language).isIndonesian)
             bridge.saveSettings(next)
                 .onSuccess { saved ->
                     val st = bridge.getPlayerState().getOrNull()

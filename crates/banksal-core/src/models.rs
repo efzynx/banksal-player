@@ -66,6 +66,21 @@ pub struct ProfileResponse {
     pub user: UserInfo,
 }
 
+/// Respons `GET /api/v1/me/username/check`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct UsernameCheckResponse {
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub valid: bool,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub unchanged: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// Respons `PATCH /api/v1/me/profile` termasuk penanda verifikasi email tertunda.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ProfileUpdateResponse {
@@ -249,6 +264,8 @@ pub struct PlayerTrack {
     pub download_allowed: bool,
     #[serde(default)]
     pub download_deny_reason: String,
+    #[serde(default)]
+    pub owner_user_id: i64,
     #[serde(default)]
     pub owner_username: String,
     #[serde(default)]
@@ -778,7 +795,7 @@ impl Default for AppSettings {
             local_skip_short_enabled: true,
             local_min_duration_secs: 45,
             local_skip_banksal_folder: true,
-            language: "system".to_string(),
+            language: "en".to_string(),
             auto_lyrics_enabled: true,
             color_scheme: "amber".to_string(),
             ui_style: default_ui_style(),
@@ -868,6 +885,8 @@ pub struct SavedAccount {
     pub id: String,
     pub server_url: String,
     pub username: String,
+    #[serde(default)]
+    pub server_user_id: i64,
     pub tier: String,
     pub token: String,
     pub token_hint: String,

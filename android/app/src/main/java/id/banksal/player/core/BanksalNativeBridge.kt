@@ -82,7 +82,32 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeGetProfileStats(): String
     @JvmStatic private external fun nativeGetProfile(): String
     @JvmStatic private external fun nativeUpdateProfile(displayName: String, bio: String, email: String): String
+    @JvmStatic private external fun nativeSetResolvedLocale(isEnglish: Boolean): String
+    @JvmStatic private external fun nativeCheckUsername(username: String): String
+    @JvmStatic private external fun nativeChangeUsername(username: String, currentPassword: String): String
+    @JvmStatic private external fun nativeUpdateProfileV2(
+        displayName: String,
+        bio: String,
+        email: String,
+        currentPassword: String,
+    ): String
+    @JvmStatic private external fun nativeRequestEmailBind(email: String, currentPassword: String): String
+    @JvmStatic private external fun nativeConfirmEmailBind(code: String): String
+    @JvmStatic private external fun nativeCancelPendingEmail(): String
+    @JvmStatic private external fun nativeRequestPasswordChangeCode(): String
     @JvmStatic private external fun nativeChangePassword(currentPassword: String, newPassword: String): String
+    @JvmStatic private external fun nativeChangePasswordWithCode(
+        currentPassword: String,
+        newPassword: String,
+        code: String,
+    ): String
+    @JvmStatic private external fun nativeRequestPasswordReset(serverUrl: String, email: String): String
+    @JvmStatic private external fun nativeConfirmPasswordReset(
+        serverUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+    ): String
     @JvmStatic private external fun nativeUploadAvatar(filePath: String): String
     @JvmStatic private external fun nativeDeleteAvatar(): String
     @JvmStatic private external fun nativeFetchAvatarPath(userId: Long, version: String): String
@@ -301,8 +326,44 @@ object BanksalNativeBridge {
     fun getProfile(): Result<UserProfile> = decode(nativeGetProfile())
     fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> =
         decode(nativeUpdateProfile(displayName, bio, email))
+    fun setResolvedLocale(isEnglish: Boolean): Result<Boolean> =
+        decode(nativeSetResolvedLocale(isEnglish))
+    fun checkUsername(username: String): Result<UsernameCheckResponse> =
+        decode(nativeCheckUsername(username))
+    fun changeUsername(username: String, currentPassword: String): Result<UserProfile> =
+        decode(nativeChangeUsername(username, currentPassword))
+    fun updateProfileV2(
+        displayName: String,
+        bio: String,
+        email: String,
+        currentPassword: String = "",
+    ): Result<ProfileUpdateResponse> =
+        decode(nativeUpdateProfileV2(displayName, bio, email, currentPassword))
+    fun requestEmailBind(email: String = "", currentPassword: String = ""): Result<EmailRequestResponse> =
+        decode(nativeRequestEmailBind(email, currentPassword))
+    fun confirmEmailBind(code: String): Result<UserProfile> =
+        decode(nativeConfirmEmailBind(code))
+    fun cancelPendingEmail(): Result<UserProfile> =
+        decode(nativeCancelPendingEmail())
+    fun requestPasswordChangeCode(): Result<PasswordCodeResponse> =
+        decode(nativeRequestPasswordChangeCode())
     fun changePassword(currentPassword: String, newPassword: String): Result<Boolean> =
         decode(nativeChangePassword(currentPassword, newPassword))
+    fun changePasswordWithCode(
+        currentPassword: String,
+        newPassword: String,
+        code: String = "",
+    ): Result<Boolean> =
+        decode(nativeChangePasswordWithCode(currentPassword, newPassword, code))
+    fun requestPasswordReset(serverUrl: String, email: String): Result<Boolean> =
+        decode(nativeRequestPasswordReset(serverUrl, email))
+    fun confirmPasswordReset(
+        serverUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+    ): Result<Boolean> =
+        decode(nativeConfirmPasswordReset(serverUrl, email, code, newPassword))
     fun uploadAvatar(filePath: String): Result<UserProfile> = decode(nativeUploadAvatar(filePath))
     fun deleteAvatar(): Result<UserProfile> = decode(nativeDeleteAvatar())
     fun fetchAvatarPath(userId: Long, version: String): String? =
