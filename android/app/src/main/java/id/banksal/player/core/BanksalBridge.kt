@@ -90,7 +90,31 @@ open class BanksalBridge {
     open fun updateVaultVisibility(trackIds: List<String>, visibility: String): Result<VaultVisibilityResult> = BanksalNativeBridge.updateVaultVisibility(trackIds, visibility)
     open fun getProfile(): Result<UserProfile> = BanksalNativeBridge.getProfile()
     open fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> = BanksalNativeBridge.updateProfile(displayName, bio, email)
+    open fun checkUsername(username: String): Result<UsernameCheckResponse> = BanksalNativeBridge.checkUsername(username)
+    open fun changeUsername(username: String, currentPassword: String): Result<UserProfile> = BanksalNativeBridge.changeUsername(username, currentPassword)
+    open fun updateProfileV2(
+        displayName: String,
+        bio: String,
+        email: String,
+        currentPassword: String = "",
+    ): Result<ProfileUpdateResponse> = BanksalNativeBridge.updateProfileV2(displayName, bio, email, currentPassword)
+    open fun requestEmailBind(email: String = "", currentPassword: String = ""): Result<EmailRequestResponse> = BanksalNativeBridge.requestEmailBind(email, currentPassword)
+    open fun confirmEmailBind(code: String): Result<UserProfile> = BanksalNativeBridge.confirmEmailBind(code)
+    open fun cancelPendingEmail(): Result<UserProfile> = BanksalNativeBridge.cancelPendingEmail()
+    open fun requestPasswordChangeCode(): Result<PasswordCodeResponse> = BanksalNativeBridge.requestPasswordChangeCode()
     open fun changePassword(currentPassword: String, newPassword: String): Result<Boolean> = BanksalNativeBridge.changePassword(currentPassword, newPassword)
+    open fun changePasswordWithCode(
+        currentPassword: String,
+        newPassword: String,
+        code: String = "",
+    ): Result<Boolean> = BanksalNativeBridge.changePasswordWithCode(currentPassword, newPassword, code)
+    open fun requestPasswordReset(serverUrl: String, email: String): Result<Boolean> = BanksalNativeBridge.requestPasswordReset(serverUrl, email)
+    open fun confirmPasswordReset(
+        serverUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+    ): Result<Boolean> = BanksalNativeBridge.confirmPasswordReset(serverUrl, email, code, newPassword)
     open fun uploadAvatar(filePath: String): Result<UserProfile> = BanksalNativeBridge.uploadAvatar(filePath)
     open fun deleteAvatar(): Result<UserProfile> = BanksalNativeBridge.deleteAvatar()
     open fun fetchAvatarPath(userId: Long, version: String): String? = BanksalNativeBridge.fetchAvatarPath(userId, version)

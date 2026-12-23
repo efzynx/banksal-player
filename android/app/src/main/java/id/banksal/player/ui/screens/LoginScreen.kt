@@ -66,6 +66,15 @@ fun LoginScreen(
     onLoginToken: (server: String, token: String) -> Unit,
     canCancel: Boolean = false,
     onCancel: () -> Unit = {},
+    resetBusy: Boolean = false,
+    resetStep: String = "",
+    resetInfo: String? = null,
+    resetError: String? = null,
+    onStartReset: () -> Unit = {},
+    onRestartReset: () -> Unit = {},
+    onCancelReset: () -> Unit = {},
+    onRequestPasswordReset: (server: String, email: String) -> Unit = { _, _ -> },
+    onConfirmPasswordReset: (server: String, email: String, code: String, newPassword: String) -> Unit = { _, _, _, _ -> },
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -76,6 +85,11 @@ fun LoginScreen(
     var password by rememberSaveable { mutableStateOf("") }
     var token by rememberSaveable { mutableStateOf("") }
     var showSecret by rememberSaveable { mutableStateOf(false) }
+    var resetEmail by rememberSaveable { mutableStateOf("") }
+    var resetCode by rememberSaveable { mutableStateOf("") }
+    var resetNewPw by rememberSaveable { mutableStateOf("") }
+    var resetConfirmPw by rememberSaveable { mutableStateOf("") }
+    var localResetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -129,6 +143,120 @@ fun LoginScreen(
                     }
                 }
 
+                if (resetStep == "request" || resetStep == "confirm") {
+                    Text(
+                        text = str.resetPasswordTitle,
+                        color = c.ink,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    if (showCustomServer) {
+                        LoginField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            label = str.loginServerUrl,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    LoginField(
+                        value = resetEmail,
+                        onValueChange = { resetEmail = it; localResetError = null },
+                        label = str.profileEmailLabel,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (resetStep == "confirm") {
+                        if (!resetInfo.isNullOrBlank()) {
+                            Text(text = resetInfo, color = c.accent, fontSize = 12.sp)
+                        }
+                        LoginField(
+                            value = resetCode,
+                            onValueChange = { if (it.length <= 6) { resetCode = it; localResetError = null } },
+                            label = str.otpCodePlaceholder,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        LoginField(
+                            value = resetNewPw,
+                            onValueChange = { resetNewPw = it; localResetError = null },
+                            label = str.passwordNewLabel,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        LoginField(
+                            value = resetConfirmPw,
+                            onValueChange = { resetConfirmPw = it; localResetError = null },
+                            label = str.passwordConfirmLabel,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val shownErr = localResetError ?: resetError
+                    if (!shownErr.isNullOrBlank()) {
+                        Text(text = shownErr, color = c.error, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (resetStep == "confirm") {
+                                if (resetNewPw != resetConfirmPw) {
+                                    localResetError = str.passwordMismatchMsg
+                                } else {
+                                    onConfirmPasswordReset(serverUrl, resetEmail, resetCode, resetNewPw)
+                                }
+                            } else {
+                                onRequestPasswordReset(serverUrl, resetEmail)
+                            }
+                        },
+                        enabled = !resetBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.primary,
+                            contentColor = c.onPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text(
+                            text = if (resetBusy) str.credentialsUpdating else if (resetStep == "confirm") str.resetConfirmBtn else str.resetSendCodeBtn,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    if (resetStep == "confirm") {
+                        Text(
+                            text = str.emailResendCodeBtn,
+                            color = c.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .clickable {
+                                    resetCode = ""
+                                    resetNewPw = ""
+                                    resetConfirmPw = ""
+                                    localResetError = null
+                                    onRestartReset()
+                                },
+                        )
+                    }
+                    Text(
+                        text = str.resetBackToLoginBtn,
+                        color = c.soft,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clickable {
+                                resetCode = ""
+                                resetNewPw = ""
+                                resetConfirmPw = ""
+                                localResetError = null
+                                onCancelReset()
+                            },
+                    )
+                } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillChip(
                         label = str.loginPasswordTab,
@@ -251,6 +379,26 @@ fun LoginScreen(
                             fontSize = 14.sp,
                         )
                     }
+                }
+
+                if (resetStep.isEmpty() && authMode == "password") {
+                    Text(
+                        text = str.forgotPasswordLink,
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clickable {
+                                resetCode = ""
+                                resetNewPw = ""
+                                resetConfirmPw = ""
+                                localResetError = null
+                                onStartReset()
+                            }
+                            .padding(vertical = 2.dp),
+                    )
+                }
                 }
 
                 Text(

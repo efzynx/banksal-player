@@ -53,6 +53,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var bridge: BanksalBridge = BanksalBridge()
 
     private var searchDebounceJob: Job? = null
+    private var usernameCheckJob: Job? = null
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -1078,32 +1079,145 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return bridge.fetchAvatarPath(profile.id, version)
     }
 
-    fun saveProfile(displayName: String, bio: String, email: String) {
+    fun onUsernameDraftChanged(raw: String) {
+        usernameCheckJob?.cancel()
+        val valTrim = raw.trim()
+        val current = _ui.value.profileUser?.username.orEmpty()
+        val gen = _ui.value.usernameCheckGen + 1L
+        if (valTrim.isEmpty()) {
+            _ui.update {
+                it.copy(
+                    usernameCheckGen = gen,
+                    usernameCheckState = "invalid",
+                    usernameCheckReason = if (uiStrings().isIndonesian) "Username wajib diisi." else "Username is required.",
+                )
+            }
+            return
+        }
+        if (valTrim == current) {
+            _ui.update {
+                it.copy(
+                    usernameCheckGen = gen,
+                    usernameCheckState = "unchanged",
+                    usernameCheckReason = "",
+                )
+            }
+            return
+        }
+        _ui.update { it.copy(usernameCheckGen = gen, usernameCheckState = "checking", usernameCheckReason = "") }
+        usernameCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(350)
+            bridge.checkUsername(valTrim)
+                .onSuccess { res ->
+                    if (_ui.value.usernameCheckGen != gen) return@onSuccess
+                    val (st, reason) = when {
+                        !res.valid -> "invalid" to res.reason.ifBlank { uiStrings().usernameInvalid }
+                        res.unchanged -> "unchanged" to ""
+                        res.available -> "available" to ""
+                        else -> "taken" to res.reason.ifBlank { uiStrings().usernameTaken }
+                    }
+                    _ui.update { it.copy(usernameCheckState = st, usernameCheckReason = reason) }
+                }
+                .onFailure { err ->
+                    if (_ui.value.usernameCheckGen != gen) return@onFailure
+                    _ui.update { it.copy(usernameCheckState = "error", usernameCheckReason = err.message.orEmpty()) }
+                }
+        }
+    }
+
+    fun changeUsername(username: String, currentPassword: String) {
+        if (_ui.value.usernameBusy) return
+        val str = uiStrings()
+        val next = username.trim()
+        if (next.isEmpty() || currentPassword.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
+            return
+        }
+        usernameCheckJob?.cancel()
+        _ui.update { it.copy(usernameBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.changeUsername(next, currentPassword)
+                .onSuccess { user ->
+                    val accts = bridge.listAccounts().getOrDefault(emptyList())
+                    val msg = if (str.isIndonesian) "Username diubah menjadi ${user.username}."
+                    else "Username updated to ${user.username}."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            account = s.account?.copy(username = user.username),
+                            savedAccounts = accts,
+                            usernameBusy = false,
+                            usernameCheckState = "unchanged",
+                            usernameCheckReason = "",
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            usernameBusy = false,
+                            usernameCheckState = "error",
+                            usernameCheckReason = err.message.orEmpty(),
+                            statusMessage = err.message,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun saveProfile(
+        displayName: String,
+        bio: String,
+        email: String,
+        currentPassword: String = "",
+    ) {
         val str = uiStrings()
         val display = displayName.trim()
         val cleanBio = bio.trim()
         val cleanEmail = email.trim()
+        val curProfile = _ui.value.profileUser
+        val needsReauth = curProfile?.emailVerified == true &&
+            !cleanEmail.equals(curProfile.email.trim(), ignoreCase = true)
         if (display.isEmpty()) {
             _ui.update { it.copy(statusMessage = str.profileDisplayRequiredMsg) }
             return
         }
-        if (display.length > 60 || cleanBio.length > 240 || cleanEmail.length > 160 ||
+        if (display.length > 60 || cleanBio.length > 300 || cleanEmail.length > 160 ||
             (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail))
         ) {
-            _ui.update { it.copy(statusMessage = if (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)) str.profileEmailInvalidMsg else str.profileSaveFailedMsg) }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (cleanEmail.isNotEmpty() && !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)) {
+                        str.profileEmailInvalidMsg
+                    } else {
+                        str.profileSaveFailedMsg
+                    },
+                )
+            }
+            return
+        }
+        if (needsReauth && currentPassword.isEmpty()) {
+            _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
             return
         }
         _ui.update { it.copy(profileBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.updateProfile(display, cleanBio, cleanEmail)
-                .onSuccess { user ->
-                    val avatarPath = resolveAvatarPath(user)
+            bridge.updateProfileV2(display, cleanBio, cleanEmail, if (needsReauth) currentPassword else "")
+                .onSuccess { res ->
+                    val avatarPath = resolveAvatarPath(res.user)
+                    val msg = if (res.verificationSent && res.pendingEmail.isNotBlank()) {
+                        if (str.isIndonesian) "Kode verifikasi dikirim ke ${res.pendingEmail}."
+                        else "Verification code sent to ${res.pendingEmail}."
+                    } else {
+                        str.profileSavedMsg
+                    }
                     _ui.update { s ->
                         s.copy(
-                            profileUser = user,
+                            profileUser = res.user,
                             profileAvatarPath = avatarPath,
                             profileBusy = false,
-                            statusMessage = str.profileSavedMsg,
+                            statusMessage = msg,
                         )
                     }
                 }
@@ -1118,7 +1232,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changePassword(currentPassword: String, newPassword: String) {
+    fun sendEmailVerification(email: String = "", currentPassword: String = "") {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestEmailBind(email.trim(), currentPassword)
+                .onSuccess { res ->
+                    val msg = if (str.isIndonesian) "Kode verifikasi dikirim ke ${res.pendingEmail}."
+                    else "Verification code sent to ${res.pendingEmail}."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = res.user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun confirmEmailBind(code: String) {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        val clean = code.trim()
+        if (clean.length != 6) {
+            _ui.update { it.copy(statusMessage = str.otpCodePlaceholder) }
+            return
+        }
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.confirmEmailBind(clean)
+                .onSuccess { user ->
+                    val msg = if (str.isIndonesian) "Email berhasil diverifikasi." else "Email verified successfully."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun cancelPendingEmail() {
+        if (_ui.value.emailOtpBusy) return
+        val str = uiStrings()
+        _ui.update { it.copy(emailOtpBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.cancelPendingEmail()
+                .onSuccess { user ->
+                    val msg = if (str.isIndonesian) "Perubahan email dibatalkan." else "Pending email canceled."
+                    _ui.update { s ->
+                        s.copy(
+                            profileUser = user,
+                            emailOtpBusy = false,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun sendPasswordChangeCode() {
+        if (_ui.value.passwordCodeBusy) return
+        val str = uiStrings()
+        _ui.update { it.copy(passwordCodeBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestPasswordChangeCode()
+                .onSuccess { res ->
+                    val msg = if (str.isIndonesian) "Kode konfirmasi dikirim ke ${res.emailMasked}."
+                    else "Confirmation code sent to ${res.emailMasked}."
+                    _ui.update { s ->
+                        s.copy(
+                            passwordCodeBusy = false,
+                            passwordOtpSentTo = res.emailMasked,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(passwordCodeBusy = false, statusMessage = err.message) }
+                }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, code: String = "") {
         val str = uiStrings()
         if (currentPassword.isEmpty()) {
             _ui.update { it.copy(statusMessage = str.passwordCurrentRequiredMsg) }
@@ -1128,14 +1337,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(statusMessage = str.passwordMinMsg) }
             return
         }
+        val needsOtp = _ui.value.profileUser?.emailVerified == true
+        if (needsOtp && code.trim().length != 6) {
+            _ui.update { it.copy(statusMessage = str.otpCodePlaceholder) }
+            return
+        }
         if (_ui.value.passwordBusy) return
         _ui.update { it.copy(passwordBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.changePassword(currentPassword, newPassword)
+            bridge.changePasswordWithCode(currentPassword, newPassword, if (needsOtp) code.trim() else "")
                 .onSuccess {
                     _ui.update {
                         it.copy(
                             passwordBusy = false,
+                            passwordOtpSentTo = "",
                             statusMessage = str.passwordChangedMsg,
                         )
                     }
@@ -1145,6 +1360,133 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             passwordBusy = false,
                             statusMessage = err.message ?: str.passwordChangeFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun startPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "request",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun restartPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "request",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun cancelPasswordReset() {
+        _ui.update {
+            it.copy(
+                resetGen = it.resetGen + 1L,
+                resetBusy = false,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+            )
+        }
+    }
+
+    fun requestPasswordReset(serverUrl: String, email: String) {
+        if (_ui.value.resetBusy) return
+        val str = uiStrings()
+        val cleanEmail = email.trim()
+        val cleanServer = serverUrl.trim()
+        if (cleanServer.isEmpty() || cleanEmail.isEmpty() ||
+            !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanEmail)
+        ) {
+            _ui.update { it.copy(resetError = str.profileEmailInvalidMsg) }
+            return
+        }
+        val gen = _ui.value.resetGen + 1L
+        _ui.update { it.copy(resetGen = gen, resetBusy = true, resetError = null, resetInfo = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.requestPasswordReset(cleanServer, cleanEmail)
+                .onSuccess {
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetStep = "confirm",
+                            resetInfo = str.resetNeutralSentMsg,
+                            resetError = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetError = err.message ?: str.profileSaveFailedMsg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun confirmPasswordReset(
+        serverUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+        logoutOnSuccess: Boolean = false,
+    ) {
+        if (_ui.value.resetBusy) return
+        val str = uiStrings()
+        if (code.trim().length != 6) {
+            _ui.update { it.copy(resetError = str.otpCodePlaceholder) }
+            return
+        }
+        if (newPassword.length < 8) {
+            _ui.update { it.copy(resetError = str.passwordMinMsg) }
+            return
+        }
+        val gen = _ui.value.resetGen + 1L
+        _ui.update { it.copy(resetGen = gen, resetBusy = true, resetError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.confirmPasswordReset(serverUrl.trim(), email.trim(), code.trim(), newPassword)
+                .onSuccess {
+                    var matched = false
+                    _ui.update { s ->
+                        if (s.resetGen != gen) {
+                            s
+                        } else {
+                            matched = true
+                            s.copy(
+                                resetBusy = false,
+                                resetStep = "",
+                                resetInfo = null,
+                                resetError = null,
+                                statusMessage = str.resetSuccessMsg,
+                            )
+                        }
+                    }
+                    if (matched && logoutOnSuccess) {
+                        logout()
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { s ->
+                        if (s.resetGen != gen) s
+                        else s.copy(
+                            resetBusy = false,
+                            resetError = err.message ?: str.passwordChangeFailedMsg,
                         )
                     }
                 }

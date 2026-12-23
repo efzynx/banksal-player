@@ -17,22 +17,279 @@ use crate::models::{
     PasswordResetRequestResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
     PlaylistSummary, PlaylistsResponse, ProfileResponse, ProfileStatsResponse,
     ProfileUpdateResponse, SessionResponse, StreamResponse, TokenCreatedResponse, TracksPage,
-    UserInfo, VaultDeleteResponse, VaultQuota, VaultVisibilityUpdateResponse,
+    UserInfo, UsernameCheckResponse, VaultDeleteResponse, VaultQuota,
+    VaultVisibilityUpdateResponse,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
 #[derive(Debug, Error)]
 pub enum ApiError {
-    #[error("URL server tidak valid: {0}")]
+    #[error("Invalid server URL: {0}")]
     InvalidUrl(String),
-    #[error("Koneksi jaringan gagal: {0}")]
+    #[error("Network connection failed: {0}")]
     Network(#[from] reqwest::Error),
-    #[error("Respons server tidak valid ({status}): {message}")]
+    #[error("Server response error ({status}): {message}")]
     Http {
         status: StatusCode,
+        code: Option<String>,
         message: String,
         retry_after: Option<u64>,
     },
+}
+
+impl ApiError {
+    /// Pesan ramah pengguna tanpa kode HTTP mentah, mengikuti bahasa aktif (`en`).
+    pub fn user_message(&self, en: bool) -> String {
+        match self {
+            ApiError::InvalidUrl(_) => {
+                if en {
+                    "Please enter a valid server address."
+                } else {
+                    "Alamat server tidak valid."
+                }
+                .to_string()
+            }
+            ApiError::Network(_) => {
+                if en {
+                    "Couldn't reach the server. Please check your connection."
+                } else {
+                    "Tidak dapat terhubung ke server. Periksa koneksi Anda."
+                }
+                .to_string()
+            }
+            ApiError::Http {
+                status,
+                code,
+                retry_after,
+                ..
+            } => {
+                let norm = code.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                let msg = match norm.as_str() {
+                    "invalid credentials" => {
+                        if en {
+                            "Incorrect username or password."
+                        } else {
+                            "Username atau kata sandi salah."
+                        }
+                    }
+                    "email_taken" => {
+                        if en {
+                            "This email is already verified by another account."
+                        } else {
+                            "Email ini sudah digunakan oleh akun lain."
+                        }
+                    }
+                    "username_taken" => {
+                        if en {
+                            "This username is already taken."
+                        } else {
+                            "Username ini sudah dipakai akun lain."
+                        }
+                    }
+                    "invalid_username" => {
+                        if en {
+                            "Username cannot be empty, longer than 32 characters, or contain spaces."
+                        } else {
+                            "Username tidak boleh kosong, lebih dari 32 karakter, atau mengandung spasi."
+                        }
+                    }
+                    "invalid_code" => {
+                        if en {
+                            "The verification code is incorrect or has expired."
+                        } else {
+                            "Kode verifikasi salah atau sudah kedaluwarsa."
+                        }
+                    }
+                    "code_required" => {
+                        if en {
+                            "Please enter the 6-digit code sent to your email."
+                        } else {
+                            "Masukkan kode 6 digit yang dikirim ke email Anda."
+                        }
+                    }
+                    "invalid current password" => {
+                        if en {
+                            "Your current password is incorrect."
+                        } else {
+                            "Kata sandi saat ini tidak cocok."
+                        }
+                    }
+                    "invalid password" => {
+                        if en {
+                            "Password must be at least 8 characters."
+                        } else {
+                            "Kata sandi minimal 8 karakter."
+                        }
+                    }
+                    "invalid email" => {
+                        if en {
+                            "Please enter a valid email address."
+                        } else {
+                            "Masukkan alamat email yang valid."
+                        }
+                    }
+                    "already_verified" => {
+                        if en {
+                            "This email address is already verified."
+                        } else {
+                            "Alamat email ini sudah terverifikasi."
+                        }
+                    }
+                    "email_not_verified" => {
+                        if en {
+                            "Please verify your email address first."
+                        } else {
+                            "Verifikasi alamat email Anda terlebih dahulu."
+                        }
+                    }
+                    "smtp_not_configured" => {
+                        if en {
+                            "Email service is not configured on this server yet."
+                        } else {
+                            "Layanan email belum dikonfigurasi pada server ini."
+                        }
+                    }
+                    "email_send_failed" => {
+                        if en {
+                            "Couldn't send the email right now. Please try again shortly."
+                        } else {
+                            "Email belum bisa dikirim saat ini. Coba lagi sebentar."
+                        }
+                    }
+                    "registration_disabled" => {
+                        if en {
+                            "Public sign-up is currently closed."
+                        } else {
+                            "Pendaftaran akun publik sedang ditutup."
+                        }
+                    }
+                    "tier_download_disabled" => {
+                        if en {
+                            "Offline downloads require a Pro or Premium plan."
+                        } else {
+                            "Unduh offline memerlukan langganan Pro atau Premium."
+                        }
+                    }
+                    "stream_only" => {
+                        if en {
+                            "This track is stream-only (owner policy)."
+                        } else {
+                            "Lagu ini hanya bisa di-stream (kebijakan pemilik)."
+                        }
+                    }
+                    "tier_stream_disabled" => {
+                        if en {
+                            "Streaming is not available for your current plan."
+                        } else {
+                            "Streaming tidak tersedia untuk paket akun Anda."
+                        }
+                    }
+                    "too many attempts" => {
+                        if let Some(secs) = retry_after.filter(|&s| s > 0) {
+                            let mins = (secs + 59) / 60;
+                            if en {
+                                return if secs >= 60 {
+                                    format!("Too many attempts. Please try again in {mins} min.")
+                                } else {
+                                    format!("Too many attempts. Please try again in {secs}s.")
+                                };
+                            }
+                            return if secs >= 60 {
+                                format!("Terlalu banyak percobaan. Coba lagi dalam {mins} menit.")
+                            } else {
+                                format!("Terlalu banyak percobaan. Coba lagi dalam {secs} detik.")
+                            };
+                        }
+                        if en {
+                            "Too many attempts. Please wait a moment and try again."
+                        } else {
+                            "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
+                        }
+                    }
+                    "unauthorized" => {
+                        if en {
+                            "Your session expired. Please sign in again."
+                        } else {
+                            "Sesi berakhir. Silakan masuk kembali."
+                        }
+                    }
+                    "forbidden" => {
+                        if en {
+                            "You don't have permission to do that."
+                        } else {
+                            "Anda tidak memiliki izin untuk melakukan ini."
+                        }
+                    }
+                    "not found" => {
+                        if en {
+                            "The requested item could not be found."
+                        } else {
+                            "Data yang diminta tidak ditemukan."
+                        }
+                    }
+                    "storage unavailable" => {
+                        if en {
+                            "Audio storage is temporarily unavailable."
+                        } else {
+                            "Penyimpanan audio sedang tidak tersedia."
+                        }
+                    }
+                    _ => match *status {
+                        StatusCode::UNAUTHORIZED => {
+                            if en {
+                                "Your session expired or your credentials are incorrect."
+                            } else {
+                                "Sesi berakhir atau kredensial salah."
+                            }
+                        }
+                        StatusCode::FORBIDDEN => {
+                            if en {
+                                "You don't have permission to do that."
+                            } else {
+                                "Anda tidak memiliki izin untuk tindakan ini."
+                            }
+                        }
+                        StatusCode::NOT_FOUND => {
+                            if en {
+                                "The requested item could not be found."
+                            } else {
+                                "Data tidak ditemukan."
+                            }
+                        }
+                        StatusCode::CONFLICT => {
+                            if en {
+                                "This value is already in use."
+                            } else {
+                                "Data tersebut sudah digunakan."
+                            }
+                        }
+                        StatusCode::TOO_MANY_REQUESTS => {
+                            if en {
+                                "Too many attempts. Please try again later."
+                            } else {
+                                "Terlalu banyak percobaan. Coba lagi nanti."
+                            }
+                        }
+                        StatusCode::SERVICE_UNAVAILABLE | StatusCode::BAD_GATEWAY => {
+                            if en {
+                                "The server is temporarily unavailable. Please try again."
+                            } else {
+                                "Server sedang tidak tersedia sementara. Coba lagi nanti."
+                            }
+                        }
+                        _ => {
+                            if en {
+                                "Something went wrong. Please try again."
+                            } else {
+                                "Terjadi kendala. Silakan coba lagi."
+                            }
+                        }
+                    },
+                };
+                msg.to_string()
+            }
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -742,6 +999,44 @@ impl BanksalClient {
         Ok(resp.user)
     }
 
+    /// Memeriksa validitas dan ketersediaan username baru (`GET /api/v1/me/username/check`).
+    pub async fn check_username_availability(
+        &self,
+        username: &str,
+    ) -> Result<UsernameCheckResponse, ApiError> {
+        let mut url = self.endpoint("/api/v1/me/username/check")?;
+        url.query_pairs_mut()
+            .append_pair("username", username.trim());
+        self.send_json::<UsernameCheckResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    /// Mengganti username akun aktif (`PATCH /api/v1/me/username`) dengan
+    /// konfirmasi kata sandi saat ini. User ID acak tetap permanen.
+    pub async fn change_username(
+        &self,
+        username: &str,
+        current_password: &str,
+    ) -> Result<UserInfo, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            username: &'a str,
+            current_password: &'a str,
+        }
+        let url = self.endpoint("/api/v1/me/username")?;
+        let resp: ProfileResponse = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    username: username.trim(),
+                    current_password,
+                }),
+            )
+            .await?;
+        Ok(resp.user)
+    }
+
     /// Memperbarui field profil yang diberikan (`PATCH /api/v1/me/profile`).
     pub async fn update_me_profile(
         &self,
@@ -823,13 +1118,33 @@ impl BanksalClient {
         &self,
         email: Option<&str>,
     ) -> Result<EmailRequestResponse, ApiError> {
+        self.request_email_bind_with_password(email, None).await
+    }
+
+    /// Meminta kode OTP verifikasi email termasuk `current_password` opsional
+    /// (wajib saat mengganti alamat email yang sudah terverifikasi).
+    pub async fn request_email_bind_with_password(
+        &self,
+        email: Option<&str>,
+        current_password: Option<&str>,
+    ) -> Result<EmailRequestResponse, ApiError> {
         #[derive(Serialize)]
         struct Body<'a> {
             #[serde(skip_serializing_if = "Option::is_none")]
             email: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            current_password: Option<&'a str>,
         }
         let url = self.endpoint("/api/v1/me/email/request")?;
-        self.send_json(Method::POST, url, Some(&Body { email })).await
+        self.send_json(
+            Method::POST,
+            url,
+            Some(&Body {
+                email,
+                current_password: current_password.filter(|s| !s.is_empty()),
+            }),
+        )
+        .await
     }
 
     /// Mengonfirmasi OTP 6 digit untuk memindahkan `pending_email` menjadi email terverifikasi.
@@ -1487,13 +1802,18 @@ async fn parse_http_error(resp: Response, status: StatusCode) -> ApiError {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
     let text = resp.text().await.unwrap_or_default();
-    let message = serde_json::from_str::<ApiErrorBody>(&text)
+    let parsed = serde_json::from_str::<ApiErrorBody>(&text).ok();
+    let code = parsed
+        .as_ref()
+        .map(|b| b.error.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let message = parsed
         .map(|b| b.detail.filter(|d| !d.is_empty()).unwrap_or(b.error))
-        .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| status.to_string());
     ApiError::Http {
         status,
+        code,
         message,
         retry_after,
     }
@@ -1504,6 +1824,36 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn api_error_user_message_hides_http_codes() {
+        let conflict = ApiError::Http {
+            status: StatusCode::CONFLICT,
+            code: Some("email_taken".into()),
+            message: "Email sudah diverifikasi oleh akun lain.".into(),
+            retry_after: None,
+        };
+        let en_msg = conflict.user_message(true);
+        assert!(!en_msg.contains("409") && !en_msg.contains("Conflict"));
+        assert!(en_msg.to_lowercase().contains("email"));
+
+        let unauth = ApiError::Http {
+            status: StatusCode::UNAUTHORIZED,
+            code: Some("invalid credentials".into()),
+            message: "invalid credentials".into(),
+            retry_after: None,
+        };
+        assert_eq!(unauth.user_message(true), "Incorrect username or password.");
+        assert_eq!(unauth.user_message(false), "Username atau kata sandi salah.");
+
+        let rate = ApiError::Http {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: Some("too many attempts".into()),
+            message: "too many attempts".into(),
+            retry_after: Some(120),
+        };
+        assert!(rate.user_message(true).contains("2 min"));
+    }
 
     #[tokio::test]
     async fn client_sends_bearer_token_and_parses_albums() {

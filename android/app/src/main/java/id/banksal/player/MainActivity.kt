@@ -519,6 +519,17 @@ private fun BanksalRootApp(
             onLoginToken = vm::loginToken,
             canCancel = state.loggedIn && state.addAccountOpen,
             onCancel = { vm.setAddAccountOpen(false) },
+            resetBusy = state.resetBusy,
+            resetStep = state.resetStep,
+            resetInfo = state.resetInfo,
+            resetError = state.resetError,
+            onStartReset = vm::startPasswordReset,
+            onRestartReset = vm::restartPasswordReset,
+            onCancelReset = vm::cancelPasswordReset,
+            onRequestPasswordReset = vm::requestPasswordReset,
+            onConfirmPasswordReset = { srv, em, code, pw ->
+                vm.confirmPasswordReset(srv, em, code, pw, logoutOnSuccess = false)
+            },
         )
         return
     }
@@ -1105,7 +1116,24 @@ private fun BanksalRootApp(
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
                 onSaveProfile = vm::saveProfile,
+                onUsernameDraftChanged = vm::onUsernameDraftChanged,
+                onChangeUsername = vm::changeUsername,
+                onSendEmailVerification = vm::sendEmailVerification,
+                onConfirmEmailBind = vm::confirmEmailBind,
+                onCancelPendingEmail = vm::cancelPendingEmail,
+                onSendPasswordChangeCode = vm::sendPasswordChangeCode,
                 onChangePassword = vm::changePassword,
+                onStartPasswordReset = vm::startPasswordReset,
+                onRestartPasswordReset = vm::restartPasswordReset,
+                onCancelPasswordReset = vm::cancelPasswordReset,
+                onRequestPasswordReset = { em ->
+                    val srv = state.account?.serverUrl?.takeIf { it.isNotBlank() } ?: "https://api.banksal.my.id"
+                    vm.requestPasswordReset(srv, em)
+                },
+                onConfirmPasswordReset = { em, code, pw ->
+                    val srv = state.account?.serverUrl?.takeIf { it.isNotBlank() } ?: "https://api.banksal.my.id"
+                    vm.confirmPasswordReset(srv, em, code, pw, logoutOnSuccess = true)
+                },
                 onPickAvatar = { avatarPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
                 onDeleteAvatar = vm::deleteAvatar,
                 onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },

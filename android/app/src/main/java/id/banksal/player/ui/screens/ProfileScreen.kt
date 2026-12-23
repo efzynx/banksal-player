@@ -161,8 +161,19 @@ fun ProfileScreen(
     onPickVaultFiles: () -> Unit,
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit = {},
-    onSaveProfile: (displayName: String, bio: String, email: String) -> Unit = { _, _, _ -> },
-    onChangePassword: (currentPassword: String, newPassword: String) -> Unit = { _, _ -> },
+    onSaveProfile: (displayName: String, bio: String, email: String, currentPassword: String) -> Unit = { _, _, _, _ -> },
+    onUsernameDraftChanged: (String) -> Unit = {},
+    onChangeUsername: (username: String, currentPassword: String) -> Unit = { _, _ -> },
+    onSendEmailVerification: (email: String, currentPassword: String) -> Unit = { _, _ -> },
+    onConfirmEmailBind: (code: String) -> Unit = {},
+    onCancelPendingEmail: () -> Unit = {},
+    onSendPasswordChangeCode: () -> Unit = {},
+    onChangePassword: (currentPassword: String, newPassword: String, code: String) -> Unit = { _, _, _ -> },
+    onStartPasswordReset: () -> Unit = {},
+    onRestartPasswordReset: () -> Unit = {},
+    onCancelPasswordReset: () -> Unit = {},
+    onRequestPasswordReset: (email: String) -> Unit = {},
+    onConfirmPasswordReset: (email: String, code: String, newPassword: String) -> Unit = { _, _, _ -> },
     onPickAvatar: () -> Unit = {},
     onDeleteAvatar: () -> Unit = {},
     onDeleteVaultTracks: (List<PlayerTrack>) -> Unit = {},
@@ -318,11 +329,17 @@ fun ProfileScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val username = profile?.username?.takeIf { it.isNotBlank() } ?: acct?.username
-                                    if (!username.isNullOrBlank() && username != displayName) {
+                                    val uid = profile?.id ?: 0L
+                                    if (!username.isNullOrBlank() || uid > 0L) {
+                                        val handle = buildString {
+                                            if (!username.isNullOrBlank()) append("@$username")
+                                            if (!username.isNullOrBlank() && uid > 0L) append(" · ")
+                                            if (uid > 0L) append("ID $uid")
+                                        }
                                         Text(
-                                            text = "@$username",
+                                            text = handle,
                                             color = c.soft,
-                                            fontSize = 12.5.sp,
+                                            fontSize = 12.sp,
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -473,7 +490,18 @@ fun ProfileScreen(
                         onPickAvatar = onPickAvatar,
                         onDeleteAvatar = onDeleteAvatar,
                         onSaveProfile = onSaveProfile,
+                        onUsernameDraftChanged = onUsernameDraftChanged,
+                        onChangeUsername = onChangeUsername,
+                        onSendEmailVerification = onSendEmailVerification,
+                        onConfirmEmailBind = onConfirmEmailBind,
+                        onCancelPendingEmail = onCancelPendingEmail,
+                        onSendPasswordChangeCode = onSendPasswordChangeCode,
                         onChangePassword = onChangePassword,
+                        onStartPasswordReset = onStartPasswordReset,
+                        onRestartPasswordReset = onRestartPasswordReset,
+                        onCancelPasswordReset = onCancelPasswordReset,
+                        onRequestPasswordReset = onRequestPasswordReset,
+                        onConfirmPasswordReset = onConfirmPasswordReset,
                     )
                 }
 
@@ -835,20 +863,47 @@ private fun EditProfileContent(
     isEn: Boolean,
     onPickAvatar: () -> Unit,
     onDeleteAvatar: () -> Unit,
-    onSaveProfile: (String, String, String) -> Unit,
-    onChangePassword: (String, String) -> Unit,
+    onSaveProfile: (String, String, String, String) -> Unit,
+    onUsernameDraftChanged: (String) -> Unit,
+    onChangeUsername: (String, String) -> Unit,
+    onSendEmailVerification: (String, String) -> Unit,
+    onConfirmEmailBind: (String) -> Unit,
+    onCancelPendingEmail: () -> Unit,
+    onSendPasswordChangeCode: () -> Unit,
+    onChangePassword: (String, String, String) -> Unit,
+    onStartPasswordReset: () -> Unit,
+    onRestartPasswordReset: () -> Unit,
+    onCancelPasswordReset: () -> Unit,
+    onRequestPasswordReset: (String) -> Unit,
+    onConfirmPasswordReset: (String, String, String) -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val initialDisplay = profile?.display?.takeIf { it.isNotBlank() } ?: profile?.username.orEmpty()
+    var usernameInput by remember(profile?.id, profile?.username) { mutableStateOf(profile?.username.orEmpty()) }
+    var usernamePassword by remember { mutableStateOf("") }
     var display by remember(profile?.id, profile?.display, profile?.username) { mutableStateOf(initialDisplay) }
     var bio by remember(profile?.id, profile?.bio) { mutableStateOf(profile?.bio.orEmpty()) }
     var email by remember(profile?.id, profile?.email) { mutableStateOf(profile?.email.orEmpty()) }
+    var emailCurrentPassword by remember { mutableStateOf("") }
+    var emailOtpCode by remember { mutableStateOf("") }
 
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var passwordOtpCode by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf<String?>(null) }
+
+    var resetEmail by remember(profile?.id, profile?.email) { mutableStateOf(profile?.email.orEmpty()) }
+    var resetCode by remember { mutableStateOf("") }
+    var resetNewPw by remember { mutableStateOf("") }
+    var resetConfirmPw by remember { mutableStateOf("") }
+    var resetLocalError by remember { mutableStateOf<String?>(null) }
+
+    val emailVerified = profile?.emailVerified == true
+    val pendingEmail = profile?.pendingEmail.orEmpty()
+    val curEmail = profile?.email.orEmpty()
+    val needsEmailReauth = emailVerified && !email.trim().equals(curEmail.trim(), ignoreCase = true)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -950,12 +1005,105 @@ private fun EditProfileContent(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
+                    val curUname = profile?.username.orEmpty()
+                    val unameChanged = usernameInput.trim() != curUname && usernameInput.trim().isNotEmpty()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if ((profile?.id ?: 0L) > 0L) "${str.usernameLabel} · ID ${profile?.id}" else str.usernameLabel,
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val uBadge: Pair<String, androidx.compose.ui.graphics.Color>? = when (state.usernameCheckState) {
+                            "checking" -> str.usernameChecking to c.soft
+                            "available" -> str.usernameAvailable to c.vault
+                            "taken" -> str.usernameTaken to c.error
+                            "invalid" -> str.usernameInvalid to c.error
+                            else -> null
+                        }
+                        if (uBadge != null) {
+                            Text(
+                                text = uBadge.first,
+                                color = uBadge.second,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    ProfileTextField(
+                        value = usernameInput,
+                        onValueChange = {
+                            usernameInput = it
+                            onUsernameDraftChanged(it)
+                        },
+                        label = str.usernameLabel,
+                        maxLength = 32,
+                    )
+                    Text(
+                        text = state.usernameCheckReason.ifBlank { str.usernameHint },
+                        color = if (state.usernameCheckReason.isNotBlank()) c.error else c.placeholder,
+                        fontSize = 11.sp,
+                    )
+                    if (unameChanged) {
+                        ProfileTextField(
+                            value = usernamePassword,
+                            onValueChange = { usernamePassword = it },
+                            label = str.passwordCurrentLabel,
+                            maxLength = 128,
+                            keyboardType = KeyboardType.Password,
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                        val canSaveUname = !state.usernameBusy &&
+                            state.usernameCheckState in setOf("available", "unchanged") &&
+                            usernamePassword.isNotEmpty()
+                        OutlinedButton(
+                            onClick = {
+                                onChangeUsername(usernameInput.trim(), usernamePassword)
+                                usernamePassword = ""
+                            },
+                            enabled = canSaveUname,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, c.accentBorder),
+                        ) {
+                            Text(
+                                text = if (state.usernameBusy) "…" else str.usernameSaveBtn,
+                                color = if (canSaveUname) c.accent else c.placeholder,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     ProfileTextField(
                         value = display,
                         onValueChange = { display = it },
                         label = str.profileDisplayLabel,
                         maxLength = 60,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = str.profileEmailLabel, color = c.soft, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        val badgeLabel = when {
+                            pendingEmail.isNotBlank() -> str.emailPendingBadge
+                            emailVerified -> str.emailVerifiedBadge
+                            curEmail.isNotBlank() -> str.emailUnverifiedBadge
+                            else -> null
+                        }
+                        if (badgeLabel != null) {
+                            Text(
+                                text = badgeLabel,
+                                color = if (emailVerified && pendingEmail.isBlank()) c.vault else c.accent,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     ProfileTextField(
                         value = email,
                         onValueChange = { email = it },
@@ -963,16 +1111,96 @@ private fun EditProfileContent(
                         maxLength = 160,
                         keyboardType = KeyboardType.Email,
                     )
+                    Text(
+                        text = str.emailOtpHint,
+                        color = c.placeholder,
+                        fontSize = 11.sp,
+                    )
+                    if (needsEmailReauth) {
+                        ProfileTextField(
+                            value = emailCurrentPassword,
+                            onValueChange = { emailCurrentPassword = it },
+                            label = "${str.passwordCurrentLabel} (${str.emailReauthHint})",
+                            maxLength = 160,
+                            keyboardType = KeyboardType.Password,
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                    }
+                    if (pendingEmail.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.low)
+                                .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isEn) "Enter the 6-digit code sent to $pendingEmail:" else "Masukkan kode 6 digit yang dikirim ke $pendingEmail:",
+                                color = c.soft,
+                                fontSize = 11.5.sp,
+                            )
+                            ProfileTextField(
+                                value = emailOtpCode,
+                                onValueChange = { emailOtpCode = it },
+                                label = str.otpCodePlaceholder,
+                                maxLength = 6,
+                                keyboardType = KeyboardType.Number,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onConfirmEmailBind(emailOtpCode); emailOtpCode = "" },
+                                    enabled = !state.emailOtpBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                                ) {
+                                    Text(str.emailVerifyBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onSendEmailVerification(pendingEmail, "") },
+                                    enabled = !state.emailOtpBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(str.emailResendCodeBtn, fontSize = 11.5.sp)
+                                }
+                                TextButton(
+                                    onClick = { onCancelPendingEmail(); emailOtpCode = "" },
+                                    enabled = !state.emailOtpBusy,
+                                ) {
+                                    Text(str.emailCancelBtn, color = c.soft, fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    } else if (curEmail.isNotBlank() && !emailVerified) {
+                        OutlinedButton(
+                            onClick = { onSendEmailVerification(curEmail, "") },
+                            enabled = !state.emailOtpBusy,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(str.emailSendCodeBtn, color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(text = str.profileBioLabel, color = c.soft, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = "${bio.length} / 300", color = if (bio.length >= 300) c.accent else c.placeholder, fontSize = 11.sp)
+                    }
                     ProfileTextField(
                         value = bio,
                         onValueChange = { bio = it },
                         label = str.profileBioLabel,
-                        maxLength = 240,
+                        maxLength = 300,
                         singleLine = false,
-                        minLines = 2,
+                        minLines = 4,
                     )
                     Button(
-                        onClick = { onSaveProfile(display, bio, email) },
+                        onClick = {
+                            onSaveProfile(display, bio, email, emailCurrentPassword)
+                            emailCurrentPassword = ""
+                        },
                         enabled = !state.profileBusy,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1009,12 +1237,124 @@ private fun EditProfileContent(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = str.passwordSectionTitle,
-                        color = c.ink,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (state.resetStep.isEmpty()) str.passwordSectionTitle else str.resetPasswordTitle,
+                            color = c.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        if (state.resetStep.isEmpty()) {
+                            Text(
+                                text = str.forgotPasswordLink,
+                                color = c.accent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    resetCode = ""
+                                    resetNewPw = ""
+                                    resetConfirmPw = ""
+                                    resetLocalError = null
+                                    onStartPasswordReset()
+                                },
+                            )
+                        }
+                    }
+                    if (state.resetStep == "request" || state.resetStep == "confirm") {
+                        ProfileTextField(
+                            value = resetEmail,
+                            onValueChange = { resetEmail = it; resetLocalError = null },
+                            label = str.profileEmailLabel,
+                            maxLength = 160,
+                            keyboardType = KeyboardType.Email,
+                        )
+                        if (state.resetStep == "confirm") {
+                            if (!state.resetInfo.isNullOrBlank()) {
+                                Text(text = state.resetInfo, color = c.accent, fontSize = 11.5.sp)
+                            }
+                            ProfileTextField(
+                                value = resetCode,
+                                onValueChange = { resetCode = it; resetLocalError = null },
+                                label = str.otpCodePlaceholder,
+                                maxLength = 6,
+                                keyboardType = KeyboardType.Number,
+                            )
+                            ProfileTextField(
+                                value = resetNewPw,
+                                onValueChange = { resetNewPw = it; resetLocalError = null },
+                                label = str.passwordNewLabel,
+                                maxLength = 160,
+                                keyboardType = KeyboardType.Password,
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                            ProfileTextField(
+                                value = resetConfirmPw,
+                                onValueChange = { resetConfirmPw = it; resetLocalError = null },
+                                label = str.passwordConfirmLabel,
+                                maxLength = 160,
+                                keyboardType = KeyboardType.Password,
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                        }
+                        val shownErr = resetLocalError ?: state.resetError
+                        if (!shownErr.isNullOrBlank()) {
+                            Text(text = shownErr, color = c.error, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                if (state.resetStep == "confirm") {
+                                    if (resetNewPw != resetConfirmPw) {
+                                        resetLocalError = str.passwordMismatchMsg
+                                    } else {
+                                        onConfirmPasswordReset(resetEmail, resetCode, resetNewPw)
+                                    }
+                                } else {
+                                    onRequestPasswordReset(resetEmail)
+                                }
+                            },
+                            enabled = !state.resetBusy,
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                        ) {
+                            Text(
+                                text = if (state.resetBusy) str.credentialsUpdating else if (state.resetStep == "confirm") str.resetConfirmBtn else str.resetSendCodeBtn,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (state.resetStep == "confirm") {
+                                TextButton(onClick = {
+                                    resetCode = ""
+                                    resetNewPw = ""
+                                    resetConfirmPw = ""
+                                    resetLocalError = null
+                                    onRestartPasswordReset()
+                                }) {
+                                    Text(str.emailResendCodeBtn, color = c.accent, fontSize = 12.sp)
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            TextButton(onClick = {
+                                resetCode = ""
+                                resetNewPw = ""
+                                resetConfirmPw = ""
+                                resetLocalError = null
+                                onCancelPasswordReset()
+                            }) {
+                                Text(str.resetBackToLoginBtn, color = c.soft, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
                     Text(
                         text = str.passwordSectionSub,
                         color = c.soft,
@@ -1053,6 +1393,41 @@ private fun EditProfileContent(
                         keyboardType = KeyboardType.Password,
                         visualTransformation = PasswordVisualTransformation(),
                     )
+                    if (emailVerified) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProfileTextField(
+                                value = passwordOtpCode,
+                                onValueChange = { passwordOtpCode = it; passwordError = null },
+                                label = str.pwOtpLabel,
+                                maxLength = 6,
+                                keyboardType = KeyboardType.Number,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = onSendPasswordChangeCode,
+                                enabled = !state.passwordCodeBusy,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = if (state.passwordCodeBusy) "..." else str.pwSendCodeBtn,
+                                    color = c.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        if (state.passwordOtpSentTo.isNotBlank()) {
+                            Text(
+                                text = if (isEn) "Code sent to ${state.passwordOtpSentTo} (valid 10 min)." else "Kode terkirim ke ${state.passwordOtpSentTo} (berlaku 10 menit).",
+                                color = c.placeholder,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
                     val pwdError = passwordError
                     if (!pwdError.isNullOrBlank()) {
                         Text(
@@ -1068,14 +1443,16 @@ private fun EditProfileContent(
                                 currentPassword.isEmpty() -> str.passwordCurrentRequiredMsg
                                 newPassword.length < 8 -> str.passwordMinMsg
                                 confirmPassword != newPassword -> str.passwordMismatchMsg
+                                emailVerified && passwordOtpCode.trim().length != 6 -> str.otpCodePlaceholder
                                 else -> null
                             }
                             passwordError = validation
                             if (validation == null) {
-                                onChangePassword(currentPassword, newPassword)
+                                onChangePassword(currentPassword, newPassword, passwordOtpCode.trim())
                                 currentPassword = ""
                                 newPassword = ""
                                 confirmPassword = ""
+                                passwordOtpCode = ""
                             }
                         },
                         enabled = !state.passwordBusy,
@@ -1101,6 +1478,7 @@ private fun EditProfileContent(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
                     }
                 }
             }

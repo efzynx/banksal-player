@@ -1334,6 +1334,196 @@ pub fn text_input_box(
     d.child(div().flex_1().h_full().overflow_hidden().child(text_canvas))
 }
 
+/// Kotak input multi-baris (wrap otomatis) untuk field teks panjang seperti Bio profil.
+pub fn multiline_input_box(
+    app: &BanksalApp,
+    id: impl Into<gpui::ElementId>,
+    field: ActiveInput,
+    placeholder: &str,
+    height_px: f32,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> gpui::Stateful<Div> {
+    let focused = app.active_input == Some(field);
+    let raw = app.input_value(field).to_string();
+    let is_empty = raw.is_empty();
+    let char_len = raw.chars().count();
+    let cursor = if focused {
+        app.input_cursor.min(char_len)
+    } else {
+        char_len
+    };
+    let sel_range = if focused {
+        app.active_selection_range()
+            .map(|(a, b)| (a.min(char_len), b.min(char_len)))
+    } else {
+        None
+    };
+
+    let fg_col = if is_empty { p.placeholder } else { p.ink };
+    let caret_col = p.accent;
+    let sel_bg = p.accent.opacity(0.28);
+    let placeholder_owned = placeholder.to_string();
+
+    let text_canvas = canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds, _, window, cx| {
+            let vw = f32::from(bounds.size.width).max(40.0);
+            let line_h = px(18.0);
+            let text_src = if is_empty {
+                &placeholder_owned
+            } else {
+                &raw
+            };
+            // Bungkus teks berdasarkan batas lebar kotak (prioritaskan spasi).
+            let mut lines: Vec<(usize, usize, String)> = Vec::new();
+            let chars: Vec<char> = text_src.chars().collect();
+            let mut start = 0usize;
+            while start < chars.len() {
+                let mut end = start;
+                let mut last_space: Option<usize> = None;
+                while end < chars.len() {
+                    let ch = chars[end];
+                    if ch == '\n' {
+                        break;
+                    }
+                    let next_end = end + 1;
+                    let candidate: String = chars[start..next_end].iter().collect();
+                    let run = TextRun {
+                        len: candidate.len(),
+                        font: font(font_sans()),
+                        color: fg_col,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(candidate),
+                        px(13.0),
+                        &[run],
+                        None,
+                    );
+                    if f32::from(shaped.width) > vw - 2.0 && end > start {
+                        if let Some(sp) = last_space.filter(|&s| s > start) {
+                            end = sp + 1;
+                        }
+                        break;
+                    }
+                    if ch.is_whitespace() {
+                        last_space = Some(end);
+                    }
+                    end = next_end;
+                }
+                let slice: String = chars[start..end].iter().collect();
+                lines.push((start, end, slice));
+                if end < chars.len() && chars[end] == '\n' {
+                    start = end + 1;
+                } else {
+                    start = end;
+                }
+            }
+            if lines.is_empty() {
+                lines.push((0, 0, String::new()));
+            }
+
+            let mut caret_drawn = false;
+            for (row_idx, (lstart, lend, line_str)) in lines.iter().enumerate() {
+                let y = bounds.top() + line_h * (row_idx as f32);
+                if y + line_h > bounds.bottom() + px(2.0) {
+                    break;
+                }
+                let run = TextRun {
+                    len: line_str.len(),
+                    font: font(font_sans()),
+                    color: fg_col,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(line_str.clone()),
+                    px(13.0),
+                    &[run],
+                    None,
+                );
+                if !is_empty {
+                    if let Some((lo, hi)) = sel_range {
+                        let s_lo = lo.max(*lstart);
+                        let s_hi = hi.min(*lend);
+                        if s_lo < s_hi {
+                            let x0 = shaped.x_for_index(char_to_byte(line_str, s_lo - lstart));
+                            let x1 = shaped.x_for_index(char_to_byte(line_str, s_hi - lstart));
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(bounds.left() + x0, y),
+                                    size: size((x1 - x0).max(px(2.0)), line_h),
+                                },
+                                sel_bg,
+                            ));
+                        }
+                    }
+                }
+                let _ = shaped.paint(point(bounds.left(), y), line_h, TextAlign::Left, None, window, cx);
+                if focused && !caret_drawn {
+                    let on_this_line = if is_empty {
+                        row_idx == 0
+                    } else if row_idx + 1 == lines.len() {
+                        cursor >= *lstart && cursor <= *lend
+                    } else {
+                        cursor >= *lstart && cursor < *lend
+                    };
+                    if on_this_line {
+                        let cx_off = if is_empty || line_str.is_empty() {
+                            px(0.0)
+                        } else {
+                            let local_c = cursor.saturating_sub(*lstart).min(line_str.chars().count());
+                            shaped.x_for_index(char_to_byte(line_str, local_c))
+                        };
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(bounds.left() + cx_off, y),
+                                size: size(px(1.5), line_h),
+                            },
+                            caret_col,
+                        ));
+                        caret_drawn = true;
+                    }
+                }
+            }
+        },
+    )
+    .size_full();
+
+    let mut d = div()
+        .id(id)
+        .h(px(height_px))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
+        .bg(p.lowest)
+        .border_1()
+        .border_color(if focused { p.accent_border } else { p.border_soft })
+        .cursor_text()
+        .overflow_hidden()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _ev: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                this.active_input = Some(field);
+                let len = this.input_value(field).chars().count();
+                this.input_cursor = len;
+                this.input_anchor = None;
+                this.input_dragging = false;
+                cx.notify();
+            }),
+        );
+    if neu {
+        d = d.shadow(p.neu_recessed(px(4.5)));
+    }
+    d.child(div().size_full().overflow_hidden().child(text_canvas))
+}
+
 /// Anchored Dropdown (muncul tepat di bawah tombol pemicu, bukan click-to-cycle!)
 pub fn dropdown_button(
     app: &BanksalApp,
@@ -4906,6 +5096,28 @@ pub fn render_overlays(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "—".into());
 
+        let owner_str = if trk.owner_user_id > 0 && !trk.owner_username.trim().is_empty() {
+            format!("{}({})", trk.owner_user_id, trk.owner_username.trim())
+        } else if !trk.owner_username.trim().is_empty() {
+            trk.owner_username.trim().to_string()
+        } else if trk.scope == "personal" {
+            if let Some(ref u) = app.profile {
+                if u.id > 0 && !u.username.trim().is_empty() {
+                    format!("{}({})", u.id, u.username.trim())
+                } else {
+                    u.username.clone()
+                }
+            } else {
+                "—".into()
+            }
+        } else if trk.scope == "local" {
+            tr("local_music", en).to_string()
+        } else if en {
+            "Global catalog".into()
+        } else {
+            "Katalog Global".into()
+        };
+
         let rows: Vec<(&'static str, String)> = vec![
             (tr("title_lbl", en), trk.title.clone()),
             (tr("artist_lbl", en), trk.artist.clone()),
@@ -4944,6 +5156,7 @@ pub fn render_overlays(
                 if en { "Source / Scope" } else { "Sumber / Cakupan" },
                 scope_str,
             ),
+            (if en { "Owner" } else { "Pemilik" }, owner_str),
             (if en { "Lyrics" } else { "Lirik" }, lyr_str.to_string()),
             (
                 "ISRC",

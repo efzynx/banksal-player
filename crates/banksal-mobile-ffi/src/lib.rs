@@ -2477,23 +2477,242 @@ pub fn op_update_profile(display_name: &str, bio: &str, email: &str) -> String {
     }
 }
 
-pub fn op_change_password(current_password: &str, new_password: &str) -> String {
+fn core_is_english(core: &Arc<MobileCore>) -> bool {
+    let lang = core.settings.lock().unwrap().language.trim().to_ascii_lowercase();
+    lang != "id" && lang != "indonesian"
+}
+
+pub fn op_check_username(username: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let en = core_is_english(&core);
     let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
     };
-    if new_password.len() < 8 {
-        return err_json("Kata sandi baru minimal 8 karakter.");
+    match core.rt.block_on(cli.check_username_availability(username.trim())) {
+        Ok(res) => ok_json(res),
+        Err(e) => err_json(e.user_message(en)),
     }
+}
+
+pub fn op_change_username(username: &str, current_password: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
     match core
         .rt
-        .block_on(cli.change_password(current_password, new_password))
+        .block_on(cli.change_username(username.trim(), current_password))
+    {
+        Ok(user) => {
+            if let Ok(Some(acct)) = core.store.active_account() {
+                let _ = core.store.update_account_username(&acct.id, &user.username);
+            }
+            ok_json(user)
+        }
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_update_profile_v2(
+    display_name: &str,
+    bio: &str,
+    email: &str,
+    current_password: &str,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    let display = display_name.trim();
+    let bio = bio.trim();
+    if bio.chars().count() > 300 {
+        return err_json(if en {
+            "Bio must be 300 characters or fewer."
+        } else {
+            "Bio maksimal 300 karakter."
+        });
+    }
+    let email = email.trim();
+    let cur_pw = if current_password.is_empty() {
+        None
+    } else {
+        Some(current_password)
+    };
+    match core
+        .rt
+        .block_on(cli.update_me_profile_with_password(Some(display), Some(bio), Some(email), cur_pw))
+    {
+        Ok(res) => ok_json(res),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_request_email_bind(email: &str, current_password: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    let em = email.trim();
+    let em_opt = if em.is_empty() { None } else { Some(em) };
+    let pw_opt = if current_password.is_empty() {
+        None
+    } else {
+        Some(current_password)
+    };
+    match core
+        .rt
+        .block_on(cli.request_email_bind_with_password(em_opt, pw_opt))
+    {
+        Ok(res) => ok_json(res),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_confirm_email_bind(code: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    match core.rt.block_on(cli.confirm_email_bind(code.trim())) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_cancel_pending_email() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    match core.rt.block_on(cli.cancel_pending_email()) {
+        Ok(user) => ok_json(user),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_request_password_change_code() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    match core.rt.block_on(cli.request_password_change_code()) {
+        Ok(res) => ok_json(res),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_change_password(current_password: &str, new_password: &str) -> String {
+    op_change_password_with_code(current_password, new_password, "")
+}
+
+pub fn op_change_password_with_code(
+    current_password: &str,
+    new_password: &str,
+    code: &str,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    };
+    if new_password.chars().count() < 8 {
+        return err_json(if en {
+            "New password must be at least 8 characters."
+        } else {
+            "Kata sandi baru minimal 8 karakter."
+        });
+    }
+    let code_opt = {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    };
+    match core
+        .rt
+        .block_on(cli.change_password_with_code(current_password, new_password, code_opt))
     {
         Ok(()) => ok_json(true),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_request_password_reset(server_url: &str, email: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let cli = match BanksalClient::new(server_url.trim(), None) {
+        Ok(c) => c,
+        Err(e) => return err_json(e.user_message(en)),
+    };
+    match core.rt.block_on(cli.request_password_reset(email.trim())) {
+        Ok(_) => ok_json(true),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
+pub fn op_confirm_password_reset(
+    server_url: &str,
+    email: &str,
+    code: &str,
+    new_password: &str,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    if new_password.chars().count() < 8 {
+        return err_json(if en {
+            "New password must be at least 8 characters."
+        } else {
+            "Kata sandi baru minimal 8 karakter."
+        });
+    }
+    let cli = match BanksalClient::new(server_url.trim(), None) {
+        Ok(c) => c,
+        Err(e) => return err_json(e.user_message(en)),
+    };
+    match core
+        .rt
+        .block_on(cli.confirm_password_reset(email.trim(), code.trim(), new_password))
+    {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.user_message(en)),
     }
 }
 
@@ -3686,6 +3905,124 @@ mod android_jni {
         let cur = jstr(&mut env, current_password);
         let new = jstr(&mut env, new_password);
         ret_str(&env, op_change_password(&cur, &new))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCheckUsername(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        username: JString<'_>,
+    ) -> jstring {
+        let u = jstr(&mut env, username);
+        ret_str(&env, op_check_username(&u))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeChangeUsername(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        username: JString<'_>,
+        current_password: JString<'_>,
+    ) -> jstring {
+        let u = jstr(&mut env, username);
+        let pw = jstr(&mut env, current_password);
+        ret_str(&env, op_change_username(&u, &pw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateProfileV2(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        display_name: JString<'_>,
+        bio: JString<'_>,
+        email: JString<'_>,
+        current_password: JString<'_>,
+    ) -> jstring {
+        let dn = jstr(&mut env, display_name);
+        let b = jstr(&mut env, bio);
+        let e = jstr(&mut env, email);
+        let pw = jstr(&mut env, current_password);
+        ret_str(&env, op_update_profile_v2(&dn, &b, &e, &pw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRequestEmailBind(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        email: JString<'_>,
+        current_password: JString<'_>,
+    ) -> jstring {
+        let e = jstr(&mut env, email);
+        let pw = jstr(&mut env, current_password);
+        ret_str(&env, op_request_email_bind(&e, &pw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeConfirmEmailBind(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        code: JString<'_>,
+    ) -> jstring {
+        let c = jstr(&mut env, code);
+        ret_str(&env, op_confirm_email_bind(&c))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCancelPendingEmail(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_cancel_pending_email())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRequestPasswordChangeCode(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_request_password_change_code())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeChangePasswordWithCode(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        current_password: JString<'_>,
+        new_password: JString<'_>,
+        code: JString<'_>,
+    ) -> jstring {
+        let cur = jstr(&mut env, current_password);
+        let new = jstr(&mut env, new_password);
+        let c = jstr(&mut env, code);
+        ret_str(&env, op_change_password_with_code(&cur, &new, &c))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeRequestPasswordReset(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        server_url: JString<'_>,
+        email: JString<'_>,
+    ) -> jstring {
+        let srv = jstr(&mut env, server_url);
+        let em = jstr(&mut env, email);
+        ret_str(&env, op_request_password_reset(&srv, &em))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeConfirmPasswordReset(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        server_url: JString<'_>,
+        email: JString<'_>,
+        code: JString<'_>,
+        new_password: JString<'_>,
+    ) -> jstring {
+        let srv = jstr(&mut env, server_url);
+        let em = jstr(&mut env, email);
+        let c = jstr(&mut env, code);
+        let pw = jstr(&mut env, new_password);
+        ret_str(&env, op_confirm_password_reset(&srv, &em, &c, &pw))
     }
 
     #[unsafe(no_mangle)]

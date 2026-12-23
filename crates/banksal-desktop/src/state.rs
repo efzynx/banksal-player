@@ -124,6 +124,8 @@ pub enum ActiveInput {
     LoginUsername,
     LoginPassword,
     LoginToken,
+    ProfileUsername,
+    ProfileUsernamePassword,
     ProfileDisplay,
     ProfileBio,
     ProfileEmail,
@@ -297,8 +299,21 @@ pub enum BgEvent {
         masked_email: Option<String>,
         toast: String,
     },
+    UsernameCheckResult {
+        gen: u64,
+        account_id: String,
+        status: &'static str,
+        reason: String,
+    },
+    UsernameChanged {
+        gen: u64,
+        account_id: String,
+        user: UserInfo,
+        toast: String,
+    },
     PasswordResetResult {
         gen: u64,
+        from_profile: bool,
         ok: bool,
         next_mode: &'static str,
         info: String,
@@ -506,6 +521,12 @@ pub struct BanksalApp {
 
     // Profile & Login Form State
     pub profile_tab: String, // "overview" | "edit"
+    pub profile_username_input: String,
+    pub profile_username_password_input: String,
+    pub username_check_status: String, // "" | "checking" | "available" | "taken" | "invalid" | "unchanged" | "error"
+    pub username_check_reason: String,
+    pub username_check_gen: u64,
+    pub username_busy: bool,
     pub profile_display_input: String,
     pub profile_bio_input: String,
     pub profile_email_input: String,
@@ -520,6 +541,7 @@ pub struct BanksalApp {
     pub password_code_busy: bool,
     pub login_mode: String, // "credentials" | "token"
     pub login_reset_mode: String, // "" | "request" | "confirm"
+    pub profile_reset_mode: String, // "" | "request" | "confirm"
     pub reset_email_input: String,
     pub reset_code_input: String,
     pub reset_new_password_input: String,
@@ -871,6 +893,12 @@ impl BanksalApp {
             stream_cache_mb: 0.0,
             stream_cache_entries: 0,
             profile_tab: "overview".to_string(),
+            profile_username_input: String::new(),
+            profile_username_password_input: String::new(),
+            username_check_status: String::new(),
+            username_check_reason: String::new(),
+            username_check_gen: 0,
+            username_busy: false,
             profile_display_input: String::new(),
             profile_bio_input: String::new(),
             profile_email_input: String::new(),
@@ -885,6 +913,7 @@ impl BanksalApp {
             password_code_busy: false,
             login_mode: "credentials".to_string(),
             login_reset_mode: String::new(),
+            profile_reset_mode: String::new(),
             reset_email_input: String::new(),
             reset_code_input: String::new(),
             reset_new_password_input: String::new(),
@@ -1049,7 +1078,7 @@ impl BanksalApp {
     }
 
     pub fn is_english(&self) -> bool {
-        self.settings.language.eq_ignore_ascii_case("en")
+        !self.settings.language.eq_ignore_ascii_case("id")
     }
 
     pub fn current_track(&self) -> Option<&PlayerTrack> {
@@ -1685,6 +1714,12 @@ impl BanksalApp {
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
         self.profile = None;
+        self.profile_username_input.clear();
+        self.profile_username_password_input.clear();
+        self.username_check_status.clear();
+        self.username_check_reason.clear();
+        self.username_check_gen = self.username_check_gen.wrapping_add(1);
+        self.username_busy = false;
         self.profile_display_input.clear();
         self.profile_bio_input.clear();
         self.profile_email_input.clear();
@@ -1771,9 +1806,15 @@ impl BanksalApp {
         if self.login_busy {
             return;
         }
+        let en = self.is_english();
         let server = self.login_server_input.trim().to_string();
         if server.is_empty() {
-            self.login_error = "Alamat server tidak boleh kosong.".into();
+            self.login_error = if en {
+                "Server address is required."
+            } else {
+                "Alamat server tidak boleh kosong."
+            }
+            .into();
             return;
         }
         let mode = self.login_mode.clone();
@@ -1791,14 +1832,19 @@ impl BanksalApp {
             let res: Result<SavedAccount, String> = async {
                 if mode == "token" {
                     if token_raw.is_empty() {
-                        return Err("Token API (bks_pat_...) wajib diisi.".into());
+                        return Err(if en {
+                            "API token (bks_pat_...) is required."
+                        } else {
+                            "Token API (bks_pat_...) wajib diisi."
+                        }
+                        .into());
                     }
                     let cli = BanksalClient::new(&server, Some(token_raw.clone()))
-                        .map_err(|e| format!("URL tidak valid: {e}"))?;
+                        .map_err(|e| e.user_message(en))?;
                     let user = cli
                         .get_me_profile()
                         .await
-                        .map_err(|e| format!("Gagal memverifikasi token: {e}"))?;
+                        .map_err(|e| e.user_message(en))?;
                     let acct = SavedAccount {
                         id: format!("{}::{}", server.trim_end_matches('/'), user.username),
                         server_url: server.trim_end_matches('/').to_string(),
@@ -1810,28 +1856,48 @@ impl BanksalApp {
                     };
                     store
                         .upsert_account(acct.clone(), true)
-                        .map_err(|e| format!("Gagal menyimpan akun: {e}"))?;
+                        .map_err(|_| {
+                            if en {
+                                "Couldn't save your account locally."
+                            } else {
+                                "Gagal menyimpan akun di perangkat ini."
+                            }
+                            .to_string()
+                        })?;
                     Ok(acct)
                 } else {
                     if username.is_empty() || password.is_empty() {
-                        return Err("Username dan kata sandi wajib diisi.".into());
+                        return Err(if en {
+                            "Username and password are required."
+                        } else {
+                            "Username dan kata sandi wajib diisi."
+                        }
+                        .into());
                     }
                     let cli = BanksalClient::new(&server, None)
-                        .map_err(|e| format!("URL tidak valid: {e}"))?;
+                        .map_err(|e| e.user_message(en))?;
                     let (sess, minted) = cli
                         .login_and_mint_token(&username, &password, "BANKSAL Desktop")
                         .await
-                        .map_err(|e| format!("Login gagal: {e}"))?;
-                    let user = sess
-                        .user
-                        .ok_or_else(|| "Respons login tidak menyertakan data pengguna.".to_string())?;
+                        .map_err(|e| e.user_message(en))?;
+                    let user = sess.user.ok_or_else(|| {
+                        if en {
+                            "Sign-in didn't return account details. Please try again."
+                        } else {
+                            "Login tidak mengembalikan data akun. Silakan coba lagi."
+                        }
+                        .to_string()
+                    })?;
                     let tok = match minted.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
                         Some(t) => t,
                         None => {
                             let _ = cli.logout().await;
-                            return Err(
-                                "Server tidak mengembalikan token API. Gunakan Token API (bks_pat_...).".to_string(),
-                            );
+                            return Err(if en {
+                                "Couldn't create a desktop session token. Please sign in with an API token (bks_pat_...)."
+                            } else {
+                                "Gagal membuat token sesi desktop. Gunakan Token API (bks_pat_...)."
+                            }
+                            .to_string());
                         }
                     };
                     let acct = SavedAccount {
@@ -1845,7 +1911,14 @@ impl BanksalApp {
                     };
                     store
                         .upsert_account(acct.clone(), true)
-                        .map_err(|e| format!("Gagal menyimpan akun: {e}"))?;
+                        .map_err(|_| {
+                            if en {
+                                "Couldn't save your account locally."
+                            } else {
+                                "Gagal menyimpan akun di perangkat ini."
+                            }
+                            .to_string()
+                        })?;
                     Ok(acct)
                 }
             }
@@ -1855,7 +1928,11 @@ impl BanksalApp {
                 Ok(acct) => {
                     let _ = tx.send(BgEvent::LoginResult {
                         ok: true,
-                        message: format!("Masuk sebagai @{}", acct.username),
+                        message: if en {
+                            format!("Signed in as @{}", acct.username)
+                        } else {
+                            format!("Masuk sebagai @{}", acct.username)
+                        },
                         account: Some(acct),
                     });
                 }
@@ -3033,16 +3110,17 @@ impl BanksalApp {
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
         let account_id = self.account_id.clone();
+        let en = self.is_english();
         let handle = self.rt.spawn(async move {
             let tid = trk.id.clone();
             let res: Result<(), String> = async {
                 if cancel.load(Ordering::SeqCst) {
-                    return Err("Dibatalkan".into());
+                    return Err(if en { "Canceled" } else { "Dibatalkan" }.into());
                 }
                 let stream = cli
                     .track_stream(&tid)
                     .await
-                    .map_err(|e| format!("Gagal memuat stream: {e}"))?;
+                    .map_err(|e| e.user_message(en))?;
                 let mut last_pct: u8 = 0;
                 let cancel_cb = cancel.clone();
                 let bytes = cli
@@ -3065,13 +3143,20 @@ impl BanksalApp {
                         }
                     })
                     .await
-                    .map_err(|e| format!("Gagal mengunduh: {e}"))?;
+                    .map_err(|e| e.user_message(en))?;
                 if cancel.load(Ordering::SeqCst) {
-                    return Err("Dibatalkan".into());
+                    return Err(if en { "Canceled" } else { "Dibatalkan" }.into());
                 }
                 store
                     .store_cached_audio_for(&account_id, &trk, &bytes)
-                    .map_err(|e| format!("Gagal menyimpan offline: {e}"))?;
+                    .map_err(|_| {
+                        if en {
+                            "Couldn't save track offline."
+                        } else {
+                            "Gagal menyimpan lagu offline."
+                        }
+                        .to_string()
+                    })?;
                 Ok(())
             }
             .await;
@@ -3082,7 +3167,7 @@ impl BanksalApp {
                         run_gen,
                         track_id: tid,
                         ok: true,
-                        message: "Selesai".into(),
+                        message: if en { "Done" } else { "Selesai" }.into(),
                     });
                 }
                 Err(msg) => {
@@ -3835,10 +3920,18 @@ impl BanksalApp {
         let Some(cli) = self.client.clone() else {
             return;
         };
+        let en = self.is_english();
         let disp = self.profile_display_input.trim().to_string();
         let bio = self.profile_bio_input.trim().to_string();
+        if bio.chars().count() > 300 {
+            self.show_toast(if en {
+                "Bio must be 300 characters or fewer."
+            } else {
+                "Bio maksimal 300 karakter."
+            });
+            return;
+        }
         let email = self.profile_email_input.trim().to_string();
-        let en = self.is_english();
         if !email.is_empty() && !is_valid_email_format(&email) {
             self.show_toast(crate::i18n::tr("invalid_email", en));
             return;
@@ -3901,11 +3994,7 @@ impl BanksalApp {
                     });
                 }
                 Err(e) => {
-                    let _ = tx.send(BgEvent::Toast(if en {
-                        format!("Failed to update profile: {e}")
-                    } else {
-                        format!("Gagal memperbarui profil: {e}")
-                    }));
+                    let _ = tx.send(BgEvent::Toast(e.user_message(en)));
                 }
             }
         });
@@ -3954,11 +4043,7 @@ impl BanksalApp {
                         account_id: acct_id,
                         user: None,
                         clear_otp: false,
-                        toast: if en {
-                            format!("Failed to send code: {e}")
-                        } else {
-                            format!("Gagal mengirim kode: {e}")
-                        },
+                        toast: e.user_message(en),
                     });
                 }
             }
@@ -4007,11 +4092,7 @@ impl BanksalApp {
                         account_id: acct_id,
                         user: None,
                         clear_otp: false,
-                        toast: if en {
-                            format!("Verification failed: {e}")
-                        } else {
-                            format!("Verifikasi gagal: {e}")
-                        },
+                        toast: e.user_message(en),
                     });
                 }
             }
@@ -4051,7 +4132,7 @@ impl BanksalApp {
                         account_id: acct_id,
                         user: None,
                         clear_otp: false,
-                        toast: format!("{e}"),
+                        toast: e.user_message(en),
                     });
                 }
             }
@@ -4087,11 +4168,7 @@ impl BanksalApp {
                     let _ = tx.send(BgEvent::PasswordCodeSent {
                         gen,
                         masked_email: None,
-                        toast: if en {
-                            format!("Failed to send code: {e}")
-                        } else {
-                            format!("Gagal mengirim kode: {e}")
-                        },
+                        toast: e.user_message(en),
                     });
                 }
             }
@@ -4156,21 +4233,190 @@ impl BanksalApp {
                 }
                 Err(e) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast(if en {
-                            format!("Failed to update password: {e}")
-                        } else {
-                            format!("Gagal mengganti kata sandi: {e}")
-                        }));
+                        let _ = tx.send(BgEvent::Toast(e.user_message(en)));
                     }
                 }
             }
         });
     }
 
+    pub fn schedule_username_check(&mut self) {
+        self.username_check_gen = self.username_check_gen.wrapping_add(1);
+        let gen = self.username_check_gen;
+        self.username_check_reason.clear();
+        let val = self.profile_username_input.trim().to_string();
+        let current = self
+            .profile
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_default();
+        if val.is_empty() {
+            self.username_check_status = "invalid".into();
+            self.username_check_reason = if self.is_english() {
+                "Username is required.".into()
+            } else {
+                "Username wajib diisi.".into()
+            };
+            return;
+        }
+        if val == current {
+            self.username_check_status = "unchanged".into();
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        let acct_id = self.account_id.clone();
+        self.username_check_status = "checking".into();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            match cli.check_username_availability(&val).await {
+                Ok(res) => {
+                    let (status, reason) = if !res.valid {
+                        (
+                            "invalid",
+                            if res.reason.is_empty() {
+                                if en {
+                                    "Invalid username format.".to_string()
+                                } else {
+                                    "Format username tidak valid.".to_string()
+                                }
+                            } else {
+                                res.reason
+                            },
+                        )
+                    } else if res.unchanged {
+                        ("unchanged", String::new())
+                    } else if res.available {
+                        ("available", String::new())
+                    } else {
+                        (
+                            "taken",
+                            if res.reason.is_empty() {
+                                if en {
+                                    "This username is already taken.".to_string()
+                                } else {
+                                    "Username sudah dipakai.".to_string()
+                                }
+                            } else {
+                                res.reason
+                            },
+                        )
+                    };
+                    let _ = tx.send(BgEvent::UsernameCheckResult {
+                        gen,
+                        account_id: acct_id,
+                        status,
+                        reason,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::UsernameCheckResult {
+                        gen,
+                        account_id: acct_id,
+                        status: "error",
+                        reason: e.user_message(en),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn submit_username_change(&mut self) {
+        if self.username_busy {
+            return;
+        }
+        let en = self.is_english();
+        let next = self.profile_username_input.trim().to_string();
+        let cur = self
+            .profile
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_default();
+        if next.is_empty() || next == cur {
+            return;
+        }
+        if matches!(
+            self.username_check_status.as_str(),
+            "taken" | "invalid" | "checking"
+        ) {
+            return;
+        }
+        if self.profile_username_password_input.is_empty() {
+            self.show_toast(if en {
+                "Enter your current password to change your username."
+            } else {
+                "Masukkan kata sandi saat ini untuk mengubah username."
+            });
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let pw = self.profile_username_password_input.clone();
+        self.username_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        let acct_id = self.account_id.clone();
+        let store = self.store.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.change_username(&next, &pw).await {
+                Ok(user) => {
+                    let _ = store.update_account_username(&acct_id, &user.username);
+                    if agen_ref.load(Ordering::SeqCst) == gen {
+                        let msg = if en {
+                            format!("Username updated to {}.", user.username)
+                        } else {
+                            format!("Username diubah menjadi {}.", user.username)
+                        };
+                        let _ = tx.send(BgEvent::UsernameChanged {
+                            gen,
+                            account_id: acct_id,
+                            user,
+                            toast: msg,
+                        });
+                    }
+                }
+                Err(e) => {
+                    if agen_ref.load(Ordering::SeqCst) == gen {
+                        let _ = tx.send(BgEvent::UsernameCheckResult {
+                            gen: 0,
+                            account_id: acct_id,
+                            status: "error",
+                            reason: e.user_message(en),
+                        });
+                        let _ = tx.send(BgEvent::Toast(e.user_message(en)));
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn open_profile_password_reset(&mut self) {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.reset_busy = false;
+        self.login_reset_mode.clear();
+        self.profile_reset_mode = "request".into();
+        self.reset_email_input = self
+            .profile
+            .as_ref()
+            .map(|u| u.email.clone())
+            .unwrap_or_default();
+        self.reset_code_input.clear();
+        self.reset_new_password_input.clear();
+        self.reset_confirm_password_input.clear();
+        self.reset_info.clear();
+        self.reset_error.clear();
+    }
+
     pub fn cancel_password_reset(&mut self) {
         self.reset_gen = self.reset_gen.wrapping_add(1);
         self.reset_busy = false;
         self.login_reset_mode.clear();
+        self.profile_reset_mode.clear();
         self.reset_code_input.clear();
         self.reset_new_password_input.clear();
         self.reset_confirm_password_input.clear();
@@ -4179,9 +4425,14 @@ impl BanksalApp {
     }
 
     pub fn restart_password_reset(&mut self) {
+        let from_profile = !self.profile_reset_mode.is_empty();
         self.reset_gen = self.reset_gen.wrapping_add(1);
         self.reset_busy = false;
-        self.login_reset_mode = "request".into();
+        if from_profile {
+            self.profile_reset_mode = "request".into();
+        } else {
+            self.login_reset_mode = "request".into();
+        }
         self.reset_code_input.clear();
         self.reset_new_password_input.clear();
         self.reset_confirm_password_input.clear();
@@ -4194,7 +4445,12 @@ impl BanksalApp {
             return;
         }
         let en = self.is_english();
-        let server = self.login_server_input.trim().to_string();
+        let from_profile = !self.profile_reset_mode.is_empty();
+        let server = if from_profile {
+            self.server_url.trim().to_string()
+        } else {
+            self.login_server_input.trim().to_string()
+        };
         let email = self.reset_email_input.trim().to_string();
         if server.is_empty() {
             self.reset_error = if en {
@@ -4216,32 +4472,33 @@ impl BanksalApp {
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             let res = async {
-                let cli = BanksalClient::new(&server, None).map_err(|e| format!("{e}"))?;
-                let r = cli.request_password_reset(&email).await.map_err(|e| format!("{e}"))?;
-                Ok::<String, String>(r.message)
+                let cli = BanksalClient::new(&server, None).map_err(|e| e.user_message(en))?;
+                cli.request_password_reset(&email)
+                    .await
+                    .map_err(|e| e.user_message(en))?;
+                Ok::<(), String>(())
             }
             .await;
             match res {
-                Ok(msg) => {
+                Ok(()) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
                         gen,
+                        from_profile,
                         ok: true,
                         next_mode: "confirm",
-                        info: if msg.is_empty() {
-                            if en {
-                                "If the email is registered and verified, a reset code has been sent.".into()
-                            } else {
-                                "Jika email terdaftar dan terverifikasi, kode reset telah dikirim.".into()
-                            }
+                        info: if en {
+                            "If this email is registered and verified, a reset code has been sent."
                         } else {
-                            msg
-                        },
+                            "Jika email terdaftar dan terverifikasi, kode reset telah dikirim."
+                        }
+                        .into(),
                         error: String::new(),
                     });
                 }
                 Err(e) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
                         gen,
+                        from_profile,
                         ok: false,
                         next_mode: "request",
                         info: String::new(),
@@ -4257,7 +4514,12 @@ impl BanksalApp {
             return;
         }
         let en = self.is_english();
-        let server = self.login_server_input.trim().to_string();
+        let from_profile = !self.profile_reset_mode.is_empty();
+        let server = if from_profile {
+            self.server_url.trim().to_string()
+        } else {
+            self.login_server_input.trim().to_string()
+        };
         let email = self.reset_email_input.trim().to_string();
         let code = self.reset_code_input.trim().to_string();
         let new_pw = self.reset_new_password_input.clone();
@@ -4293,10 +4555,10 @@ impl BanksalApp {
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             let res = async {
-                let cli = BanksalClient::new(&server, None).map_err(|e| format!("{e}"))?;
+                let cli = BanksalClient::new(&server, None).map_err(|e| e.user_message(en))?;
                 cli.confirm_password_reset(&email, &code, &new_pw)
                     .await
-                    .map_err(|e| format!("{e}"))?;
+                    .map_err(|e| e.user_message(en))?;
                 Ok::<(), String>(())
             }
             .await;
@@ -4304,6 +4566,7 @@ impl BanksalApp {
                 Ok(()) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
                         gen,
+                        from_profile,
                         ok: true,
                         next_mode: "",
                         info: if en {
@@ -4317,6 +4580,7 @@ impl BanksalApp {
                 Err(e) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
                         gen,
+                        from_profile,
                         ok: false,
                         next_mode: "confirm",
                         info: String::new(),
@@ -4388,11 +4652,7 @@ impl BanksalApp {
                 Err(e) => {
                     let _ = tx.send(BgEvent::AvatarActionFailed {
                         gen,
-                        toast: if en {
-                            format!("Failed to upload avatar: {e}")
-                        } else {
-                            format!("Gagal mengunggah foto profil: {e}")
-                        },
+                        toast: e.user_message(en),
                     });
                 }
             }
@@ -4568,6 +4828,7 @@ impl BanksalApp {
                 field,
                 ActiveInput::LoginPassword
                     | ActiveInput::LoginToken
+                    | ActiveInput::ProfileUsernamePassword
                     | ActiveInput::ProfileEmailPassword
                     | ActiveInput::PasswordCurrent
                     | ActiveInput::PasswordNew
@@ -4790,6 +5051,8 @@ impl BanksalApp {
             ActiveInput::LoginUsername => &self.login_username_input,
             ActiveInput::LoginPassword => &self.login_password_input,
             ActiveInput::LoginToken => &self.login_token_input,
+            ActiveInput::ProfileUsername => &self.profile_username_input,
+            ActiveInput::ProfileUsernamePassword => &self.profile_username_password_input,
             ActiveInput::ProfileDisplay => &self.profile_display_input,
             ActiveInput::ProfileBio => &self.profile_bio_input,
             ActiveInput::ProfileEmail => &self.profile_email_input,
@@ -4843,6 +5106,8 @@ impl BanksalApp {
             ActiveInput::LoginUsername => &mut self.login_username_input,
             ActiveInput::LoginPassword => &mut self.login_password_input,
             ActiveInput::LoginToken => &mut self.login_token_input,
+            ActiveInput::ProfileUsername => &mut self.profile_username_input,
+            ActiveInput::ProfileUsernamePassword => &mut self.profile_username_password_input,
             ActiveInput::ProfileDisplay => &mut self.profile_display_input,
             ActiveInput::ProfileBio => &mut self.profile_bio_input,
             ActiveInput::ProfileEmail => &mut self.profile_email_input,
@@ -4904,6 +5169,9 @@ impl BanksalApp {
         s.replace_range(b0..b1, "");
         self.input_cursor = lo;
         self.input_anchor = None;
+        if field == ActiveInput::ProfileUsername {
+            self.schedule_username_check();
+        }
     }
 
     pub fn delete_selection_if_any(&mut self, field: ActiveInput) -> bool {
@@ -4915,19 +5183,34 @@ impl BanksalApp {
     }
 
     pub fn replace_selection_with(&mut self, field: ActiveInput, text: &str) {
-        let insert_len = text.chars().count();
         let (lo, hi) = if let Some((a, b)) = self.active_selection_range() {
             (a, b)
         } else {
             let cur = self.input_cursor.min(self.input_value(field).chars().count());
             (cur, cur)
         };
+        let max_len = match field {
+            ActiveInput::ProfileBio => Some(300usize),
+            ActiveInput::ProfileUsername => Some(32usize),
+            _ => None,
+        };
+        let clipped: String = if let Some(cap) = max_len {
+            let existing_len = self.input_value(field).chars().count();
+            let remaining = cap.saturating_sub(existing_len.saturating_sub(hi.saturating_sub(lo)));
+            text.chars().take(remaining).collect()
+        } else {
+            text.to_string()
+        };
+        let insert_len = clipped.chars().count();
         let s = self.input_value_mut(field);
         let b0 = char_to_byte(s, lo);
         let b1 = char_to_byte(s, hi);
-        s.replace_range(b0..b1, text);
+        s.replace_range(b0..b1, &clipped);
         self.input_cursor = lo + insert_len;
         self.input_anchor = None;
+        if field == ActiveInput::ProfileUsername {
+            self.schedule_username_check();
+        }
     }
 
     pub fn update_input_pointer(
@@ -5603,6 +5886,7 @@ impl BanksalApp {
                 self.accounts = accounts;
                 if let Some(user) = profile {
                     self.user_can_download = user.can_download;
+                    self.profile_username_input = user.username.clone();
                     self.profile_display_input = user.display.clone();
                     self.profile_bio_input = user.bio.clone();
                     self.profile_email_input = user.email.clone();
@@ -5867,6 +6151,7 @@ impl BanksalApp {
                 if from_avatar_action {
                     self.avatar_busy = false;
                 }
+                self.profile_username_input = user.username.clone();
                 self.profile_display_input = user.display.clone();
                 self.profile_bio_input = user.bio.clone();
                 self.profile_email_input = user.email.clone();
@@ -5924,8 +6209,49 @@ impl BanksalApp {
                     self.show_toast(toast);
                 }
             }
+            BgEvent::UsernameCheckResult {
+                gen,
+                account_id,
+                status,
+                reason,
+            } => {
+                if self.account_id != account_id {
+                    return;
+                }
+                if gen == 0 {
+                    // Error dari submit_username_change
+                    self.username_busy = false;
+                    self.username_check_status = status.to_string();
+                    self.username_check_reason = reason;
+                    return;
+                }
+                if gen != self.username_check_gen {
+                    return;
+                }
+                self.username_check_status = status.to_string();
+                self.username_check_reason = reason;
+            }
+            BgEvent::UsernameChanged {
+                gen,
+                account_id,
+                user,
+                toast,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                self.username_busy = false;
+                self.profile_username_input = user.username.clone();
+                self.profile_username_password_input.clear();
+                self.username_check_status = "unchanged".into();
+                self.username_check_reason.clear();
+                self.profile = Some(user);
+                self.accounts = self.store.list_accounts().unwrap_or_default();
+                self.show_toast(toast);
+            }
             BgEvent::PasswordResetResult {
                 gen,
+                from_profile,
                 ok,
                 next_mode,
                 info,
@@ -5935,7 +6261,11 @@ impl BanksalApp {
                     return;
                 }
                 self.reset_busy = false;
-                self.login_reset_mode = next_mode.to_string();
+                if from_profile {
+                    self.profile_reset_mode = next_mode.to_string();
+                } else {
+                    self.login_reset_mode = next_mode.to_string();
+                }
                 self.reset_info = info.clone();
                 self.reset_error = error;
                 if ok && next_mode.is_empty() {
@@ -5944,6 +6274,10 @@ impl BanksalApp {
                     self.reset_confirm_password_input.clear();
                     self.login_password_input.clear();
                     self.login_error.clear();
+                    if from_profile {
+                        let acct_id = self.account_id.clone();
+                        self.remove_account(&acct_id, cx);
+                    }
                     self.show_toast(info);
                 }
             }
@@ -6833,7 +7167,7 @@ async fn resolve_audio_input(
         let stream = cli
             .track_stream(&trk.id)
             .await
-            .map_err(|e| format!("Gagal memuat stream: {e}"))?;
+            .map_err(|e| e.user_message(true))?;
         let url = cli.resolve_asset_url(&stream.url);
         let auth_header = cli.stream_auth_header(&stream);
         let bps = if trk.size_bytes > 0 && trk.duration_ms > 1000 {

@@ -234,6 +234,21 @@ impl LocalStore {
         self.active_account()
     }
 
+    /// Memperbarui username akun tersimpan tanpa mengubah `id` lokal sehingga
+    /// unduhan offline, progres putar, dan cache avatar tetap utuh.
+    pub fn update_account_username(&self, id: &str, new_username: &str) -> Result<()> {
+        let trimmed = new_username.trim();
+        if id.trim().is_empty() || trimmed.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE accounts SET username = ?1, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, now_epoch(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_account(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("lock store");
         conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;

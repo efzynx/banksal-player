@@ -5,8 +5,8 @@ use gpui::{
 };
 
 use crate::components::{
-    avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, neu_pill, primary_btn,
-    recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
+    avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, multiline_input_box, neu_pill,
+    primary_btn, recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
@@ -204,11 +204,27 @@ pub fn render_profile(
                 )
                 .child(
                     div()
-                        .text_size(px(28.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
-                        .truncate()
-                        .child(username),
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(28.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .truncate()
+                                .child(username),
+                        )
+                        .when_some(user.as_ref(), |el, u| {
+                            el.child(
+                                div()
+                                    .font_family(font_mono())
+                                    .text_size(px(11.0))
+                                    .text_color(p.placeholder)
+                                    .child(format!("@{} · ID {}", u.username, u.id)),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1751,6 +1767,139 @@ fn render_liner_edit(
                                 .text_color(p.ink)
                                 .child(tr("profile_details", en)),
                         )
+                        .child({
+                            let cur_uname = app
+                                .profile
+                                .as_ref()
+                                .map(|u| u.username.clone())
+                                .unwrap_or_default();
+                            let cur_uid = app.profile.as_ref().map(|u| u.id).unwrap_or(0);
+                            let typed = app.profile_username_input.trim().to_string();
+                            let uname_changed = !typed.is_empty() && typed != cur_uname;
+                            let st = app.username_check_status.as_str();
+                            let badge = match st {
+                                "checking" => Some((tr("username_checking", en), p.high, p.soft)),
+                                "available" => Some((tr("username_available", en), p.vault.opacity(0.16), p.vault)),
+                                "taken" => Some((tr("username_taken", en), p.error_bg, p.on_error)),
+                                "invalid" => Some((tr("username_invalid", en), p.error_bg, p.on_error)),
+                                "unchanged" if uname_changed => Some((tr("username_ready", en), p.vault.opacity(0.16), p.vault)),
+                                _ => None,
+                            };
+                            let mut box_col = div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .pb(px(12.0))
+                                .border_b_1()
+                                .border_color(p.border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.soft)
+                                                .child(tr("username_label", en)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .when(cur_uid > 0, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .font_family(font_mono())
+                                                            .text_size(px(10.5))
+                                                            .text_color(p.placeholder)
+                                                            .child(format!("ID: {cur_uid}")),
+                                                    )
+                                                })
+                                                .when_some(badge, |el, (lbl, bg, fg)| {
+                                                    el.child(
+                                                        div()
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(999.0))
+                                                            .bg(bg)
+                                                            .text_size(px(10.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(fg)
+                                                            .child(lbl),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .child(text_input_box(
+                                    app,
+                                    "prof-uname-in",
+                                    ActiveInput::ProfileUsername,
+                                    tr("username_label", en),
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                ));
+                            if !app.username_check_reason.is_empty() {
+                                box_col = box_col.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.error)
+                                        .child(app.username_check_reason.clone()),
+                                );
+                            } else {
+                                box_col = box_col.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.placeholder)
+                                        .child(tr("username_hint", en)),
+                                );
+                            }
+                            if uname_changed {
+                                let can_submit = !app.username_busy
+                                    && matches!(st, "available" | "unchanged")
+                                    && !app.profile_username_password_input.is_empty();
+                                box_col = box_col
+                                    .child(form_field(
+                                        tr("current_password", en),
+                                        text_input_box(
+                                            app,
+                                            "prof-uname-pw-in",
+                                            ActiveInput::ProfileUsernamePassword,
+                                            tr("current_password", en),
+                                            true,
+                                            p,
+                                            neu,
+                                            cx,
+                                        ),
+                                        p,
+                                    ))
+                                    .child(
+                                        secondary_btn_sm(
+                                            "prof-uname-save-btn",
+                                            if app.username_busy {
+                                                "..."
+                                            } else {
+                                                tr("username_save", en)
+                                            },
+                                            p,
+                                            neu,
+                                        )
+                                        .when(!can_submit, |el| el.opacity(0.5))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if can_submit {
+                                                this.submit_username_change();
+                                                cx.notify();
+                                            }
+                                        })),
+                                    );
+                            }
+                            box_col
+                        })
                         .child(form_field(
                             tr("display_name", en),
                             text_input_box(
@@ -1765,20 +1914,47 @@ fn render_liner_edit(
                             ),
                             p,
                         ))
-                        .child(form_field(
-                            tr("bio_label", en),
-                            text_input_box(
-                                app,
-                                "prof-bio-in",
-                                ActiveInput::ProfileBio,
-                                tr("bio_label", en),
-                                false,
-                                p,
-                                neu,
-                                cx,
-                            ),
-                            p,
-                        ))
+                        .child({
+                            let bio_len = app.profile_bio_input.chars().count();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.soft)
+                                                .child(tr("bio_label", en)),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(font_mono())
+                                                .text_size(px(11.0))
+                                                .text_color(if bio_len >= 300 {
+                                                    p.accent
+                                                } else {
+                                                    p.placeholder
+                                                })
+                                                .child(format!("{bio_len} / 300")),
+                                        ),
+                                )
+                                .child(multiline_input_box(
+                                    app,
+                                    "prof-bio-in",
+                                    ActiveInput::ProfileBio,
+                                    tr("bio_label", en),
+                                    108.0,
+                                    p,
+                                    neu,
+                                    cx,
+                                ))
+                        })
                         .child({
                             let email_verified =
                                 app.profile.as_ref().map_or(false, |u| u.email_verified);
@@ -1969,8 +2145,9 @@ fn render_liner_edit(
                             ),
                         ),
                 )
-                .child(
-                    surface_card(p, neu)
+                .child({
+                    let rmode = app.profile_reset_mode.as_str();
+                    let mut pw_card = surface_card(p, neu)
                         .p(px(20.0))
                         .flex()
                         .flex_col()
@@ -1980,120 +2157,289 @@ fn render_liner_edit(
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.ink)
-                                .child(tr("change_password", en)),
-                        )
-                        .child(form_field(
-                            tr("current_password", en),
-                            text_input_box(
-                                app,
-                                "pw-cur-in",
-                                ActiveInput::PasswordCurrent,
-                                tr("current_password", en),
-                                true,
-                                p,
-                                neu,
-                                cx,
-                            ),
-                            p,
-                        ))
-                        .child(form_field(
-                            tr("new_password", en),
-                            text_input_box(
-                                app,
-                                "pw-new-in",
-                                ActiveInput::PasswordNew,
-                                tr("new_password", en),
-                                true,
-                                p,
-                                neu,
-                                cx,
-                            ),
-                            p,
-                        ))
-                        .child(form_field(
-                            tr("confirm_password", en),
-                            text_input_box(
-                                app,
-                                "pw-cfm-in",
-                                ActiveInput::PasswordConfirm,
-                                tr("confirm_password", en),
-                                true,
-                                p,
-                                neu,
-                                cx,
-                            ),
-                            p,
-                        ))
-                        .when(app.profile.as_ref().map_or(false, |u| u.email_verified), |el| {
-                            let sent_to = app.password_otp_sent_to.clone();
-                            el.child(
+                                .child(if rmode.is_empty() {
+                                    tr("change_password", en)
+                                } else {
+                                    tr("reset_password_title", en)
+                                }),
+                        );
+                    if rmode == "request" || rmode == "confirm" {
+                        let is_confirm = rmode == "confirm";
+                        if !app.reset_info.is_empty() {
+                            pw_card = pw_card.child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.soft)
-                                                    .child(tr("pw_otp_label", en)),
-                                            )
-                                            .child(
-                                                secondary_btn_sm(
-                                                    "pw-send-code-btn",
-                                                    if app.password_code_busy {
-                                                        "..."
-                                                    } else {
-                                                        tr("send_pw_code", en)
-                                                    },
-                                                    p,
-                                                    neu,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.send_password_change_code();
-                                                    cx.notify();
-                                                })),
-                                            ),
-                                    )
-                                    .child(text_input_box(
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(9.0))
+                                    .bg(p.vault.opacity(0.16))
+                                    .text_size(px(11.5))
+                                    .text_color(p.vault)
+                                    .child(app.reset_info.clone()),
+                            );
+                        }
+                        if !app.reset_error.is_empty() {
+                            pw_card = pw_card.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(9.0))
+                                    .bg(p.error_bg)
+                                    .text_size(px(11.5))
+                                    .text_color(p.on_error)
+                                    .child(app.reset_error.clone()),
+                            );
+                        }
+                        pw_card = pw_card.child(form_field(
+                            tr("email_label", en),
+                            text_input_box(
+                                app,
+                                "prof-reset-email-in",
+                                ActiveInput::ResetEmail,
+                                tr("email_placeholder", en),
+                                false,
+                                p,
+                                neu,
+                                cx,
+                            ),
+                            p,
+                        ));
+                        if is_confirm {
+                            pw_card = pw_card
+                                .child(form_field(
+                                    tr("otp_placeholder", en),
+                                    text_input_box(
                                         app,
-                                        "pw-otp-in",
-                                        ActiveInput::PasswordOtp,
-                                        tr("otp_placeholder", en),
+                                        "prof-reset-code-in",
+                                        ActiveInput::ResetCode,
+                                        "123456",
                                         false,
                                         p,
                                         neu,
                                         cx,
-                                    ))
-                                    .when(!sent_to.is_empty(), |el2| {
-                                        el2.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(p.placeholder)
-                                                .child(if en {
-                                                    format!("Code sent to {sent_to} (valid 10 min).")
-                                                } else {
-                                                    format!("Kode terkirim ke {sent_to} (berlaku 10 menit).")
-                                                }),
+                                    ),
+                                    p,
+                                ))
+                                .child(form_field(
+                                    tr("new_password", en),
+                                    text_input_box(
+                                        app,
+                                        "prof-reset-new-in",
+                                        ActiveInput::ResetNewPassword,
+                                        "••••••••",
+                                        true,
+                                        p,
+                                        neu,
+                                        cx,
+                                    ),
+                                    p,
+                                ))
+                                .child(form_field(
+                                    tr("confirm_password", en),
+                                    text_input_box(
+                                        app,
+                                        "prof-reset-cfm-in",
+                                        ActiveInput::ResetConfirmPassword,
+                                        "••••••••",
+                                        true,
+                                        p,
+                                        neu,
+                                        cx,
+                                    ),
+                                    p,
+                                ));
+                        }
+                        pw_card = pw_card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    primary_btn(
+                                        "prof-reset-submit-btn",
+                                        if app.reset_busy {
+                                            "..."
+                                        } else if is_confirm {
+                                            tr("reset_password_btn", en)
+                                        } else {
+                                            tr("send_reset_code", en)
+                                        },
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_confirm {
+                                            this.submit_password_reset_confirm();
+                                        } else {
+                                            this.submit_password_reset_request();
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                                .when(is_confirm, |el| {
+                                    el.child(
+                                        secondary_btn_sm(
+                                            "prof-reset-resend-btn",
+                                            tr("resend_code", en),
+                                            p,
+                                            neu,
                                         )
-                                    }),
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.restart_password_reset();
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    secondary_btn_sm(
+                                        "prof-reset-cancel-btn",
+                                        tr("cancel", en),
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_password_reset();
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                        pw_card
+                    } else {
+                        pw_card
+                            .child(form_field(
+                                tr("current_password", en),
+                                text_input_box(
+                                    app,
+                                    "pw-cur-in",
+                                    ActiveInput::PasswordCurrent,
+                                    tr("current_password", en),
+                                    true,
+                                    p,
+                                    neu,
+                                    cx,
+                                ),
+                                p,
+                            ))
+                            .child(form_field(
+                                tr("new_password", en),
+                                text_input_box(
+                                    app,
+                                    "pw-new-in",
+                                    ActiveInput::PasswordNew,
+                                    tr("new_password", en),
+                                    true,
+                                    p,
+                                    neu,
+                                    cx,
+                                ),
+                                p,
+                            ))
+                            .child(form_field(
+                                tr("confirm_password", en),
+                                text_input_box(
+                                    app,
+                                    "pw-cfm-in",
+                                    ActiveInput::PasswordConfirm,
+                                    tr("confirm_password", en),
+                                    true,
+                                    p,
+                                    neu,
+                                    cx,
+                                ),
+                                p,
+                            ))
+                            .when(app.profile.as_ref().map_or(false, |u| u.email_verified), |el| {
+                                let sent_to = app.password_otp_sent_to.clone();
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.soft)
+                                                        .child(tr("pw_otp_label", en)),
+                                                )
+                                                .child(
+                                                    secondary_btn_sm(
+                                                        "pw-send-code-btn",
+                                                        if app.password_code_busy {
+                                                            "..."
+                                                        } else {
+                                                            tr("send_pw_code", en)
+                                                        },
+                                                        p,
+                                                        neu,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.send_password_change_code();
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        )
+                                        .child(text_input_box(
+                                            app,
+                                            "pw-otp-in",
+                                            ActiveInput::PasswordOtp,
+                                            tr("otp_placeholder", en),
+                                            false,
+                                            p,
+                                            neu,
+                                            cx,
+                                        ))
+                                        .when(!sent_to.is_empty(), |el2| {
+                                            el2.child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.placeholder)
+                                                    .child(if en {
+                                                        format!("Code sent to {sent_to} (valid 10 min).")
+                                                    } else {
+                                                        format!("Kode terkirim ke {sent_to} (berlaku 10 menit).")
+                                                    }),
+                                            )
+                                        }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(10.0))
+                                    .child(
+                                        primary_btn("pw-save-btn", tr("update_password", en), p, neu)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_password_change();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("prof-forgot-pw-link")
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.8))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_profile_password_reset();
+                                                cx.notify();
+                                            }))
+                                            .child(tr("forgot_password", en)),
+                                    ),
                             )
-                        })
-                        .child(
-                            primary_btn("pw-save-btn", tr("update_password", en), p, neu).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.submit_password_change();
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                ),
+                    }
+                }),
         )
 }
 

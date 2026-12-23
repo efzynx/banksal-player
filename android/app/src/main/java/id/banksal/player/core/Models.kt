@@ -57,6 +57,8 @@ data class UserProfile(
     val display: String = "",
     val bio: String = "",
     val email: String = "",
+    @SerialName("email_verified") val emailVerified: Boolean = false,
+    @SerialName("pending_email") val pendingEmail: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
     val role: String = "",
     val tier: String = "",
@@ -69,6 +71,38 @@ data class UserProfile(
 ) {
     val isOwner: Boolean get() = role.equals("owner", ignoreCase = true)
 }
+
+@Serializable
+data class UsernameCheckResponse(
+    val username: String = "",
+    val valid: Boolean = false,
+    val available: Boolean = false,
+    val unchanged: Boolean = false,
+    val reason: String = "",
+)
+
+@Serializable
+data class ProfileUpdateResponse(
+    val user: UserProfile = UserProfile(),
+    @SerialName("verification_sent") val verificationSent: Boolean = false,
+    @SerialName("pending_email") val pendingEmail: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+)
+
+@Serializable
+data class EmailRequestResponse(
+    val ok: Boolean = false,
+    @SerialName("pending_email") val pendingEmail: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+    val user: UserProfile = UserProfile(),
+)
+
+@Serializable
+data class PasswordCodeResponse(
+    val ok: Boolean = false,
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+    @SerialName("email_masked") val emailMasked: String = "",
+)
 
 @Serializable
 data class VaultVisibilityResult(
