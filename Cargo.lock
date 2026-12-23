@@ -607,6 +607,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "ksni",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",

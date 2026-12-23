@@ -5,14 +5,41 @@ use gpui::{
 };
 
 use crate::components::{
-    avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, primary_btn, surface_card,
-    text_input_box, tier_badge, tier_badge_sm,
+    avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, neu_pill, primary_btn,
+    recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
-use crate::state::{ActiveInput, BanksalApp};
+use crate::state::{format_chart_bucket_display, ActiveInput, BanksalApp};
 use crate::theme::{font_mono, Palette};
 use crate::views::player::{paint_circle_fill, paint_circle_stroke};
+
+fn open_avatar_picker(en: bool, cx: &mut Context<BanksalApp>) {
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(
+            if en {
+                "Select profile photo (JPG/PNG/WebP)"
+            } else {
+                "Pilih foto profil (JPG/PNG/WebP)"
+            }
+            .into(),
+        ),
+    });
+    cx.spawn(async move |weak, cx| {
+        if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(p) = paths.into_iter().next() {
+                let _ = weak.update(cx, |app, cx| {
+                    app.upload_avatar_file(p);
+                    cx.notify();
+                });
+            }
+        }
+    })
+    .detach();
+}
 
 pub fn render_profile(
     app: &mut BanksalApp,
@@ -98,7 +125,7 @@ pub fn render_profile(
                 .items_center()
                 .gap(px(12.0))
                 .child(
-                    // Profile Vinyl Record + Circular Cover-Fit Avatar + Spindle (klik ganti foto)
+                    // Profile Vinyl Record + Circular Cover-Fit Avatar + Spindle + Camera Badge
                     div()
                         .id("prof-vinyl-avatar")
                         .relative()
@@ -107,24 +134,12 @@ pub fn render_profile(
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .on_click(cx.listener(|_this, _, _, cx| {
-                            let rx = cx.prompt_for_paths(PathPromptOptions {
-                                files: true,
-                                directories: false,
-                                multiple: false,
-                                prompt: Some("Pilih foto profil (JPG/PNG/WebP)".into()),
-                            });
-                            cx.spawn(async move |weak, cx| {
-                                if let Ok(Ok(Some(paths))) = rx.await {
-                                    if let Some(p) = paths.into_iter().next() {
-                                        let _ = weak.update(cx, |app, cx| {
-                                            app.upload_avatar_file(p);
-                                            cx.notify();
-                                        });
-                                    }
-                                }
-                            })
-                            .detach();
+                        .hover(|s| s.opacity(0.94))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.avatar_busy {
+                                return;
+                            }
+                            open_avatar_picker(en, cx);
                         }))
                         .child(vinyl_backdrop)
                         .child(
@@ -159,6 +174,32 @@ pub fn render_profile(
                                 } else {
                                     p.lowest
                                 }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px((disc_sz - avatar_sz) * 0.5 - 2.0))
+                                .bottom(px((disc_sz - avatar_sz) * 0.5 - 2.0))
+                                .size(px(30.0))
+                                .rounded(px(999.0))
+                                .bg(if app.avatar_busy { p.high } else { p.accent })
+                                .border_2()
+                                .border_color(p.lowest)
+                                .shadow(vec![gpui::BoxShadow {
+                                    color: gpui::rgba(0x00000055).into(),
+                                    offset: gpui::point(px(0.0), px(2.0)),
+                                    blur_radius: px(8.0),
+                                    spread_radius: px(0.0),
+                                    inset: false,
+                                }])
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(
+                                    "camera",
+                                    px(14.0),
+                                    if app.avatar_busy { p.soft } else { p.on_primary },
+                                )),
                         ),
                 )
                 .child(
@@ -704,6 +745,7 @@ fn render_liner_overview(
     }
 
     let play_top = top_songs.clone();
+    let activity_chart = render_listening_chart_card(app, p, neu, cw, cx);
 
     div()
         .flex_1()
@@ -746,6 +788,7 @@ fn render_liner_overview(
                     }),
             )
         })
+        .child(activity_chart)
         .child(
             div()
                 .w_full()
@@ -856,6 +899,670 @@ fn render_liner_overview(
         )
 }
 
+fn format_listen_duration_short(ms: i64, en: bool) -> String {
+    let mins = (ms.max(0) + 30_000) / 60_000;
+    let hrs = mins / 60;
+    let rem = mins % 60;
+    if hrs > 0 {
+        if en {
+            if rem > 0 {
+                format!("{hrs}h {rem}m")
+            } else {
+                format!("{hrs}h")
+            }
+        } else if rem > 0 {
+            format!("{hrs}j {rem}m")
+        } else {
+            format!("{hrs}j")
+        }
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn format_axis_minutes(mins: f32, en: bool) -> String {
+    let m = mins.round().max(0.0) as i64;
+    if m >= 60 {
+        let h = m / 60;
+        let rem = m % 60;
+        let unit = if en { "h" } else { "j" };
+        if rem == 0 {
+            format!("{h}{unit}")
+        } else {
+            format!("{:.1}{unit}", (m as f32) / 60.0)
+        }
+    } else {
+        format!("{m}m")
+    }
+}
+
+fn render_listening_chart_card(
+    app: &BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cw: f32,
+    cx: &mut Context<BanksalApp>,
+) -> Div {
+    let en = app.is_english();
+    let period = app.stats_period.as_str();
+    let metric = app.stats_metric.as_str();
+    let chart_loading = app.is_stats_chart_loading();
+    let (series, from_fallback, chart_error) = app.effective_chart_series();
+    let is_partial_sample = from_fallback && app.history_items.len() >= 200;
+
+    let total_plays: i64 = series.iter().map(|pt| pt.plays.max(0)).sum();
+    let total_listen_ms: i64 = series.iter().map(|pt| pt.listen_ms.max(0)).sum();
+    let total_hires: i64 = series.iter().map(|pt| pt.hires_plays.max(0)).sum();
+    let total_hires_ms: i64 = series.iter().map(|pt| pt.hires_listen_ms.max(0)).sum();
+    let hires_pct = if total_plays > 0 {
+        (total_hires * 100) / total_plays
+    } else {
+        0
+    };
+    let time_split_supported = metric != "time"
+        || total_hires == 0
+        || total_hires_ms > 0;
+
+    let values: Vec<f32> = series
+        .iter()
+        .map(|pt| {
+            if metric == "time" {
+                (pt.listen_ms.max(0) as f32) / 60_000.0
+            } else {
+                pt.plays.max(0) as f32
+            }
+        })
+        .collect();
+    let max_val = values.iter().copied().fold(0.0_f32, f32::max);
+
+    let default_idx = values
+        .iter()
+        .enumerate()
+        .fold(None::<(usize, f32)>, |best, (i, &v)| {
+            if v <= 0.0 {
+                return best;
+            }
+            match best {
+                None => Some((i, v)),
+                Some((_, bv)) if v >= bv => Some((i, v)),
+                Some(_) => best,
+            }
+        })
+        .map(|(i, _)| i)
+        .unwrap_or_else(|| series.len().saturating_sub(1));
+
+    let active_idx = app
+        .stats_chart_selected_idx
+        .filter(|&i| i < series.len())
+        .unwrap_or(default_idx);
+
+    let (y_top, y_mid) = if metric == "time" {
+        let top = max_val.max(1.0);
+        (
+            format_axis_minutes(top, en),
+            format_axis_minutes(top * 0.5, en),
+        )
+    } else {
+        let top = max_val.ceil().max(1.0) as i64;
+        let mid = ((top as f32) * 0.5).round() as i64;
+        (format!("{top}"), format!("{mid}"))
+    };
+
+    let period_opts: [(&str, &str); 4] = [
+        ("day", if en { "Daily" } else { "Harian" }),
+        ("week", if en { "Weekly" } else { "Mingguan" }),
+        ("month", if en { "Monthly" } else { "Bulanan" }),
+        ("year", if en { "Yearly" } else { "Tahunan" }),
+    ];
+
+    let mut period_pills = div().flex().items_center().gap(px(6.0));
+    for (key, label) in period_opts {
+        let k = key.to_string();
+        let active = period == key;
+        period_pills = period_pills.child(
+            neu_pill(
+                SharedString::from(format!("stats-period-{key}")),
+                label,
+                active,
+                p,
+                neu,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_stats_period(&k);
+                cx.notify();
+            })),
+        );
+    }
+
+    let metric_pills = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            neu_pill(
+                "stats-metric-plays",
+                if en { "Plays" } else { "Putar" },
+                metric != "time",
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stats_metric = "plays".into();
+                cx.notify();
+            })),
+        )
+        .child(
+            neu_pill(
+                "stats-metric-time",
+                if en { "Time" } else { "Durasi" },
+                metric == "time",
+                p,
+                neu,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stats_metric = "time".into();
+                cx.notify();
+            })),
+        );
+
+    let bar_gap = match period {
+        "week" => 10.0,
+        "year" => 8.0,
+        "day" => 4.0,
+        _ => 3.0,
+    };
+    let bar_max_w = match period {
+        "week" => 36.0,
+        "year" => 26.0,
+        "day" => 18.0,
+        _ => 14.0,
+    };
+    let bar_radius = match period {
+        "week" | "year" => 6.0,
+        _ => 4.0,
+    };
+
+    let len = series.len();
+    let mut bars_row = div()
+        .relative()
+        .size_full()
+        .flex()
+        .items_end()
+        .gap(px(bar_gap));
+    let mut labels_row = div()
+        .w_full()
+        .h(px(22.0))
+        .pt(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(bar_gap));
+
+    for (idx, pt) in series.iter().enumerate() {
+        let val = values[idx];
+        let is_sel = idx == active_idx;
+        let has_val = val > 0.0 && max_val > 0.0;
+        let bar_h = if has_val {
+            ((val / max_val) * 124.0).max(6.0)
+        } else {
+            2.5
+        };
+
+        let hires_frac: Option<f32> = if metric == "time" {
+            if !time_split_supported {
+                None
+            } else if pt.listen_ms > 0 {
+                Some((pt.hires_listen_ms.clamp(0, pt.listen_ms) as f32) / (pt.listen_ms as f32))
+            } else {
+                Some(0.0)
+            }
+        } else if pt.plays > 0 {
+            Some((pt.hires_plays.clamp(0, pt.plays) as f32) / (pt.plays as f32))
+        } else {
+            Some(0.0)
+        };
+        let (hires_h, other_h) = match (has_val, hires_frac) {
+            (true, Some(frac)) => {
+                let hh = bar_h * frac;
+                (hh, (bar_h - hh).max(0.0))
+            }
+            (true, None) => (bar_h, 0.0),
+            (false, _) => (0.0, 0.0),
+        };
+
+        let (axis_lbl, _) = format_chart_bucket_display(period, &pt.key, &pt.label, en);
+        let show_tick = match period {
+            "week" => true,
+            "year" => cw >= 820.0 || idx % 2 == 0 || idx + 1 == len,
+            "day" => idx % 3 == 0 || idx + 1 == len,
+            _ => idx == 0 || idx % 5 == 0 || idx + 1 == len,
+        };
+
+        let mut bar_body = div()
+            .w_full()
+            .max_w(px(bar_max_w))
+            .h(px(bar_h))
+            .rounded_t(px(bar_radius))
+            .overflow_hidden()
+            .flex()
+            .flex_col();
+
+        if has_val {
+            if is_sel {
+                bar_body = bar_body.shadow(vec![gpui::BoxShadow {
+                    color: p.accent.opacity(0.38),
+                    offset: gpui::point(px(0.0), px(0.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }]);
+            }
+            if other_h > 0.25 {
+                bar_body = bar_body.child(
+                    div()
+                        .w_full()
+                        .h(px(other_h))
+                        .bg(p.vault.opacity(if is_sel { 1.0 } else { 0.68 })),
+                );
+            }
+            if hires_h > 0.25 {
+                bar_body = bar_body.child(
+                    div()
+                        .w_full()
+                        .h(px(hires_h))
+                        .bg(p.accent.opacity(if is_sel { 1.0 } else { 0.84 })),
+                );
+            }
+        } else {
+            bar_body = bar_body.bg(p.border_solid.opacity(if is_sel { 0.95 } else { 0.42 }));
+        }
+
+        bars_row = bars_row.child(
+            div()
+                .id(SharedString::from(format!("stats-bar-{period}-{idx}")))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stats_chart_selected_idx = Some(idx);
+                    cx.notify();
+                }))
+                .when(is_sel && has_val, |el| {
+                    el.child(div().size(px(4.5)).rounded(px(999.0)).bg(p.accent))
+                })
+                .child(bar_body),
+        );
+
+        labels_row = labels_row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_center()
+                .font_family(font_mono())
+                .text_size(px(10.0))
+                .font_weight(if is_sel {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if is_sel { p.accent } else { p.placeholder })
+                .child(if show_tick || is_sel {
+                    axis_lbl
+                } else {
+                    String::new()
+                }),
+        );
+    }
+
+    let detail_el = if let Some(sel) = series.get(active_idx) {
+        let (_, detail_title) = format_chart_bucket_display(period, &sel.key, &sel.label, en);
+        let dur_s = format_listen_duration_short(sel.listen_ms, en);
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .child(detail_title),
+            )
+            .child(
+                div()
+                    .font_family(font_mono())
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.accent)
+                    .child(if en {
+                        format!("{} plays", sel.plays)
+                    } else {
+                        format!("{}x putar", sel.plays)
+                    }),
+            )
+            .child(
+                div()
+                    .font_family(font_mono())
+                    .text_size(px(11.5))
+                    .text_color(p.soft)
+                    .child(format!("· {dur_s}")),
+            )
+            .when(sel.hires_plays > 0, |el| {
+                el.child(
+                    div()
+                        .font_family(font_mono())
+                        .text_size(px(11.0))
+                        .text_color(p.vault)
+                        .child(format!("· {} Hi-Res", sel.hires_plays)),
+                )
+            })
+    } else {
+        div()
+    };
+
+    let summary_text = if chart_error.is_some() {
+        if en {
+            "Unable to load listening statistics from server.".to_string()
+        } else {
+            "Gagal memuat statistik mendengarkan dari server.".to_string()
+        }
+    } else {
+        let dur_str = format_listen_duration_short(total_listen_ms, en);
+        if is_partial_sample {
+            if en {
+                format!("Partial sample (last 200 plays): {total_plays} plays · {dur_str} · {hires_pct}% Hi-Res")
+            } else {
+                format!("Sampel parsial (200 riwayat terakhir): {total_plays}x putar · {dur_str} · {hires_pct}% Hi-Res")
+            }
+        } else if en {
+            format!("{total_plays} plays · {dur_str} · {hires_pct}% Hi-Res")
+        } else {
+            format!("{total_plays}x putar · {dur_str} · {hires_pct}% Hi-Res")
+        }
+    };
+
+    surface_card(p, neu)
+        .rounded(px(18.0))
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon("bar_chart", px(16.0), p.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(17.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.ink)
+                                        .child(if en {
+                                            "Listening Activity"
+                                        } else {
+                                            "Grafik Mendengarkan"
+                                        }),
+                                )
+                                .when(chart_loading, |el| {
+                                    el.child(
+                                        div()
+                                            .font_family(font_mono())
+                                            .text_size(px(10.5))
+                                            .text_color(p.accent)
+                                            .child(if en { "Updating…" } else { "Memuat…" }),
+                                    )
+                                })
+                                .when(is_partial_sample && !chart_loading, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.accent_soft)
+                                            .border_1()
+                                            .border_color(p.accent_border)
+                                            .font_family(font_mono())
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child(if en {
+                                                "Partial · 200 plays"
+                                            } else {
+                                                "Sampel · 200 riwayat"
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family(font_mono())
+                                .text_size(px(11.5))
+                                .text_color(if chart_error.is_some() { p.error } else { p.soft })
+                                .child(summary_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(period_pills)
+                        .child(div().w(px(1.0)).h(px(20.0)).bg(p.border))
+                        .child(metric_pills),
+                ),
+        )
+        .child(
+            recessed_box(p, neu)
+                .w_full()
+                .rounded(px(14.0))
+                .px(px(14.0))
+                .pt(px(16.0))
+                .pb(px(10.0))
+                .flex()
+                .items_stretch()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .h(px(140.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_end()
+                        .flex_shrink_0()
+                        .font_family(font_mono())
+                        .text_size(px(10.0))
+                        .text_color(p.placeholder)
+                        .child(y_top)
+                        .child(y_mid)
+                        .child("0"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(140.0))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(div().w_full().h(px(1.0)).bg(p.border.opacity(0.45)))
+                                        .child(div().w_full().h(px(1.0)).bg(p.border.opacity(0.45)))
+                                        .child(div().w_full().h(px(1.0)).bg(p.border_solid.opacity(0.65))),
+                                )
+                                .child(bars_row)
+                                .when(chart_error.is_some(), |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .px(px(14.0))
+                                                    .py(px(8.0))
+                                                    .rounded(px(12.0))
+                                                    .bg(p.base.opacity(0.95))
+                                                    .border_1()
+                                                    .border_color(p.error.opacity(0.5))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(10.0))
+                                                    .child(
+                                                        div()
+                                                            .font_family(font_mono())
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.error)
+                                                            .child(if en {
+                                                                "Failed to load chart"
+                                                            } else {
+                                                                "Gagal memuat grafik"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("stats-chart-retry")
+                                                            .px(px(10.0))
+                                                            .py(px(4.0))
+                                                            .rounded(px(8.0))
+                                                            .bg(p.accent_soft)
+                                                            .border_1()
+                                                            .border_color(p.accent_border)
+                                                            .font_family(font_mono())
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(p.accent)
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.opacity(0.85))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.fetch_stats_chart();
+                                                                cx.notify();
+                                                            }))
+                                                            .child(if en { "Retry" } else { "Coba lagi" }),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .when(chart_error.is_none() && total_plays == 0 && !chart_loading, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .px(px(12.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(p.base.opacity(0.9))
+                                                    .border_1()
+                                                    .border_color(p.border)
+                                                    .font_family(font_mono())
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.soft)
+                                                    .child(if en {
+                                                        "No listening activity in this period"
+                                                    } else {
+                                                        "Belum ada aktivitas pada periode ini"
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .child(labels_row),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(detail_el)
+                .child(if time_split_supported {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .font_family(font_mono())
+                        .text_size(px(10.5))
+                        .text_color(p.soft)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(div().size(px(8.0)).rounded(px(2.5)).bg(p.accent))
+                                .child("Hi-Res"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(div().size(px(8.0)).rounded(px(2.5)).bg(p.vault))
+                                .child(if en {
+                                    "Standard / Lossless"
+                                } else {
+                                    "Standar / Lossless"
+                                }),
+                        )
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .font_family(font_mono())
+                        .text_size(px(10.5))
+                        .text_color(p.soft)
+                        .child(div().size(px(8.0)).rounded(px(2.5)).bg(p.accent))
+                        .child(if en {
+                            "Total listen time"
+                        } else {
+                            "Total waktu dengar"
+                        })
+                }),
+        )
+}
+
 fn render_liner_edit(
     app: &BanksalApp,
     p: &Palette,
@@ -863,6 +1570,144 @@ fn render_liner_edit(
     cx: &mut Context<BanksalApp>,
 ) -> Div {
     let en = app.is_english();
+    let cw = app.content_width();
+    let initials: String = app
+        .profile
+        .as_ref()
+        .map(|u| {
+            if !u.display.trim().is_empty() {
+                u.display.as_str()
+            } else {
+                u.username.as_str()
+            }
+        })
+        .unwrap_or("BK")
+        .chars()
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let has_avatar = app.avatar_path.is_some();
+    let busy = app.avatar_busy;
+
+    let upload_label = if busy {
+        if en {
+            "Uploading…"
+        } else {
+            "Mengunggah…"
+        }
+    } else if has_avatar {
+        if en {
+            "Change Photo"
+        } else {
+            "Ganti Foto"
+        }
+    } else if en {
+        "Upload Photo"
+    } else {
+        "Unggah Foto"
+    };
+
+    let mut upload_btn = div()
+        .id("prof-upload-av")
+        .h(px(36.0))
+        .px(px(16.0))
+        .rounded(px(11.0))
+        .when(busy, |el| el.bg(p.high))
+        .when(!busy, |el| el.bg(p.neu_primary_bg()))
+        .text_color(if busy { p.soft } else { p.on_primary })
+        .text_size(px(12.5))
+        .font_weight(FontWeight::BOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(7.0))
+        .when(!busy, |el| el.cursor_pointer().hover(|s| s.bg(p.primary)))
+        .when(neu && !busy, |el| el.shadow(p.neu_primary()))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if this.avatar_busy {
+                return;
+            }
+            open_avatar_picker(en, cx);
+        }))
+        .child(icon(
+            "camera",
+            px(14.0),
+            if busy { p.soft } else { p.on_primary },
+        ))
+        .child(upload_label);
+    if neu && busy {
+        upload_btn = upload_btn.shadow(p.neu_recessed(px(3.0)));
+    }
+
+    let photo_card = surface_card(p, neu)
+        .p(px(20.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .min_w_0()
+                .child(avatar_square(
+                    app.avatar_path.clone(),
+                    &initials,
+                    72.0,
+                    999.0,
+                    p.accent_border,
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .child(if en { "Profile Photo" } else { "Foto Profil" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "JPG, PNG, or WebP · Cropped square and refreshed instantly."
+                                } else {
+                                    "JPG, PNG, atau WebP · Dipotong persegi dan langsung diperbarui."
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(upload_btn)
+                .when(has_avatar && !busy, |el| {
+                    el.child(
+                        danger_btn(
+                            "prof-del-av",
+                            if en { "Remove Photo" } else { "Hapus Foto" },
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.delete_avatar();
+                            cx.notify();
+                        })),
+                    )
+                }),
+        );
+
     div()
         .flex_1()
         .min_w_0()
@@ -884,31 +1729,14 @@ fn render_liner_edit(
                         } else {
                             "Edit Profil & Keamanan"
                         }),
-                )
-                .when(app.avatar_path.is_some(), |el| {
-                    el.child(
-                        danger_btn(
-                            "prof-del-av",
-                            if en {
-                                "Remove Profile Photo"
-                            } else {
-                                "Hapus Foto Profil"
-                            },
-                            p,
-                            neu,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.delete_avatar();
-                            cx.notify();
-                        })),
-                    )
-                }),
+                ),
         )
+        .child(photo_card)
         .child(
             div()
                 .w_full()
                 .grid()
-                .grid_cols(2)
+                .grid_cols(if cw >= 940.0 { 2 } else { 1 })
                 .gap(px(18.0))
                 .child(
                     surface_card(p, neu)

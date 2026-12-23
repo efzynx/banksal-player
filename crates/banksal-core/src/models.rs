@@ -840,9 +840,28 @@ pub struct TopSongStat {
     pub plays: i64,
 }
 
-/// Statistik mendengar sepanjang waktu dari `GET /api/v1/me/stats`.
+/// Satu titik/batang grafik aktivitas mendengarkan per periode (harian/mingguan/bulanan/tahunan).
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+pub struct ListeningChartPoint {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub plays: i64,
+    #[serde(default)]
+    pub listen_ms: i64,
+    #[serde(default)]
+    pub hires_plays: i64,
+    #[serde(default)]
+    pub hires_listen_ms: i64,
+}
+
+/// Statistik mendengar sepanjang waktu / per periode dari `GET /api/v1/me/stats`.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ProfileStatsResponse {
+    #[serde(default)]
+    pub period: String,
     #[serde(default)]
     pub total_plays: i64,
     #[serde(default)]
@@ -863,6 +882,8 @@ pub struct ProfileStatsResponse {
     pub top_artists: Vec<TopArtistStat>,
     #[serde(default)]
     pub top_songs: Vec<TopSongStat>,
+    #[serde(default)]
+    pub series: Vec<ListeningChartPoint>,
     #[serde(default)]
     pub history_capped: bool,
 }
