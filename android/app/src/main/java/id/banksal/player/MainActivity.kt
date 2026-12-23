@@ -613,9 +613,13 @@ private fun BanksalRootApp(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (showHeaderTierBadge) {
+                            val headerTierName = state.profileUser?.tierName?.takeIf { it.isNotBlank() }
+                                ?: state.vaultQuota.tierName
+                            val headerTierColor = state.profileUser?.tierColor?.takeIf { it.isNotBlank() }
+                                ?: state.vaultQuota.tierColor
                             TierBadge(
-                                label = tierDisplayLabel(activeTier, str, state.profileUser?.tierName.orEmpty()),
-                                style = tierStyleFor(activeTier, state.profileUser?.tierColor.orEmpty()),
+                                label = tierDisplayLabel(activeTier, str, headerTierName),
+                                style = tierStyleFor(activeTier, headerTierColor),
                                 compact = true,
                             )
                         }
@@ -682,9 +686,13 @@ private fun BanksalRootApp(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        val menuTierName = state.profileUser?.tierName?.takeIf { it.isNotBlank() }
+                                            ?: state.vaultQuota.tierName
+                                        val menuTierColor = state.profileUser?.tierColor?.takeIf { it.isNotBlank() }
+                                            ?: state.vaultQuota.tierColor
                                         TierBadge(
-                                            label = tierDisplayLabel(activeTier, str, state.profileUser?.tierName.orEmpty()),
-                                            style = tierStyleFor(activeTier, state.profileUser?.tierColor.orEmpty()),
+                                            label = tierDisplayLabel(activeTier, str, menuTierName),
+                                            style = tierStyleFor(activeTier, menuTierColor),
                                             compact = true,
                                         )
                                     }

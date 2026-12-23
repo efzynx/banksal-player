@@ -819,6 +819,8 @@ pub struct BanksalApp {
     pub admin_tier_slots: String,
     pub admin_tier_vault_gb: String,
     pub admin_tier_error: String,
+    pub admin_tier_delete_confirm: Option<AdminTierDef>,
+    pub admin_tier_delete_error: String,
     pub admin_set_durasi: String,
     pub admin_set_kuota_ip: String,
     pub admin_set_kuota_key: String,
@@ -1313,6 +1315,8 @@ impl BanksalApp {
             admin_tier_slots: "2".to_string(),
             admin_tier_vault_gb: "10".to_string(),
             admin_tier_error: String::new(),
+            admin_tier_delete_confirm: None,
+            admin_tier_delete_error: String::new(),
             admin_set_durasi: String::new(),
             admin_set_kuota_ip: String::new(),
             admin_set_kuota_key: String::new(),
@@ -2365,6 +2369,8 @@ impl BanksalApp {
         self.admin_tier_slots.clear();
         self.admin_tier_vault_gb.clear();
         self.admin_tier_error.clear();
+        self.admin_tier_delete_confirm = None;
+        self.admin_tier_delete_error.clear();
         self.admin_settings_dirty = false;
         self.admin_settings_confirm_discard = false;
         self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
@@ -3263,6 +3269,7 @@ impl BanksalApp {
         let tx = self.bg_tx.clone();
         self.admin_mutating = true;
         self.admin_error.clear();
+        self.admin_tier_delete_error.clear();
         self.rt.spawn(async move {
             match cli.admin_delete_tier(&slug).await {
                 Ok(()) => {
@@ -3285,7 +3292,7 @@ impl BanksalApp {
                         gen,
                         req_id,
                         target_user_id: 0,
-                        target: "settings",
+                        target: "tier_delete",
                         error: e.user_message(en),
                         lock_if_unauth: lock,
                     });
@@ -3320,10 +3327,20 @@ impl BanksalApp {
             .into();
             return;
         };
-        if let Err(err) = self.commit_admin_tpl_inputs() {
-            self.admin_error = err;
-            return;
-        }
+        let dynamic_tiers = self
+            .admin_settings
+            .as_ref()
+            .map(|s| !s.tiers.is_empty())
+            .unwrap_or(false);
+        let tpls = if dynamic_tiers {
+            None
+        } else {
+            if let Err(err) = self.commit_admin_tpl_inputs() {
+                self.admin_error = err;
+                return;
+            }
+            Some(self.admin_tier_templates_draft.clone())
+        };
         let mut values = self.admin_settings_draft.clone();
         values.durasi_maksimal_key = dur;
         values.kuota_per_ip = kip;
@@ -3331,7 +3348,6 @@ impl BanksalApp {
         values.budget_harian = bud;
         values.stream_bersamaan = con;
         values.buat_key_per_jam = rate;
-        let tpls = self.admin_tier_templates_draft.clone();
         let gen = self.admin_gen.load(Ordering::SeqCst);
         self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
         let req_id = self.admin_settings_req_id;
@@ -3340,7 +3356,7 @@ impl BanksalApp {
         self.admin_mutating = true;
         self.admin_error.clear();
         self.rt.spawn(async move {
-            match cli.admin_put_settings(&values, Some(&tpls)).await {
+            match cli.admin_put_settings(&values, tpls.as_ref()).await {
                 Ok(settings) => {
                     let _ = tx.send(BgEvent::AdminActionDone {
                         gen,
@@ -9459,6 +9475,10 @@ impl BanksalApp {
                         self.admin_tier_modal_open = false;
                         self.admin_tier_error.clear();
                     }
+                    "tier_delete" if req_id == self.admin_modal_open_seq => {
+                        self.admin_tier_delete_confirm = None;
+                        self.admin_tier_delete_error.clear();
+                    }
                     _ => {}
                 }
                 if !toast.is_empty() {
@@ -9519,6 +9539,14 @@ impl BanksalApp {
                     }
                     "tier_modal" if req_id == self.admin_modal_open_seq => {
                         self.admin_tier_error = error;
+                    }
+                    "tier_delete" if req_id == self.admin_modal_open_seq => {
+                        if self.admin_tier_delete_confirm.is_some() {
+                            self.admin_tier_delete_error = error.clone();
+                        } else {
+                            self.admin_error = error.clone();
+                        }
+                        self.show_toast(error);
                     }
                     "quota"
                         if req_id == self.admin_modal_open_seq

@@ -2802,7 +2802,13 @@ fn render_admin_settings(
                 )),
         );
 
-    let policies = div()
+    let dynamic_tiers = app
+        .admin_settings
+        .as_ref()
+        .map(|s| !s.tiers.is_empty())
+        .unwrap_or(false);
+
+    let mut policies = div()
         .flex()
         .flex_col()
         .child(
@@ -2811,7 +2817,13 @@ fn render_admin_settings(
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.ink)
                 .pb(px(6.0))
-                .child(if en {
+                .child(if dynamic_tiers {
+                    if en {
+                        "Access Policy"
+                    } else {
+                        "Kebijakan Akses"
+                    }
+                } else if en {
                     "Access & Tier Policies"
                 } else {
                     "Kebijakan Akses & Tier"
@@ -2838,115 +2850,136 @@ fn render_admin_settings(
                 this.admin_settings_confirm_discard = false;
             }),
             cx,
-        ))
-        .child(policy_row(
-            "adm-pol-sf",
-            "Stream — FREE",
-            d.stream_free == 1,
-            false,
-            Box::new(|this| {
-                this.admin_settings_draft.stream_free =
-                    if this.admin_settings_draft.stream_free == 1 {
-                        0
-                    } else {
-                        1
-                    };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
-        ))
-        .child(policy_row(
-            "adm-pol-sp",
-            "Stream — PRO",
-            d.stream_pro == 1,
-            false,
-            Box::new(|this| {
-                this.admin_settings_draft.stream_pro = if this.admin_settings_draft.stream_pro == 1
-                {
-                    0
-                } else {
-                    1
-                };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
-        ))
-        .child(policy_row(
-            "adm-pol-sv",
-            "Stream — PREMIUM",
-            d.stream_premium == 1,
-            false,
-            Box::new(|this| {
-                this.admin_settings_draft.stream_premium =
-                    if this.admin_settings_draft.stream_premium == 1 {
-                        0
-                    } else {
-                        1
-                    };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
-        ))
-        .child(policy_row(
-            "adm-pol-df",
-            "Download — FREE",
-            d.download_free == 1,
-            true,
-            Box::new(|this| {
-                this.admin_settings_draft.download_free =
-                    if this.admin_settings_draft.download_free == 1 {
-                        0
-                    } else {
-                        1
-                    };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
-        ))
-        .child(policy_row(
-            "adm-pol-dp",
-            "Download — PRO",
-            d.download_pro == 1,
-            true,
-            Box::new(|this| {
-                this.admin_settings_draft.download_pro =
-                    if this.admin_settings_draft.download_pro == 1 {
-                        0
-                    } else {
-                        1
-                    };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
-        ))
-        .child(policy_row(
-            "adm-pol-dv",
-            "Download — PREMIUM",
-            d.download_premium == 1,
-            true,
-            Box::new(|this| {
-                this.admin_settings_draft.download_premium =
-                    if this.admin_settings_draft.download_premium == 1 {
-                        0
-                    } else {
-                        1
-                    };
-                this.admin_settings_dirty = true;
-                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
-                this.admin_settings_confirm_discard = false;
-            }),
-            cx,
         ));
+    if dynamic_tiers {
+        policies = policies.child(
+            div()
+                .pt(px(6.0))
+                .text_size(px(11.0))
+                .text_color(p.soft)
+                .child(if en {
+                    "Stream and download permissions are managed per tier in the Custom Tiers section below."
+                } else {
+                    "Izin stream dan unduh dikelola per tier pada bagian Tier Kustom di bawah."
+                }),
+        );
+    } else {
+        policies = policies
+            .child(policy_row(
+                "adm-pol-sf",
+                "Stream — FREE",
+                d.stream_free == 1,
+                false,
+                Box::new(|this| {
+                    this.admin_settings_draft.stream_free =
+                        if this.admin_settings_draft.stream_free == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ))
+            .child(policy_row(
+                "adm-pol-sp",
+                "Stream — PRO",
+                d.stream_pro == 1,
+                false,
+                Box::new(|this| {
+                    this.admin_settings_draft.stream_pro =
+                        if this.admin_settings_draft.stream_pro == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ))
+            .child(policy_row(
+                "adm-pol-sv",
+                "Stream — PREMIUM",
+                d.stream_premium == 1,
+                false,
+                Box::new(|this| {
+                    this.admin_settings_draft.stream_premium =
+                        if this.admin_settings_draft.stream_premium == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ))
+            .child(policy_row(
+                "adm-pol-df",
+                "Download — FREE",
+                d.download_free == 1,
+                true,
+                Box::new(|this| {
+                    this.admin_settings_draft.download_free =
+                        if this.admin_settings_draft.download_free == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ))
+            .child(policy_row(
+                "adm-pol-dp",
+                "Download — PRO",
+                d.download_pro == 1,
+                true,
+                Box::new(|this| {
+                    this.admin_settings_draft.download_pro =
+                        if this.admin_settings_draft.download_pro == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ))
+            .child(policy_row(
+                "adm-pol-dv",
+                "Download — PREMIUM",
+                d.download_premium == 1,
+                true,
+                Box::new(|this| {
+                    this.admin_settings_draft.download_premium =
+                        if this.admin_settings_draft.download_premium == 1 {
+                            0
+                        } else {
+                            1
+                        };
+                    this.admin_settings_dirty = true;
+                    this.admin_settings_save_req_id =
+                        this.admin_settings_save_req_id.wrapping_add(1);
+                    this.admin_settings_confirm_discard = false;
+                }),
+                cx,
+            ));
+    }
 
     let cur_tpl_tab = app.admin_tpl_tab.as_str();
     let cur_tpl_unlimited = match cur_tpl_tab {
@@ -2982,7 +3015,7 @@ fn render_admin_settings(
         let mut grid = div().grid().grid_cols(3).gap(px(12.0));
         for t in tiers {
             let t_edit = t.clone();
-            let slug_del = t.slug.clone();
+            let t_del = t.clone();
             let is_def = t.is_default;
             let global_lbl = if en { "Global" } else { "Global" };
             grid = grid.child(
@@ -3107,7 +3140,10 @@ fn render_admin_settings(
                                         neu,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.admin_delete_tier(slug_del.clone());
+                                        this.admin_tier_delete_error.clear();
+                                        this.admin_modal_open_seq =
+                                            this.admin_modal_open_seq.wrapping_add(1);
+                                        this.admin_tier_delete_confirm = Some(t_del.clone());
                                         cx.notify();
                                     })),
                                 )
@@ -3536,21 +3572,41 @@ fn render_admin_modal_overlay(
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.0))
-                                .child(div().text_size(px(11.0)).text_color(p.soft).child("Slug"))
                                 .child(
-                                    div()
-                                        .when(is_edit, |el| el.opacity(0.6))
-                                        .child(text_input_box(
-                                            app,
-                                            "adm-tier-slug",
-                                            ActiveInput::AdminTierSlug,
-                                            "family",
-                                            false,
-                                            p,
-                                            neu,
-                                            cx,
-                                        )),
-                                ),
+                                    div().text_size(px(11.0)).text_color(p.soft).child(if is_edit {
+                                        if en {
+                                            "Slug (cannot be changed)"
+                                        } else {
+                                            "Slug (tidak dapat diubah)"
+                                        }
+                                    } else {
+                                        "Slug"
+                                    }),
+                                )
+                                .child(if is_edit {
+                                    recessed_box(p, neu)
+                                        .w_full()
+                                        .h(px(36.0))
+                                        .px(px(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.5))
+                                        .text_color(p.soft)
+                                        .child(app.admin_tier_slug.clone())
+                                        .into_any_element()
+                                } else {
+                                    text_input_box(
+                                        app,
+                                        "adm-tier-slug",
+                                        ActiveInput::AdminTierSlug,
+                                        "family",
+                                        false,
+                                        p,
+                                        neu,
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                }),
                         )
                         .child(
                             div()
@@ -3771,6 +3827,114 @@ fn render_admin_modal_overlay(
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.admin_submit_tier();
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+    } else if let Some(t) = app.admin_tier_delete_confirm.clone() {
+        let slug = t.slug.clone();
+        Some(
+            surface_card(p, neu)
+                .id("admin-modal-tier-delete")
+                .w(px(420.0))
+                .max_w_full()
+                .p(px(22.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.ink)
+                        .child(if en {
+                            "Delete Custom Tier?"
+                        } else {
+                            "Hapus Tier Kustom?"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(tier_badge_styled_sm(&t.slug, &t.name, &t.badge_color, p))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.soft)
+                                .child(format!("slug: {}", t.slug)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(if t.user_count > 0 { p.error } else { p.soft })
+                        .child(if t.user_count > 0 {
+                            if en {
+                                format!(
+                                    "{} account(s) currently use this tier. Reassign them before deleting.",
+                                    t.user_count
+                                )
+                            } else {
+                                format!(
+                                    "{} akun masih memakai tier ini. Pindahkan akun tersebut terlebih dahulu sebelum menghapus.",
+                                    t.user_count
+                                )
+                            }
+                        } else if en {
+                            "This action permanently removes the tier definition."
+                                .to_string()
+                        } else {
+                            "Tindakan ini akan menghapus definisi tier secara permanen."
+                                .to_string()
+                        }),
+                )
+                .when(!app.admin_tier_delete_error.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(10.0))
+                            .bg(p.error.opacity(0.12))
+                            .border_1()
+                            .border_color(p.error.opacity(0.4))
+                            .text_size(px(12.0))
+                            .text_color(p.error)
+                            .child(app.admin_tier_delete_error.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(
+                            secondary_btn(
+                                "adm-tier-del-cancel",
+                                if en { "Cancel" } else { "Batal" },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.admin_tier_delete_confirm = None;
+                                this.admin_tier_delete_error.clear();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            danger_btn(
+                                "adm-tier-del-confirm",
+                                if en { "Delete Tier" } else { "Hapus Tier" },
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.admin_delete_tier(slug.clone());
                                 cx.notify();
                             })),
                         ),
@@ -4071,6 +4235,14 @@ fn render_admin_modal_overlay(
                         "premium" => &s.tier_templates.premium,
                         _ => &s.tier_templates.free,
                     };
+                    let global_lbl = if en { "Global" } else { "Ikut global" };
+                    let byo_lbl = if tpl.byo_enabled {
+                        if en { "Active" } else { "Aktif" }
+                    } else if en {
+                        "Locked"
+                    } else {
+                        "Terkunci"
+                    };
                     div()
                         .p(px(12.0))
                         .rounded(px(12.0))
@@ -4082,8 +4254,45 @@ fn render_admin_modal_overlay(
                         .gap(px(8.0))
                         .text_size(px(11.5))
                         .text_color(p.soft)
-                        .child(format!("Vault: {} GB", tpl.vault_quota_gb))
-                        .child(format!("BYO R2: {}", if tpl.byo_enabled { "Aktif" } else { "Terkunci" }))
+                        .child(format!(
+                            "{}: {} GB",
+                            if en { "Vault Quota" } else { "Kuota Vault" },
+                            tpl.vault_quota_gb
+                        ))
+                        .child(format!("BYO R2: {byo_lbl}"))
+                        .child(format!(
+                            "{}: {} {}",
+                            if en { "Key validity" } else { "Umur key baru" },
+                            tpl.key_days,
+                            if en { "days" } else { "hari" }
+                        ))
+                        .child(format!(
+                            "{}: {}",
+                            if en { "Tracks/day" } else { "Track/hari" },
+                            if tpl.daily_tracks > 0 {
+                                tpl.daily_tracks.to_string()
+                            } else {
+                                global_lbl.to_string()
+                            }
+                        ))
+                        .child(format!(
+                            "{}: {}",
+                            if en { "Data/day" } else { "Data/hari" },
+                            if tpl.daily_mb > 0 {
+                                format!("{} MB", tpl.daily_mb)
+                            } else {
+                                global_lbl.to_string()
+                            }
+                        ))
+                        .child(format!(
+                            "{}: {}",
+                            if en { "Streams" } else { "Stream" },
+                            if tpl.slots > 0 {
+                                tpl.slots.to_string()
+                            } else {
+                                global_lbl.to_string()
+                            }
+                        ))
                 })
             };
             Some(
@@ -5289,6 +5498,10 @@ fn render_admin_modal_overlay(
                 cx.listener(|this, _, _, cx| {
                     this.admin_create_open = false;
                     this.admin_create_password.clear();
+                    this.admin_tier_modal_open = false;
+                    this.admin_tier_error.clear();
+                    this.admin_tier_delete_confirm = None;
+                    this.admin_tier_delete_error.clear();
                     this.admin_quota_user = None;
                     this.admin_reset_user = None;
                     this.admin_reset_password.clear();

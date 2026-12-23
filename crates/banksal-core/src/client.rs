@@ -2101,8 +2101,21 @@ impl BanksalClient {
         tier_templates: Option<&AdminTierTemplates>,
     ) -> Result<AdminSettingsResponse, ApiError> {
         let url = self.endpoint("/api/v1/settings")?;
+        let include_legacy = tier_templates.is_some();
         let payload = AdminSettingsPutRequest {
-            values: values.clone(),
+            durasi_maksimal_key: values.durasi_maksimal_key,
+            kuota_per_ip: values.kuota_per_ip,
+            kuota_maks_per_key: values.kuota_maks_per_key,
+            budget_harian: values.budget_harian,
+            stream_bersamaan: values.stream_bersamaan,
+            buat_key_per_jam: values.buat_key_per_jam,
+            allow_registration: values.allow_registration,
+            stream_free: include_legacy.then_some(values.stream_free),
+            stream_pro: include_legacy.then_some(values.stream_pro),
+            stream_premium: include_legacy.then_some(values.stream_premium),
+            download_free: include_legacy.then_some(values.download_free),
+            download_pro: include_legacy.then_some(values.download_pro),
+            download_premium: include_legacy.then_some(values.download_premium),
             tier_templates: tier_templates.cloned(),
         };
         self.send_json(Method::PUT, url, Some(&payload)).await

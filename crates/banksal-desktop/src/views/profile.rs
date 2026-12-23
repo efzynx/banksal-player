@@ -7,6 +7,7 @@ use gpui::{
 use crate::components::{
     avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, multiline_input_box, neu_pill,
     primary_btn, recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
+    tier_badge_styled,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
@@ -233,7 +234,12 @@ pub fn render_profile(
                         .items_center()
                         .justify_center()
                         .gap(px(8.0))
-                        .child(tier_badge(tier, p))
+                        .child(tier_badge_styled(
+                            tier,
+                            user.as_ref().map(|u| u.tier_name.as_str()).unwrap_or(""),
+                            user.as_ref().map(|u| u.tier_color.as_str()).unwrap_or(""),
+                            p,
+                        ))
                         .when(is_owner, |el| el.child(tier_badge("owner", p))),
                 ),
         )

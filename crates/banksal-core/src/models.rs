@@ -1185,8 +1185,25 @@ pub struct AdminTierTemplates {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AdminSettingsPutRequest {
-    #[serde(flatten)]
-    pub values: AdminSettingsValues,
+    pub durasi_maksimal_key: i32,
+    pub kuota_per_ip: i32,
+    pub kuota_maks_per_key: i32,
+    pub budget_harian: i32,
+    pub stream_bersamaan: i32,
+    pub buat_key_per_jam: i32,
+    pub allow_registration: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_free: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_pro: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_premium: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_free: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_pro: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_premium: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_templates: Option<AdminTierTemplates>,
 }
