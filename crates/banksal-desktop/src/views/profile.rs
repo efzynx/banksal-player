@@ -6,8 +6,7 @@ use gpui::{
 
 use crate::components::{
     avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, multiline_input_box, neu_pill,
-    primary_btn, recessed_box, secondary_btn, surface_card, text_input_box, tier_badge,
-    tier_badge_sm,
+    primary_btn, recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
@@ -1580,136 +1579,6 @@ fn render_listening_chart_card(
         )
 }
 
-pub fn render_account_unlock_bar(
-    app: &BanksalApp,
-    p: &Palette,
-    neu: bool,
-    cx: &mut Context<BanksalApp>,
-) -> Div {
-    let en = app.is_english();
-    if app.account_token.is_some() {
-        return surface_card(p, neu)
-            .p(px(14.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(icon("shield_star", px(16.0), p.vault))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child(if en {
-                                "Account editing unlocked (in memory, expires in 1 hour)."
-                            } else {
-                                "Edit akun terbuka (hanya di memori, kedaluwarsa 1 jam)."
-                            }),
-                    ),
-            )
-            .child(
-                secondary_btn(
-                    "account-lock-btn",
-                    if en { "Lock" } else { "Kunci" },
-                    false,
-                    p,
-                    neu,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.lock_account();
-                    cx.notify();
-                })),
-            );
-    }
-    surface_card(p, neu)
-        .p(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon("lock", px(16.0), p.accent))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.ink)
-                        .child(if en {
-                            "Unlock Account & Vault Editing"
-                        } else {
-                            "Buka Kunci Edit Akun & Vault"
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.soft)
-                .child(if en {
-                    "Enter your account password to temporarily enable profile, email, password, avatar, and Vault changes."
-                } else {
-                    "Masukkan kata sandi akun untuk membuka sementara perubahan profil, email, sandi, avatar, dan Vault."
-                }),
-        )
-        .when(!app.account_unlock_error.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.error)
-                    .child(app.account_unlock_error.clone()),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div().flex_1().child(text_input_box(
-                        app,
-                        "acct-unlock-pw",
-                        ActiveInput::AccountUnlockPassword,
-                        if en {
-                            "Current password"
-                        } else {
-                            "Kata sandi saat ini"
-                        },
-                        true,
-                        p,
-                        neu,
-                        cx,
-                    )),
-                )
-                .child(
-                    primary_btn(
-                        "acct-unlock-submit",
-                        if app.account_mutating {
-                            if en { "Unlocking…" } else { "Membuka…" }
-                        } else if en {
-                            "Unlock"
-                        } else {
-                            "Buka Kunci"
-                        },
-                        p,
-                        neu,
-                    )
-                    .when(app.account_mutating, |el| el.opacity(0.6))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.unlock_account();
-                        cx.notify();
-                    })),
-                ),
-        )
-}
-
 fn render_liner_edit(
     app: &BanksalApp,
     p: &Palette,
@@ -1878,7 +1747,6 @@ fn render_liner_edit(
                         }),
                 ),
         )
-        .child(render_account_unlock_bar(app, p, neu, cx))
         .child(photo_card)
         .child(
             div()

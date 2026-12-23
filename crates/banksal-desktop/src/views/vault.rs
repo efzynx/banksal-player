@@ -104,9 +104,6 @@ pub fn render_vault(
     );
 
     // ─── Top Card: Storage Quota + 2-Column Upload Dropzone (1:1 Image 14) ───
-    root = root.child(crate::views::profile::render_account_unlock_bar(
-        app, p, neu, cx,
-    ));
     let mut top_card = surface_card(p, neu)
         .flex_shrink_0()
         .p(px(20.0))

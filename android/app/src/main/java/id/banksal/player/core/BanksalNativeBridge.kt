@@ -81,9 +81,6 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeRemoveAccount(accountId: String): String
     @JvmStatic private external fun nativeGetProfileStats(): String
     @JvmStatic private external fun nativeGetProfile(): String
-    @JvmStatic private external fun nativeUnlockAccount(password: String): String
-    @JvmStatic private external fun nativeLockAccount(): String
-    @JvmStatic private external fun nativeIsAccountUnlocked(): String
     @JvmStatic private external fun nativeUpdateProfile(displayName: String, bio: String, email: String): String
     @JvmStatic private external fun nativeSetResolvedLocale(isEnglish: Boolean): String
     @JvmStatic private external fun nativeCheckUsername(username: String): String
@@ -327,9 +324,6 @@ object BanksalNativeBridge {
     }
 
     fun getProfile(): Result<UserProfile> = decode(nativeGetProfile())
-    fun unlockAccount(password: String): Result<Boolean> = decode(nativeUnlockAccount(password))
-    fun lockAccount(): Result<Boolean> = decode(nativeLockAccount())
-    fun isAccountUnlocked(): Result<Boolean> = decode(nativeIsAccountUnlocked())
     fun updateProfile(displayName: String, bio: String, email: String): Result<UserProfile> =
         decode(nativeUpdateProfile(displayName, bio, email))
     fun setResolvedLocale(isEnglish: Boolean): Result<Boolean> =

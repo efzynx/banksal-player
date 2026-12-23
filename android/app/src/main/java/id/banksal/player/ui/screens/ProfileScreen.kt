@@ -37,13 +37,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -166,8 +162,6 @@ fun ProfileScreen(
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit = {},
     onSaveProfile: (displayName: String, bio: String, email: String, currentPassword: String) -> Unit = { _, _, _, _ -> },
-    onUnlockAccount: (String) -> Unit = {},
-    onLockAccount: () -> Unit = {},
     onUsernameDraftChanged: (String) -> Unit = {},
     onChangeUsername: (username: String, currentPassword: String) -> Unit = { _, _ -> },
     onSendEmailVerification: (email: String, currentPassword: String) -> Unit = { _, _ -> },
@@ -493,8 +487,6 @@ fun ProfileScreen(
                         state = state,
                         profile = profile,
                         isEn = isEn,
-                        onUnlockAccount = onUnlockAccount,
-                        onLockAccount = onLockAccount,
                         onPickAvatar = onPickAvatar,
                         onDeleteAvatar = onDeleteAvatar,
                         onSaveProfile = onSaveProfile,
@@ -732,8 +724,6 @@ fun ProfileScreen(
                         state = state,
                         isEn = isEn,
                         quotaRatio = quotaRatio,
-                        onUnlockAccount = onUnlockAccount,
-                        onLockAccount = onLockAccount,
                         onPickVaultFiles = onPickVaultFiles,
                         onDismissUpload = onDismissUpload,
                         onRetryUpload = onRetryUpload,
@@ -867,191 +857,10 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun AccountUnlockCard(
-    state: MainUiState,
-    isEn: Boolean,
-    onUnlockAccount: (String) -> Unit,
-    onLockAccount: () -> Unit,
-) {
-    val c = BanksalTheme.colors
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.accountUnlocked) {
-        if (state.accountUnlocked) {
-            password = ""
-            showPassword = false
-        }
-    }
-
-    if (state.accountUnlocked) {
-        BanksalCard(
-            modifier = Modifier.fillMaxWidth(),
-            radius = 18.dp,
-            borderColor = c.vault.copy(alpha = 0.45f),
-            backgroundColor = c.vault.copy(alpha = 0.08f),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LockOpen,
-                    contentDescription = null,
-                    tint = c.vault,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (isEn) {
-                        "Account editing unlocked (in memory, expires in 1 hour)."
-                    } else {
-                        "Edit akun terbuka (hanya di memori, kedaluwarsa 1 jam)."
-                    },
-                    color = c.ink,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = onLockAccount,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (isEn) "Lock" else "Kunci",
-                        color = c.ink,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-        return
-    }
-
-    BanksalCard(
-        modifier = Modifier.fillMaxWidth(),
-        radius = 18.dp,
-        borderColor = c.accentBorder,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (isEn) "Unlock Account & Vault Editing" else "Buka Kunci Edit Akun & Vault",
-                    color = c.ink,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-            }
-            Text(
-                text = if (isEn) {
-                    "Enter your account password to temporarily enable profile, email, password, avatar, and Vault changes."
-                } else {
-                    "Masukkan kata sandi akun untuk membuka sementara perubahan profil, email, sandi, avatar, dan Vault."
-                },
-                color = c.soft,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-            )
-            if (state.accountUnlockError.isNotBlank()) {
-                Text(
-                    text = state.accountUnlockError,
-                    color = c.error,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            OutlinedTextField(
-                value = password,
-                onValueChange = { if (it.length <= 128) password = it },
-                label = { Text(if (isEn) "Current password" else "Kata sandi saat ini") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showPassword) {
-                                if (isEn) "Hide password" else "Sembunyikan sandi"
-                            } else {
-                                if (isEn) "Show password" else "Tampilkan sandi"
-                            },
-                            tint = c.soft,
-                        )
-                    }
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.borderSolid,
-                    focusedTextColor = c.ink,
-                    unfocusedTextColor = c.ink,
-                    focusedLabelColor = c.accent,
-                    unfocusedLabelColor = c.soft,
-                    cursorColor = c.accent,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = { onUnlockAccount(password) },
-                enabled = !state.accountUnlockBusy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = c.primary,
-                    contentColor = c.onPrimary,
-                ),
-            ) {
-                if (state.accountUnlockBusy) {
-                    CircularProgressIndicator(
-                        color = c.onPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = if (state.accountUnlockBusy) {
-                        if (isEn) "Unlocking..." else "Membuka..."
-                    } else if (isEn) {
-                        "Unlock"
-                    } else {
-                        "Buka Kunci"
-                    },
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun EditProfileContent(
     state: MainUiState,
     profile: UserProfile?,
     isEn: Boolean,
-    onUnlockAccount: (String) -> Unit,
-    onLockAccount: () -> Unit,
     onPickAvatar: () -> Unit,
     onDeleteAvatar: () -> Unit,
     onSaveProfile: (String, String, String, String) -> Unit,
@@ -1101,15 +910,6 @@ private fun EditProfileContent(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item(key = "edit_account_unlock_card") {
-            AccountUnlockCard(
-                state = state,
-                isEn = isEn,
-                onUnlockAccount = onUnlockAccount,
-                onLockAccount = onLockAccount,
-            )
-        }
-
         item(key = "edit_avatar_card") {
             BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                 Row(
@@ -1726,8 +1526,6 @@ private fun VaultManagerContent(
     state: MainUiState,
     isEn: Boolean,
     quotaRatio: Float,
-    onUnlockAccount: (String) -> Unit,
-    onLockAccount: () -> Unit,
     onPickVaultFiles: () -> Unit,
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
@@ -1765,15 +1563,6 @@ private fun VaultManagerContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "vault_account_unlock_card") {
-            AccountUnlockCard(
-                state = state,
-                isEn = isEn,
-                onUnlockAccount = onUnlockAccount,
-                onLockAccount = onLockAccount,
-            )
-        }
-
         item(key = "vault_quota_card") {
             BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                 Column(

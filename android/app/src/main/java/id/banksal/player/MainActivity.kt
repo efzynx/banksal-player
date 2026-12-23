@@ -1116,8 +1116,6 @@ private fun BanksalRootApp(
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
                 onSaveProfile = vm::saveProfile,
-                onUnlockAccount = vm::unlockAccount,
-                onLockAccount = vm::lockAccount,
                 onUsernameDraftChanged = vm::onUsernameDraftChanged,
                 onChangeUsername = vm::changeUsername,
                 onSendEmailVerification = vm::sendEmailVerification,
