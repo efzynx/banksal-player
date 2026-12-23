@@ -134,8 +134,11 @@ pub fn render_admin(
                 .child(
                     icon_btn("admin-refresh", "refresh", 36.0, false, p, neu).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.admin_settings_dirty = false;
-                            this.load_admin_all();
+                            if this.admin_settings_dirty {
+                                this.admin_settings_confirm_discard = true;
+                            } else {
+                                this.load_admin_all();
+                            }
                             cx.notify();
                         }),
                     ),
@@ -232,6 +235,63 @@ pub fn render_admin(
                 .gap(px(16.0))
                 .child(header)
                 .child(div().flex().child(tab_bar))
+                .when(app.admin_settings_confirm_discard, |el| {
+                    el.child(
+                        surface_card(p, neu)
+                            .p(px(12.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.ink)
+                                    .child(if en {
+                                        "You have unsaved settings changes. Discard them and refresh?"
+                                    } else {
+                                        "Ada perubahan setelan yang belum disimpan. Buang dan muat ulang?"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        secondary_btn(
+                                            "admin-discard-keep",
+                                            if en { "Keep Editing" } else { "Lanjutkan Edit" },
+                                            false,
+                                            p,
+                                            neu,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.admin_settings_confirm_discard = false;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        danger_btn(
+                                            "admin-discard-confirm",
+                                            if en {
+                                                "Discard & Refresh"
+                                            } else {
+                                                "Buang & Muat Ulang"
+                                            },
+                                            p,
+                                            neu,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.admin_settings_dirty = false;
+                                            this.admin_settings_confirm_discard = false;
+                                            this.load_admin_all();
+                                            cx.notify();
+                                        })),
+                                    ),
+                            ),
+                    )
+                })
                 .when(!app.admin_error.is_empty(), |el| {
                     el.child(
                         div()
@@ -378,7 +438,7 @@ fn render_admin_unlock(
                 .child(
                     primary_btn(
                         "admin-unlock-submit",
-                        if app.admin_busy {
+                        if app.admin_mutating {
                             if en { "Verifying…" } else { "Memverifikasi…" }
                         } else if en {
                             "Unlock Admin"
@@ -389,7 +449,7 @@ fn render_admin_unlock(
                         neu,
                     )
                     .w_full()
-                    .when(app.admin_busy, |el| el.opacity(0.6))
+                    .when(app.admin_mutating, |el| el.opacity(0.6))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.unlock_admin();
                         cx.notify();
@@ -698,6 +758,7 @@ fn render_admin_users(
                     this.admin_quota_gb = format_quota_gb(u_quota.storage_quota_bytes);
                     this.admin_quota_byo = u_quota.byo_storage_enabled;
                     this.admin_quota_error.clear();
+                    this.admin_modal_open_seq = this.admin_modal_open_seq.wrapping_add(1);
                     this.admin_quota_user = Some(u_quota.clone());
                     cx.notify();
                 })),
@@ -715,7 +776,9 @@ fn render_admin_users(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.admin_reset_password.clear();
                     this.admin_reset_error.clear();
+                    this.admin_modal_open_seq = this.admin_modal_open_seq.wrapping_add(1);
                     this.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
+                    this.revealed_until.remove(&ActiveInput::AdminResetPassword);
                     this.admin_reset_user = Some(u_reset.clone());
                     cx.notify();
                 })),
@@ -732,6 +795,7 @@ fn render_admin_users(
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.admin_disable_error.clear();
+                        this.admin_modal_open_seq = this.admin_modal_open_seq.wrapping_add(1);
                         this.admin_disable_user = Some(u_disable.clone());
                         cx.notify();
                     })),
@@ -748,6 +812,7 @@ fn render_admin_users(
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.admin_delete_error.clear();
+                    this.admin_modal_open_seq = this.admin_modal_open_seq.wrapping_add(1);
                     this.admin_delete_user = Some(u_delete.clone());
                     cx.notify();
                 })),
@@ -926,7 +991,9 @@ fn render_admin_users(
                                 this.admin_create_role = "member".into();
                                 this.admin_create_password.clear();
                                 this.admin_create_error.clear();
+                                this.admin_modal_open_seq = this.admin_modal_open_seq.wrapping_add(1);
                                 this.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
+                                this.revealed_until.remove(&ActiveInput::AdminCreatePassword);
                                 this.admin_create_open = true;
                                 cx.notify();
                             })),
@@ -1110,6 +1177,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1125,6 +1195,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1140,6 +1213,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1155,6 +1231,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1170,6 +1249,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1185,6 +1267,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ))
@@ -1200,6 +1285,9 @@ fn render_admin_settings(
                     } else {
                         1
                     };
+                this.admin_settings_dirty = true;
+                this.admin_settings_save_req_id = this.admin_settings_save_req_id.wrapping_add(1);
+                this.admin_settings_confirm_discard = false;
             }),
             cx,
         ));
@@ -1208,7 +1296,7 @@ fn render_admin_settings(
         div().flex().justify_end().pt(px(4.0)).child(
             primary_btn(
                 "admin-settings-save",
-                if app.admin_busy {
+                if app.admin_mutating {
                     if en { "Saving…" } else { "Menyimpan…" }
                 } else if en {
                     "Save Settings"
@@ -1218,7 +1306,7 @@ fn render_admin_settings(
                 p,
                 neu,
             )
-            .when(app.admin_busy, |el| el.opacity(0.6))
+            .when(app.admin_mutating, |el| el.opacity(0.6))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.admin_submit_settings();
                 cx.notify();
@@ -1337,6 +1425,7 @@ fn render_admin_modal_overlay(
                                 this.admin_create_open = false;
                                 this.admin_create_password.clear();
                                 this.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
+                                this.revealed_until.remove(&ActiveInput::AdminCreatePassword);
                                 cx.notify();
                             })),
                         )
@@ -1550,6 +1639,7 @@ fn render_admin_modal_overlay(
                                 this.admin_reset_user = None;
                                 this.admin_reset_password.clear();
                                 this.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
+                                this.revealed_until.remove(&ActiveInput::AdminResetPassword);
                                 cx.notify();
                             })),
                         )
@@ -1765,6 +1855,8 @@ fn render_admin_modal_overlay(
                     this.admin_delete_error.clear();
                     this.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
                     this.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
+                    this.revealed_until.remove(&ActiveInput::AdminCreatePassword);
+                    this.revealed_until.remove(&ActiveInput::AdminResetPassword);
                     cx.notify();
                 }),
             )

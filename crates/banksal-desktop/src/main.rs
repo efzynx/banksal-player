@@ -173,6 +173,7 @@ impl Render for BanksalApp {
                         this.active_input = None;
                         this.input_anchor = None;
                         this.input_dragging = false;
+                        this.clear_revealed_passwords();
                         changed = true;
                     }
                     if changed {

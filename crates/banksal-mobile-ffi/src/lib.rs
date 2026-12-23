@@ -2451,6 +2451,12 @@ pub fn op_remove_account(account_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let target_creds = core
+        .store
+        .list_accounts()
+        .ok()
+        .and_then(|list| list.into_iter().find(|a| a.id == account_id))
+        .map(|a| (a.server_url, a.token));
     let is_removing_active = core
         .account
         .lock()
@@ -2467,6 +2473,16 @@ pub fn op_remove_account(account_id: &str) -> String {
     let _ = core.audio.clear_stream_cache_for_account(account_id);
     if let Err(e) = core.store.remove_account(account_id) {
         return err_json(e.to_string());
+    }
+    if let Some((server_url, token)) = target_creds {
+        if !server_url.trim().is_empty() && !token.trim().is_empty() {
+            if let Ok(cli) = BanksalClient::new(&server_url, Some(token)) {
+                core.rt.spawn(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), cli.logout())
+                        .await;
+                });
+            }
+        }
     }
     let remaining = core.store.list_accounts().unwrap_or_default();
     ok_json(remaining)
