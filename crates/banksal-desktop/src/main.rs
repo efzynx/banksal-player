@@ -88,6 +88,7 @@ impl Render for BanksalApp {
             Route::Offline => views::offline::render_offline(self, &p, neu, cx),
             Route::Player => views::player::render_player(self, &p, neu, cx),
             Route::Settings => views::settings::render_settings(self, &p, neu, cx),
+            Route::Admin => views::admin::render_admin(self, &p, neu, cx),
             Route::Profile => views::profile::render_profile(self, &p, neu, cx),
             Route::Login => views::login::render_login(self, &p, neu, cx),
         };
@@ -172,6 +173,7 @@ impl Render for BanksalApp {
                         this.active_input = None;
                         this.input_anchor = None;
                         this.input_dragging = false;
+                        this.clear_revealed_passwords();
                         changed = true;
                     }
                     if changed {
@@ -212,18 +214,7 @@ impl Render for BanksalApp {
                 } else if this.input_dragging {
                     if ev.pressed_button == Some(MouseButton::Left) {
                         if let Some(field) = this.active_input {
-                            let masked = matches!(
-                                field,
-                                ActiveInput::LoginPassword
-                                    | ActiveInput::LoginToken
-                                    | ActiveInput::ProfileUsernamePassword
-                                    | ActiveInput::ProfileEmailPassword
-                                    | ActiveInput::PasswordCurrent
-                                    | ActiveInput::PasswordNew
-                                    | ActiveInput::PasswordConfirm
-                                    | ActiveInput::ResetNewPassword
-                                    | ActiveInput::ResetConfirmPassword
-                            );
+                            let masked = this.is_input_masked(field);
                             if field == ActiveInput::ProfileBio {
                                 this.update_multiline_pointer(
                                     field,
@@ -311,6 +302,7 @@ fn main() {
                             let ent = h.0.clone();
                             ent.update(cx, |this, _| {
                                 this.persist_playback_session();
+                                this.revoke_admin_token_sync_for_quit();
                                 this.audio.stop_and_release_sync();
                             });
                         }

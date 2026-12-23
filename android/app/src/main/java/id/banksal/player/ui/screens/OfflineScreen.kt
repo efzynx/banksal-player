@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,6 +155,9 @@ fun OfflineScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -168,11 +172,13 @@ fun OfflineScreen(
                         color = c.soft,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                     )
                     Text(
                         text = str.offlineEmptySubtitle,
                         color = c.placeholder,
                         fontSize = 11.5.sp,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -287,7 +293,7 @@ fun OfflineScreen(
                                 }
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = if (isIndonesian) "Hapus cache" else "Remove cache",
+                                    contentDescription = if (isIndonesian) "Hapus unduhan" else "Remove download",
                                     tint = c.soft,
                                     modifier = Modifier
                                         .size(22.dp)

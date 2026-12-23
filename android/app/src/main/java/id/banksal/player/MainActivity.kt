@@ -1155,17 +1155,30 @@ private fun BanksalRootApp(
         // ── Track Metadata Inspector Modal ──────────────────────────────────
         val inspected = state.inspectedTrack
         if (inspected != null) {
+            val isOwnVault = state.vaultTracks.any { it.id == inspected.id }
+            val ownUsername = state.profileUser?.username?.takeIf { it.isNotBlank() }
+                ?: state.account?.username.orEmpty()
             TrackMetadataDialog(
                 track = inspected,
                 coverPath = state.coverPaths[inspected.coverHash],
                 localFilePath = state.inspectedLocalPath,
                 isCached = state.cachedTrackIds.contains(inspected.id),
                 canDownload = state.userCanDownload,
+                isOwnVault = isOwnVault,
+                ownUsername = ownUsername,
                 onDismiss = vm::dismissInspectTrack,
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },
-                onEditVaultMetadata = { ti, ar, al, no -> vm.updateVaultTrackMetadata(inspected, ti, ar, al, no) },
-                onDeleteVaultTrack = { vm.deleteVaultTrack(inspected, deleteFile = true) },
+                onEditVaultMetadata = if (isOwnVault) {
+                    { ti, ar, al, no -> vm.updateVaultTrackMetadata(inspected, ti, ar, al, no) }
+                } else {
+                    null
+                },
+                onDeleteVaultTrack = if (isOwnVault) {
+                    { vm.deleteVaultTrack(inspected, deleteFile = true) }
+                } else {
+                    null
+                },
             )
         }
 

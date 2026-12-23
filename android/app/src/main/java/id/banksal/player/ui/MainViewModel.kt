@@ -22,6 +22,7 @@ import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
 import id.banksal.player.core.DacDeviceInfo
 import id.banksal.player.core.DetectedOutputRoute
+import id.banksal.player.core.DownloadDenial
 import id.banksal.player.core.LyricLine
 import id.banksal.player.core.OutputDeviceProfile
 import id.banksal.player.core.PlayerStatePayload
@@ -2934,7 +2935,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun downloadBlockedMessage(track: PlayerTrack): String {
         val str = uiStrings()
-        return if (track.isStreamOnly || !track.downloadAllowed) str.downloadStreamOnlyMsg else str.downloadNotAllowedMsg
+        return when (track.downloadDenial(_ui.value.userCanDownload)) {
+            DownloadDenial.OWNER_STREAM_ONLY -> str.downloadStreamOnlyMsg
+            else -> str.downloadNotAllowedMsg
+        }
     }
 
     fun downloadTracksOfflineBatch(tracks: List<PlayerTrack>) {
@@ -2949,7 +2953,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val (blocked, toQueue) = candidates.partition { !canDownloadTrack(it) }
         if (toQueue.isEmpty()) {
             val msg = when {
-                blocked.isEmpty() -> if (str.isIndonesian) "Semua lagu sudah tersimpan offline." else "All tracks are already cached offline."
+                blocked.isEmpty() -> if (str.isIndonesian) "Semua lagu sudah diunduh offline." else "All tracks are already downloaded offline."
                 blocked.size == 1 -> if (!_ui.value.userCanDownload) str.downloadNotAllowedMsg else downloadBlockedMessage(blocked[0])
                 !_ui.value.userCanDownload -> str.downloadNotAllowedMsg
                 else -> str.downloadSkippedBatchMsg(blocked.size)
@@ -3172,12 +3176,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 OfflineMusicStorage.deletePublicMusicEntry(getApplication(), p)
             }
             bridge.clearCache().onSuccess { off ->
+                val str = uiStrings()
                 _ui.update {
                     it.copy(
                         offlineEntries = off.entries,
                         offlineTotalBytes = off.totalBytes,
                         cacheDir = off.cacheDir,
-                        statusMessage = "Seluruh cache offline telah dibersihkan.",
+                        statusMessage = if (str.isIndonesian) {
+                            "Seluruh unduhan offline telah dihapus."
+                        } else {
+                            "All offline downloads have been deleted."
+                        },
                     )
                 }
             }

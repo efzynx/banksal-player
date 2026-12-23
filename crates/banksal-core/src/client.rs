@@ -12,13 +12,14 @@ use thiserror::Error;
 use url::Url;
 
 use crate::models::{
-    AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, EmailRequestResponse,
-    FavoritesResponse, HistoryResponse, LyricsResponse, PasswordCodeResponse,
-    PasswordResetRequestResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
-    PlaylistSummary, PlaylistsResponse, ProfileResponse, ProfileStatsResponse,
-    ProfileUpdateResponse, SessionResponse, StreamResponse, TokenCreatedResponse, TracksPage,
-    UserInfo, UsernameCheckResponse, VaultDeleteResponse, VaultQuota,
-    VaultVisibilityUpdateResponse,
+    AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse, AdminUserDetail,
+    AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage, ApiErrorBody,
+    ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse, LyricsResponse,
+    PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
+    PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
+    ProfileStatsResponse, ProfileUpdateResponse, SessionResponse, StreamResponse,
+    TokenCreatedResponse, TracksPage, UserInfo, UsernameCheckResponse, VaultDeleteResponse,
+    VaultQuota, VaultVisibilityUpdateResponse,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -38,6 +39,11 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// Melaporkan apakah error berasal dari HTTP 401 (sesi/token tidak valid atau dicabut).
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, ApiError::Http { status, .. } if *status == StatusCode::UNAUTHORIZED)
+    }
+
     /// Pesan ramah pengguna tanpa kode HTTP mentah, mengikuti bahasa aktif (`en`).
     pub fn user_message(&self, en: bool) -> String {
         match self {
@@ -234,6 +240,13 @@ impl ApiError {
                             "You don't have permission to do that."
                         } else {
                             "Anda tidak memiliki izin untuk melakukan ini."
+                        }
+                    }
+                    "insufficient scope" => {
+                        if en {
+                            "This session token doesn't have admin permission. Unlock Admin with your password first."
+                        } else {
+                            "Token sesi ini belum memiliki izin admin. Buka akses Admin dengan kata sandi terlebih dahulu."
                         }
                     }
                     "not found" => {
@@ -1841,6 +1854,153 @@ impl BanksalClient {
         }
 
         Ok(buf)
+    }
+    /// Menerbitkan token `admin`-scoped sementara (hanya owner, wajib password step-up).
+    pub async fn mint_admin_token(
+        &self,
+        device_name: &str,
+        password: &str,
+    ) -> Result<TokenCreatedResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            name: &'a str,
+            scopes: &'a str,
+            password: &'a str,
+        }
+        let url = self.endpoint("/api/v1/me/tokens")?;
+        self.send_json(
+            Method::POST,
+            url,
+            Some(&Body {
+                name: device_name,
+                scopes: "admin",
+                password,
+            }),
+        )
+        .await
+    }
+
+    pub async fn admin_stats(&self) -> Result<AdminStatsResponse, ApiError> {
+        let url = self.endpoint("/api/v1/stats")?;
+        self.send_json::<AdminStatsResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_list_users(&self) -> Result<AdminUsersResponse, ApiError> {
+        let url = self.endpoint("/api/v1/users")?;
+        self.send_json::<AdminUsersResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_create_user(
+        &self,
+        username: &str,
+        display: Option<&str>,
+        role: &str,
+        password: &str,
+    ) -> Result<AdminUserDetail, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            username: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            display: Option<&'a str>,
+            role: &'a str,
+            password: &'a str,
+        }
+        let url = self.endpoint("/api/v1/users")?;
+        let env: AdminUserEnvelope = self
+            .send_json(
+                Method::POST,
+                url,
+                Some(&Body {
+                    username: username.trim(),
+                    display: display.map(str::trim).filter(|s| !s.is_empty()),
+                    role: role.trim(),
+                    password,
+                }),
+            )
+            .await?;
+        Ok(env.user)
+    }
+
+    pub async fn admin_patch_user_quota(
+        &self,
+        user_id: i64,
+        tier: &str,
+        storage_quota_gb: f64,
+        byo_storage_enabled: bool,
+    ) -> Result<AdminUserDetail, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            tier: &'a str,
+            storage_quota_gb: f64,
+            byo_storage_enabled: bool,
+        }
+        let url = self.endpoint(&format!("/api/v1/users/{user_id}/quota"))?;
+        let env: AdminUserEnvelope = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    tier: tier.trim(),
+                    storage_quota_gb,
+                    byo_storage_enabled,
+                }),
+            )
+            .await?;
+        Ok(env.user)
+    }
+
+    pub async fn admin_disable_user(&self, user_id: i64) -> Result<AdminUserDetail, ApiError> {
+        #[derive(Serialize)]
+        struct Body {
+            disabled: bool,
+        }
+        let url = self.endpoint(&format!("/api/v1/users/{user_id}"))?;
+        let env: AdminUserEnvelope = self
+            .send_json(Method::PATCH, url, Some(&Body { disabled: true }))
+            .await?;
+        Ok(env.user)
+    }
+
+    pub async fn admin_delete_user(&self, user_id: i64) -> Result<(), ApiError> {
+        let url = self.endpoint(&format!("/api/v1/users/{user_id}"))?;
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub async fn admin_reset_user_password(
+        &self,
+        user_id: i64,
+        password: &str,
+    ) -> Result<AdminUserDetail, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            password: &'a str,
+        }
+        let url = self.endpoint(&format!("/api/v1/users/{user_id}"))?;
+        let env: AdminUserEnvelope = self
+            .send_json(Method::PATCH, url, Some(&Body { password }))
+            .await?;
+        Ok(env.user)
+    }
+
+    pub async fn admin_get_settings(&self) -> Result<AdminSettingsResponse, ApiError> {
+        let url = self.endpoint("/api/v1/settings")?;
+        self.send_json::<AdminSettingsResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_put_settings(
+        &self,
+        values: &AdminSettingsValues,
+    ) -> Result<AdminSettingsResponse, ApiError> {
+        let url = self.endpoint("/api/v1/settings")?;
+        self.send_json(Method::PUT, url, Some(values)).await
     }
 }
 

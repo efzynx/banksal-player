@@ -15,10 +15,11 @@ use banksal_core::lyrics::{
     fetch_word_synced_lyrics, has_word_timing, lyrics_duration_plausible, lyrics_text_compatible,
 };
 use banksal_core::{
-    normalize_tier, AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot,
-    BanksalClient, DacDeviceInfo, HistoryItem, ListeningChartPoint, LocalStore, LyricLine,
-    PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary, ProfileStatsResponse,
-    SavedAccount, ThemeMode, UserInfo, VaultQuota,
+    normalize_tier, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
+    AdminUserDetail, AdminUsersResponse, AlbumSummary, AppSettings, AudioEngine, AudioInput,
+    AudioSnapshot, BanksalClient, DacDeviceInfo, HistoryItem, ListeningChartPoint, LocalStore,
+    LyricLine, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary,
+    ProfileStatsResponse, SavedAccount, ThemeMode, UserInfo, VaultQuota,
 };
 use gpui::{
     point, px, Bounds, ClipboardItem, Context, KeystrokeEvent, Pixels, RenderImage, ScrollHandle,
@@ -86,6 +87,7 @@ pub enum Route {
     Offline,
     Player,
     Settings,
+    Admin,
     Profile,
     Login,
 }
@@ -101,6 +103,7 @@ impl Route {
             Route::Offline => "Offline",
             Route::Player => if en { "Now Playing" } else { "Pemutar" },
             Route::Settings => if en { "Settings" } else { "Setelan" },
+            Route::Admin => "Admin",
             Route::Profile => if en { "Profile" } else { "Profil" },
             Route::Login => if en { "Sign In" } else { "Masuk" },
         }
@@ -139,6 +142,18 @@ pub enum ActiveInput {
     ResetCode,
     ResetNewPassword,
     ResetConfirmPassword,
+    AdminUnlockPassword,
+    AdminCreateUsername,
+    AdminCreateDisplay,
+    AdminCreatePassword,
+    AdminQuotaGb,
+    AdminResetPassword,
+    AdminSetDurasi,
+    AdminSetKuotaIp,
+    AdminSetKuotaKey,
+    AdminSetBudget,
+    AdminSetConcurrent,
+    AdminSetRate,
     TurntableScaleInput,
     PlayerTextScaleInput,
     LyricGlowInput,
@@ -318,6 +333,47 @@ pub enum BgEvent {
         next_mode: &'static str,
         info: String,
         error: String,
+    },
+    AdminUnlocked {
+        gen: u64,
+        server_url: String,
+        token: String,
+        toast: String,
+    },
+    AdminUnlockFailed {
+        gen: u64,
+        error: String,
+    },
+    AdminStatsLoaded {
+        gen: u64,
+        req_id: u64,
+        stats: AdminStatsResponse,
+    },
+    AdminUsersLoaded {
+        gen: u64,
+        req_id: u64,
+        users: AdminUsersResponse,
+    },
+    AdminSettingsLoaded {
+        gen: u64,
+        req_id: u64,
+        settings: AdminSettingsResponse,
+    },
+    AdminActionDone {
+        gen: u64,
+        req_id: u64,
+        target_user_id: i64,
+        toast: String,
+        reload_users: bool,
+        close_modal: &'static str,
+    },
+    AdminActionFailed {
+        gen: u64,
+        req_id: u64,
+        target_user_id: i64,
+        target: &'static str,
+        error: String,
+        lock_if_unauth: bool,
     },
     Toast(String),
     PlaybackError(String),
@@ -589,6 +645,55 @@ pub struct BanksalApp {
     pub last_tray_bg_playback: bool,
     pub last_media_status: PlaybackStatus,
     pub last_media_track_id: String,
+    pub revealed_inputs: HashSet<ActiveInput>,
+    pub revealed_until: HashMap<ActiveInput, Instant>,
+    pub last_active_input: Option<ActiveInput>,
+    // Admin / Owner State (token admin disimpan hanya di memori, dicabut saat lock/logout/quit)
+    pub admin_token: Option<String>,
+    pub admin_tab: String, // "overview" | "users" | "settings"
+    pub admin_loading_count: u32,
+    pub admin_mutating: bool,
+    pub admin_modal_open_seq: u64,
+    pub admin_error: String,
+    pub admin_unlock_password: String,
+    pub admin_stats: Option<AdminStatsResponse>,
+    pub admin_users: Option<AdminUsersResponse>,
+    pub admin_settings: Option<AdminSettingsResponse>,
+    pub admin_settings_draft: AdminSettingsValues,
+    pub admin_set_durasi: String,
+    pub admin_set_kuota_ip: String,
+    pub admin_set_kuota_key: String,
+    pub admin_set_budget: String,
+    pub admin_set_concurrent: String,
+    pub admin_set_rate: String,
+    pub admin_create_open: bool,
+    pub admin_create_username: String,
+    pub admin_create_display: String,
+    pub admin_create_role: String,
+    pub admin_create_password: String,
+    pub admin_create_error: String,
+    pub admin_quota_user: Option<AdminUserDetail>,
+    pub admin_quota_tier: String,
+    pub admin_quota_gb: String,
+    pub admin_quota_byo: bool,
+    pub admin_quota_error: String,
+    pub admin_reset_user: Option<AdminUserDetail>,
+    pub admin_reset_password: String,
+    pub admin_reset_error: String,
+    pub admin_disable_user: Option<AdminUserDetail>,
+    pub admin_disable_error: String,
+    pub admin_delete_user: Option<AdminUserDetail>,
+    pub admin_delete_error: String,
+    pub admin_settings_dirty: bool,
+    pub admin_settings_confirm_discard: bool,
+    pub admin_settings_save_req_id: u64,
+    pub admin_stats_req_id: u64,
+    pub admin_users_req_id: u64,
+    pub admin_settings_req_id: u64,
+    pub admin_create_req_id: u64,
+    pub admin_unlock_handles: Vec<tokio::task::JoinHandle<()>>,
+    pub admin_gen: Arc<AtomicU64>,
+    pub quitting: Arc<AtomicBool>,
     pub tick_counter: u64,
     pub should_quit: bool,
 }
@@ -959,6 +1064,54 @@ impl BanksalApp {
             last_tray_bg_playback: init_bg_playback,
             last_media_status: PlaybackStatus::Stopped,
             last_media_track_id: String::new(),
+            revealed_inputs: HashSet::new(),
+            revealed_until: HashMap::new(),
+            last_active_input: None,
+            admin_token: None,
+            admin_tab: "overview".to_string(),
+            admin_loading_count: 0,
+            admin_mutating: false,
+            admin_modal_open_seq: 0,
+            admin_error: String::new(),
+            admin_unlock_password: String::new(),
+            admin_stats: None,
+            admin_users: None,
+            admin_settings: None,
+            admin_settings_draft: AdminSettingsValues::default(),
+            admin_set_durasi: String::new(),
+            admin_set_kuota_ip: String::new(),
+            admin_set_kuota_key: String::new(),
+            admin_set_budget: String::new(),
+            admin_set_concurrent: String::new(),
+            admin_set_rate: String::new(),
+            admin_create_open: false,
+            admin_create_username: String::new(),
+            admin_create_display: String::new(),
+            admin_create_role: "member".to_string(),
+            admin_create_password: String::new(),
+            admin_create_error: String::new(),
+            admin_quota_user: None,
+            admin_quota_tier: "free".to_string(),
+            admin_quota_gb: "1".to_string(),
+            admin_quota_byo: false,
+            admin_quota_error: String::new(),
+            admin_reset_user: None,
+            admin_reset_password: String::new(),
+            admin_reset_error: String::new(),
+            admin_disable_user: None,
+            admin_disable_error: String::new(),
+            admin_delete_user: None,
+            admin_delete_error: String::new(),
+            admin_settings_dirty: false,
+            admin_settings_confirm_discard: false,
+            admin_settings_save_req_id: 0,
+            admin_stats_req_id: 0,
+            admin_users_req_id: 0,
+            admin_settings_req_id: 0,
+            admin_create_req_id: 0,
+            admin_unlock_handles: Vec::new(),
+            admin_gen: Arc::new(AtomicU64::new(0)),
+            quitting: Arc::new(AtomicBool::new(false)),
             tick_counter: 0,
             should_quit: false,
         };
@@ -1251,6 +1404,7 @@ impl BanksalApp {
         }
         self.route = target;
         self.active_input = None;
+        self.clear_revealed_passwords();
         self.hovered_album_key = None;
         self.album_hover_t.clear();
         if target == Route::Settings {
@@ -1751,6 +1905,748 @@ impl BanksalApp {
         self.avatar_path = None;
         self.avatar_busy = false;
         self.user_can_download = true;
+        self.clear_revealed_passwords();
+        self.revoke_admin_token_async();
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.profile
+            .as_ref()
+            .map(|u| u.role.eq_ignore_ascii_case("owner"))
+            .unwrap_or(false)
+    }
+
+    pub fn is_password_field(field: ActiveInput) -> bool {
+        matches!(
+            field,
+            ActiveInput::LoginPassword
+                | ActiveInput::LoginToken
+                | ActiveInput::ProfileUsernamePassword
+                | ActiveInput::ProfileEmailPassword
+                | ActiveInput::PasswordCurrent
+                | ActiveInput::PasswordNew
+                | ActiveInput::PasswordConfirm
+                | ActiveInput::ResetNewPassword
+                | ActiveInput::ResetConfirmPassword
+                | ActiveInput::AdminUnlockPassword
+                | ActiveInput::AdminCreatePassword
+                | ActiveInput::AdminResetPassword
+        )
+    }
+
+    pub fn is_input_masked(&self, field: ActiveInput) -> bool {
+        Self::is_password_field(field) && !self.revealed_inputs.contains(&field)
+    }
+
+    pub fn clear_revealed_passwords(&mut self) {
+        self.revealed_inputs.clear();
+        self.revealed_until.clear();
+    }
+
+    pub fn prune_revealed_for_focus(&mut self, next: Option<ActiveInput>) {
+        self.revealed_inputs.retain(|f| Some(*f) == next);
+        self.revealed_until.retain(|f, _| Some(*f) == next);
+    }
+
+    pub fn toggle_input_reveal(&mut self, field: ActiveInput) {
+        if self.revealed_inputs.remove(&field) {
+            self.revealed_until.remove(&field);
+        } else {
+            self.active_input = Some(field);
+            self.last_active_input = Some(field);
+            self.prune_revealed_for_focus(Some(field));
+            self.revealed_inputs.insert(field);
+            self.revealed_until
+                .insert(field, Instant::now() + Duration::from_secs(15));
+        }
+    }
+
+    fn revoke_token_async(&self, server_url: &str, token: String) {
+        let tok = token.trim().to_string();
+        if server_url.trim().is_empty() || tok.is_empty() {
+            return;
+        }
+        let tx = self.bg_tx.clone();
+        let en = self.is_english();
+        if let Ok(cli) = BanksalClient::new(server_url, Some(tok)) {
+            self.rt.spawn(async move {
+                match tokio::time::timeout(Duration::from_secs(5), cli.logout()).await {
+                    Ok(Ok(_)) => {}
+                    _ => {
+                        let _ = tx.send(BgEvent::Toast(
+                            if en {
+                                "Could not confirm token revocation on server."
+                            } else {
+                                "Pencabutan token belum terkonfirmasi di server."
+                            }
+                            .into(),
+                        ));
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn revoke_admin_token_async(&mut self) {
+        self.admin_gen.fetch_add(1, Ordering::SeqCst);
+        self.admin_unlock_handles.retain(|h| !h.is_finished());
+        if let Some(tok) = self.admin_token.take() {
+            let server = self.server_url.clone();
+            self.revoke_token_async(&server, tok);
+        }
+        self.clear_admin_ui_state();
+    }
+
+    pub fn revoke_admin_token_sync_for_quit(&mut self) {
+        self.quitting.store(true, Ordering::SeqCst);
+        self.admin_gen.fetch_add(1, Ordering::SeqCst);
+        let handles = std::mem::take(&mut self.admin_unlock_handles);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        if !handles.is_empty() {
+            let _ = self.rt.block_on(tokio::time::timeout_at(deadline, async {
+                for jh in handles {
+                    let _ = jh.await;
+                }
+            }));
+        }
+        let queued: Vec<BgEvent> = {
+            let rx = self.bg_rx.lock().unwrap();
+            rx.try_iter().collect()
+        };
+        for ev in queued {
+            if let BgEvent::AdminUnlocked {
+                server_url, token, ..
+            } = ev
+            {
+                if !token.trim().is_empty() && !server_url.trim().is_empty() {
+                    if let Ok(cli) = BanksalClient::new(&server_url, Some(token)) {
+                        let per_deadline =
+                            deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+                        let _ = self
+                            .rt
+                            .block_on(tokio::time::timeout_at(per_deadline, cli.logout()));
+                    }
+                }
+            }
+        }
+        if let Some(tok) = self.admin_token.take() {
+            if let Ok(cli) = BanksalClient::new(&self.server_url, Some(tok)) {
+                let per_deadline =
+                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+                let _ = self
+                    .rt
+                    .block_on(tokio::time::timeout_at(per_deadline, cli.logout()));
+            }
+        }
+        self.clear_admin_ui_state();
+    }
+
+    fn clear_admin_ui_state(&mut self) {
+        self.admin_loading_count = 0;
+        self.admin_mutating = false;
+        self.admin_modal_open_seq = self.admin_modal_open_seq.wrapping_add(1);
+        self.admin_error.clear();
+        self.admin_unlock_password.clear();
+        self.admin_stats = None;
+        self.admin_users = None;
+        self.admin_settings = None;
+        self.admin_settings_draft = AdminSettingsValues::default();
+        self.admin_settings_dirty = false;
+        self.admin_settings_confirm_discard = false;
+        self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+        self.admin_stats_req_id = self.admin_stats_req_id.wrapping_add(1);
+        self.admin_users_req_id = self.admin_users_req_id.wrapping_add(1);
+        self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
+        self.admin_create_req_id = self.admin_create_req_id.wrapping_add(1);
+        self.admin_set_durasi.clear();
+        self.admin_set_kuota_ip.clear();
+        self.admin_set_kuota_key.clear();
+        self.admin_set_budget.clear();
+        self.admin_set_concurrent.clear();
+        self.admin_set_rate.clear();
+        self.admin_create_open = false;
+        self.admin_create_username.clear();
+        self.admin_create_display.clear();
+        self.admin_create_role = "member".to_string();
+        self.admin_create_password.clear();
+        self.admin_create_error.clear();
+        self.admin_quota_user = None;
+        self.admin_quota_error.clear();
+        self.admin_reset_user = None;
+        self.admin_reset_password.clear();
+        self.admin_reset_error.clear();
+        self.admin_disable_user = None;
+        self.admin_disable_error.clear();
+        self.admin_delete_user = None;
+        self.admin_delete_error.clear();
+        for f in [
+            ActiveInput::AdminUnlockPassword,
+            ActiveInput::AdminCreatePassword,
+            ActiveInput::AdminResetPassword,
+        ] {
+            self.revealed_inputs.remove(&f);
+            self.revealed_until.remove(&f);
+        }
+    }
+
+    pub fn admin_client(&self) -> Option<BanksalClient> {
+        let tok = self.admin_token.as_ref()?.trim().to_string();
+        if tok.is_empty() || self.server_url.trim().is_empty() {
+            return None;
+        }
+        BanksalClient::new(&self.server_url, Some(tok)).ok()
+    }
+
+    pub fn unlock_admin(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.client.clone() else {
+            self.admin_error = if en {
+                "Sign in first to unlock Admin."
+            } else {
+                "Masuk terlebih dahulu untuk membuka Admin."
+            }
+            .into();
+            return;
+        };
+        let pw = self.admin_unlock_password.clone();
+        if pw.is_empty() {
+            self.admin_error = if en {
+                "Enter your owner password."
+            } else {
+                "Masukkan kata sandi owner."
+            }
+            .into();
+            return;
+        }
+        self.admin_unlock_handles.retain(|h| !h.is_finished());
+        let gen = self.admin_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_arc = self.admin_gen.clone();
+        let quitting = self.quitting.clone();
+        let orig_server = self.server_url.clone();
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_error.clear();
+        let jh = self.rt.spawn(async move {
+            match cli.mint_admin_token("BANKSAL Desktop (Admin)", &pw).await {
+                Ok(res) if !res.plain.trim().is_empty() => {
+                    if gen_arc.load(Ordering::SeqCst) != gen || quitting.load(Ordering::SeqCst) {
+                        if let Ok(rcli) = BanksalClient::new(&orig_server, Some(res.plain)) {
+                            let _ = tokio::time::timeout(Duration::from_secs(10), rcli.logout())
+                                .await;
+                        }
+                        return;
+                    }
+                    let _ = tx.send(BgEvent::AdminUnlocked {
+                        gen,
+                        server_url: orig_server,
+                        token: res.plain,
+                        toast: if en {
+                            "Admin access unlocked for this session."
+                        } else {
+                            "Akses Admin dibuka untuk sesi ini."
+                        }
+                        .into(),
+                    });
+                }
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminUnlockFailed {
+                        gen,
+                        error: if en {
+                            "Server did not return an admin token."
+                        } else {
+                            "Server tidak mengembalikan token admin."
+                        }
+                        .into(),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::AdminUnlockFailed {
+                        gen,
+                        error: e.user_message(en),
+                    });
+                }
+            }
+        });
+        self.admin_unlock_handles.push(jh);
+    }
+
+    pub fn lock_admin(&mut self) {
+        let en = self.is_english();
+        self.revoke_admin_token_async();
+        self.show_toast(if en {
+            "Admin access locked locally. Revoking token on server…"
+        } else {
+            "Akses Admin dikunci lokal. Mencabut token di server…"
+        });
+    }
+
+    pub fn load_admin_all(&mut self) {
+        self.load_admin_stats();
+        self.load_admin_users();
+        self.load_admin_settings();
+    }
+
+    pub fn load_admin_stats(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_stats_req_id = self.admin_stats_req_id.wrapping_add(1);
+        let req_id = self.admin_stats_req_id;
+        self.admin_loading_count = self.admin_loading_count.saturating_add(1);
+        let en = self.is_english();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_stats().await {
+                Ok(stats) => {
+                    let _ = tx.send(BgEvent::AdminStatsLoaded { gen, req_id, stats });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "stats",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn load_admin_users(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_users_req_id = self.admin_users_req_id.wrapping_add(1);
+        let req_id = self.admin_users_req_id;
+        self.admin_loading_count = self.admin_loading_count.saturating_add(1);
+        let en = self.is_english();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_list_users().await {
+                Ok(users) => {
+                    let _ = tx.send(BgEvent::AdminUsersLoaded { gen, req_id, users });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "users",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn load_admin_settings(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
+        let req_id = self.admin_settings_req_id;
+        self.admin_loading_count = self.admin_loading_count.saturating_add(1);
+        let en = self.is_english();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_get_settings().await {
+                Ok(settings) => {
+                    let _ = tx.send(BgEvent::AdminSettingsLoaded {
+                        gen,
+                        req_id,
+                        settings,
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "settings_load",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_create_user(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let username = self.admin_create_username.trim().to_string();
+        let display = self.admin_create_display.trim().to_string();
+        let role = if self.admin_create_role == "owner" {
+            "owner".to_string()
+        } else {
+            "member".to_string()
+        };
+        let password = self.admin_create_password.clone();
+        if username.is_empty() || username.contains(char::is_whitespace) {
+            self.admin_create_error = if en {
+                "Username is required and cannot contain spaces."
+            } else {
+                "Username wajib diisi dan tidak boleh mengandung spasi."
+            }
+            .into();
+            return;
+        }
+        if password.chars().count() < 8 {
+            self.admin_create_error = if en {
+                "Password must be at least 8 characters."
+            } else {
+                "Kata sandi minimal 8 karakter."
+            }
+            .into();
+            return;
+        }
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_create_error.clear();
+        self.rt.spawn(async move {
+            let disp_opt = (!display.is_empty()).then_some(display.as_str());
+            match cli.admin_create_user(&username, disp_opt, &role, &password).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast: if en {
+                            "Account created."
+                        } else {
+                            "Akun baru berhasil dibuat."
+                        }
+                        .into(),
+                        reload_users: true,
+                        close_modal: "create",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "create",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_quota(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(target) = self.admin_quota_user.clone() else {
+            return;
+        };
+        let gb_val: f64 = match self.admin_quota_gb.trim().replace(',', ".").parse() {
+            Ok(v) if v >= 0.0 && v <= 1024.0 => v,
+            _ => {
+                self.admin_quota_error = if en {
+                    "Quota must be between 0 and 1024 GB."
+                } else {
+                    "Kuota harus antara 0 hingga 1024 GB."
+                }
+                .into();
+                return;
+            }
+        };
+        let tier = self.admin_quota_tier.clone();
+        let byo = self.admin_quota_byo;
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_quota_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_patch_user_quota(target.id, &tier, gb_val, byo).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        toast: if en {
+                            "Quota and BYO R2 updated."
+                        } else {
+                            "Kuota Vault & status BYO R2 diperbarui."
+                        }
+                        .into(),
+                        reload_users: true,
+                        close_modal: "quota",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        target: "quota",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_reset_password(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(target) = self.admin_reset_user.clone() else {
+            return;
+        };
+        let pw = self.admin_reset_password.clone();
+        if pw.chars().count() < 8 {
+            self.admin_reset_error = if en {
+                "New password must be at least 8 characters."
+            } else {
+                "Kata sandi baru minimal 8 karakter."
+            }
+            .into();
+            return;
+        }
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_reset_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_reset_user_password(target.id, &pw).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        toast: if en {
+                            "Password updated. The user must sign in again."
+                        } else {
+                            "Kata sandi diperbarui. Akun diminta masuk ulang."
+                        }
+                        .into(),
+                        reload_users: true,
+                        close_modal: "reset",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        target: "reset",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_disable_user(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(target) = self.admin_disable_user.clone() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_disable_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_disable_user(target.id).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        toast: if en {
+                            "Account disabled and session ended."
+                        } else {
+                            "Akun dinonaktifkan dan sesinya diakhiri."
+                        }
+                        .into(),
+                        reload_users: true,
+                        close_modal: "disable",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        target: "disable",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_delete_user(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(target) = self.admin_delete_user.clone() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_delete_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_delete_user(target.id).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        toast: if en {
+                            "Account permanently deleted."
+                        } else {
+                            "Akun berhasil dihapus permanen."
+                        }
+                        .into(),
+                        reload_users: true,
+                        close_modal: "delete",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        target: "delete",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_settings(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let parse_pos = |raw: &str| -> Option<i32> {
+            raw.trim().parse::<i32>().ok().filter(|&v| v >= 1)
+        };
+        let (Some(dur), Some(kip), Some(kmk), Some(bud), Some(con), Some(rate)) = (
+            parse_pos(&self.admin_set_durasi).filter(|&v| v <= 30),
+            parse_pos(&self.admin_set_kuota_ip),
+            parse_pos(&self.admin_set_kuota_key),
+            parse_pos(&self.admin_set_budget),
+            parse_pos(&self.admin_set_concurrent),
+            parse_pos(&self.admin_set_rate),
+        ) else {
+            self.admin_error = if en {
+                "All numeric limits must be at least 1 (max key duration is 30 days)."
+            } else {
+                "Semua batas angka minimal 1 (durasi key maksimal 30 hari)."
+            }
+            .into();
+            return;
+        };
+        let mut values = self.admin_settings_draft.clone();
+        values.durasi_maksimal_key = dur;
+        values.kuota_per_ip = kip;
+        values.kuota_maks_per_key = kmk;
+        values.budget_harian = bud;
+        values.stream_bersamaan = con;
+        values.buat_key_per_jam = rate;
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
+        let req_id = self.admin_settings_req_id;
+        self.admin_settings_save_req_id = req_id;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_put_settings(&values).await {
+                Ok(settings) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast: if en {
+                            "Server settings saved."
+                        } else {
+                            "Setelan server berhasil disimpan."
+                        }
+                        .into(),
+                        reload_users: false,
+                        close_modal: "settings",
+                    });
+                    let _ = tx.send(BgEvent::AdminSettingsLoaded {
+                        gen,
+                        req_id,
+                        settings,
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "settings_save",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
     }
 
     pub fn switch_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1778,6 +2674,10 @@ impl BanksalApp {
     /// progres putar, maupun avatar lokal (dipakai setelah reset kata sandi dari Profile).
     pub fn sign_out_preserving_data(&mut self, cx: &mut Context<Self>) {
         let acct_id = self.account_id.clone();
+        if let Some(tok) = self.client.as_ref().and_then(|c| c.bearer_token()) {
+            let server = self.server_url.clone();
+            self.revoke_token_async(&server, tok);
+        }
         self.reset_playback_and_account_state(cx);
         if !acct_id.is_empty() {
             let _ = self.store.clear_account_token(&acct_id);
@@ -1791,6 +2691,9 @@ impl BanksalApp {
 
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
         let was_active = self.account_id == id;
+        if let Some(acct) = self.accounts.iter().find(|a| a.id == id).cloned() {
+            self.revoke_token_async(&acct.server_url, acct.token);
+        }
         if was_active {
             self.reset_playback_and_account_state(cx);
             let _ = self.store.clear_all_playback_state(id);
@@ -4863,18 +5766,7 @@ impl BanksalApp {
         if let Some(field) = self.active_input {
             let is_ctrl = ks.modifiers.control || ks.modifiers.platform;
             let shift = ks.modifiers.shift;
-            let masked = matches!(
-                field,
-                ActiveInput::LoginPassword
-                    | ActiveInput::LoginToken
-                    | ActiveInput::ProfileUsernamePassword
-                    | ActiveInput::ProfileEmailPassword
-                    | ActiveInput::PasswordCurrent
-                    | ActiveInput::PasswordNew
-                    | ActiveInput::PasswordConfirm
-                    | ActiveInput::ResetNewPassword
-                    | ActiveInput::ResetConfirmPassword
-            );
+            let masked = Self::is_password_field(field);
             let char_len = self.input_value(field).chars().count();
             if self.input_cursor > char_len {
                 self.input_cursor = char_len;
@@ -5114,6 +6006,18 @@ impl BanksalApp {
             ActiveInput::ResetCode => &self.reset_code_input,
             ActiveInput::ResetNewPassword => &self.reset_new_password_input,
             ActiveInput::ResetConfirmPassword => &self.reset_confirm_password_input,
+            ActiveInput::AdminUnlockPassword => &self.admin_unlock_password,
+            ActiveInput::AdminCreateUsername => &self.admin_create_username,
+            ActiveInput::AdminCreateDisplay => &self.admin_create_display,
+            ActiveInput::AdminCreatePassword => &self.admin_create_password,
+            ActiveInput::AdminQuotaGb => &self.admin_quota_gb,
+            ActiveInput::AdminResetPassword => &self.admin_reset_password,
+            ActiveInput::AdminSetDurasi => &self.admin_set_durasi,
+            ActiveInput::AdminSetKuotaIp => &self.admin_set_kuota_ip,
+            ActiveInput::AdminSetKuotaKey => &self.admin_set_kuota_key,
+            ActiveInput::AdminSetBudget => &self.admin_set_budget,
+            ActiveInput::AdminSetConcurrent => &self.admin_set_concurrent,
+            ActiveInput::AdminSetRate => &self.admin_set_rate,
             ActiveInput::TurntableScaleInput => &self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &self.lyric_glow_str,
@@ -5169,6 +6073,48 @@ impl BanksalApp {
             ActiveInput::ResetCode => &mut self.reset_code_input,
             ActiveInput::ResetNewPassword => &mut self.reset_new_password_input,
             ActiveInput::ResetConfirmPassword => &mut self.reset_confirm_password_input,
+            ActiveInput::AdminUnlockPassword => &mut self.admin_unlock_password,
+            ActiveInput::AdminCreateUsername => &mut self.admin_create_username,
+            ActiveInput::AdminCreateDisplay => &mut self.admin_create_display,
+            ActiveInput::AdminCreatePassword => &mut self.admin_create_password,
+            ActiveInput::AdminQuotaGb => &mut self.admin_quota_gb,
+            ActiveInput::AdminResetPassword => &mut self.admin_reset_password,
+            ActiveInput::AdminSetDurasi => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_durasi
+            }
+            ActiveInput::AdminSetKuotaIp => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_kuota_ip
+            }
+            ActiveInput::AdminSetKuotaKey => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_kuota_key
+            }
+            ActiveInput::AdminSetBudget => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_budget
+            }
+            ActiveInput::AdminSetConcurrent => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_concurrent
+            }
+            ActiveInput::AdminSetRate => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_set_rate
+            }
             ActiveInput::TurntableScaleInput => &mut self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &mut self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &mut self.lyric_glow_str,
@@ -5403,6 +6349,29 @@ impl BanksalApp {
 
         let mut dirty = false;
 
+        // 0. Sembunyikan otomatis password yang sudah melewati batas 15 detik atau kehilangan fokus
+        if self.active_input != self.last_active_input {
+            if !self.revealed_inputs.is_empty() {
+                self.prune_revealed_for_focus(self.active_input);
+                dirty = true;
+            }
+            self.last_active_input = self.active_input;
+        }
+        if !self.revealed_until.is_empty() {
+            let expired: Vec<ActiveInput> = self
+                .revealed_until
+                .iter()
+                .filter_map(|(f, until)| (now >= *until).then_some(*f))
+                .collect();
+            if !expired.is_empty() {
+                for f in expired {
+                    self.revealed_until.remove(&f);
+                    self.revealed_inputs.remove(&f);
+                }
+                dirty = true;
+            }
+        }
+
         // 1. Proses event latar belakang
         let events: Vec<BgEvent> = {
             let rx = self.bg_rx.lock().unwrap();
@@ -5467,6 +6436,7 @@ impl BanksalApp {
                 }
                 TrayCmd::Quit => {
                     self.persist_playback_session();
+                    self.revoke_admin_token_sync_for_quit();
                     self.audio.stop_and_release_sync();
                     self.should_quit = true;
                     cx.quit();
@@ -6399,6 +7369,214 @@ impl BanksalApp {
                         }
                     }
                     self.show_toast(info);
+                }
+            }
+            BgEvent::AdminUnlocked {
+                gen,
+                server_url,
+                token,
+                toast,
+            } => {
+                self.admin_unlock_handles.retain(|h| !h.is_finished());
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    self.revoke_token_async(&server_url, token);
+                    return;
+                }
+                self.admin_mutating = false;
+                self.admin_error.clear();
+                self.admin_unlock_password.clear();
+                self.revealed_inputs.remove(&ActiveInput::AdminUnlockPassword);
+                self.revealed_until.remove(&ActiveInput::AdminUnlockPassword);
+                self.admin_token = Some(token);
+                self.show_toast(toast);
+                self.load_admin_all();
+            }
+            BgEvent::AdminUnlockFailed { gen, error } => {
+                self.admin_unlock_handles.retain(|h| !h.is_finished());
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_mutating = false;
+                self.admin_error = error;
+            }
+            BgEvent::AdminStatsLoaded { gen, req_id, stats } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                if req_id != self.admin_stats_req_id {
+                    return;
+                }
+                self.admin_stats = Some(stats);
+            }
+            BgEvent::AdminUsersLoaded { gen, req_id, users } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                if req_id != self.admin_users_req_id {
+                    return;
+                }
+                self.admin_users = Some(users);
+            }
+            BgEvent::AdminSettingsLoaded {
+                gen,
+                req_id,
+                settings,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if req_id != self.admin_settings_save_req_id {
+                    self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                }
+                if req_id != self.admin_settings_req_id {
+                    return;
+                }
+                if !self.admin_settings_dirty {
+                    let s = settings.settings.clone();
+                    self.admin_set_durasi = s.durasi_maksimal_key.to_string();
+                    self.admin_set_kuota_ip = s.kuota_per_ip.to_string();
+                    self.admin_set_kuota_key = s.kuota_maks_per_key.to_string();
+                    self.admin_set_budget = s.budget_harian.to_string();
+                    self.admin_set_concurrent = s.stream_bersamaan.to_string();
+                    self.admin_set_rate = s.buat_key_per_jam.to_string();
+                    self.admin_settings_draft = s;
+                }
+                self.admin_settings = Some(settings);
+            }
+            BgEvent::AdminActionDone {
+                gen,
+                req_id,
+                target_user_id,
+                toast,
+                reload_users,
+                close_modal,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_mutating = false;
+                match close_modal {
+                    "create" if req_id == self.admin_modal_open_seq => {
+                        self.admin_create_open = false;
+                        self.admin_create_password.clear();
+                        self.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
+                        self.revealed_until.remove(&ActiveInput::AdminCreatePassword);
+                    }
+                    "quota"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_quota_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_quota_user = None;
+                        self.admin_quota_error.clear();
+                    }
+                    "reset"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_reset_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_reset_user = None;
+                        self.admin_reset_password.clear();
+                        self.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
+                        self.revealed_until.remove(&ActiveInput::AdminResetPassword);
+                    }
+                    "disable"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_disable_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_disable_user = None;
+                        self.admin_disable_error.clear();
+                    }
+                    "delete"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_delete_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_delete_user = None;
+                        self.admin_delete_error.clear();
+                    }
+                    "settings" if req_id == self.admin_settings_save_req_id => {
+                        self.admin_settings_dirty = false;
+                        self.admin_settings_confirm_discard = false;
+                    }
+                    _ => {}
+                }
+                self.show_toast(toast);
+                if reload_users {
+                    self.load_admin_users();
+                    self.load_admin_stats();
+                }
+            }
+            BgEvent::AdminActionFailed {
+                gen,
+                req_id,
+                target_user_id,
+                target,
+                error,
+                lock_if_unauth,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let is_load = matches!(target, "stats" | "users" | "settings_load");
+                if is_load {
+                    self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                } else {
+                    self.admin_mutating = false;
+                }
+                if lock_if_unauth {
+                    self.revoke_admin_token_async();
+                    self.admin_error = error;
+                    return;
+                }
+                match target {
+                    "create" if req_id == self.admin_modal_open_seq => {
+                        self.admin_create_error = error;
+                    }
+                    "quota"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_quota_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_quota_error = error;
+                    }
+                    "reset"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_reset_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_reset_error = error;
+                    }
+                    "disable"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_disable_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_disable_error = error;
+                    }
+                    "delete"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_delete_user.as_ref().map(|u| u.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_delete_error = error;
+                    }
+                    "stats" if req_id == self.admin_stats_req_id => {
+                        self.admin_error = error;
+                    }
+                    "users" if req_id == self.admin_users_req_id => {
+                        self.admin_error = error;
+                    }
+                    "settings_load" if req_id == self.admin_settings_req_id => {
+                        self.admin_error = error;
+                    }
+                    "settings_save" if req_id == self.admin_settings_save_req_id => {
+                        self.admin_error = error;
+                    }
+                    _ => {}
                 }
             }
             BgEvent::Toast(msg) => self.show_toast(msg),
