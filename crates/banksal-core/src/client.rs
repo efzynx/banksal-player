@@ -12,11 +12,12 @@ use thiserror::Error;
 use url::Url;
 
 use crate::models::{
-    AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, FavoritesResponse,
-    HistoryResponse, LyricsResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
-    PlaylistSummary, PlaylistsResponse, ProfileResponse, ProfileStatsResponse, SessionResponse,
-    StreamResponse, TokenCreatedResponse, TracksPage, UserInfo, VaultDeleteResponse, VaultQuota,
-    VaultVisibilityUpdateResponse,
+    AlbumDetailResponse, AlbumsPage, ApiErrorBody, ArtistsPage, EmailRequestResponse,
+    FavoritesResponse, HistoryResponse, LyricsResponse, PasswordCodeResponse,
+    PasswordResetRequestResponse, PlaylistCreatedResponse, PlaylistDetailResponse,
+    PlaylistSummary, PlaylistsResponse, ProfileResponse, ProfileStatsResponse,
+    ProfileUpdateResponse, SessionResponse, StreamResponse, TokenCreatedResponse, TracksPage,
+    UserInfo, VaultDeleteResponse, VaultQuota, VaultVisibilityUpdateResponse,
 };
 
 /// Kesalahan jaringan maupun respons HTTP dari server BANKSAL.
@@ -772,16 +773,101 @@ impl BanksalClient {
         Ok(resp.user)
     }
 
+    /// Memperbarui field profil dan mengembalikan info apakah OTP verifikasi email dikirim.
+    pub async fn update_me_profile_detailed(
+        &self,
+        display_name: Option<&str>,
+        bio: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<ProfileUpdateResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            display_name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bio: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            email: Option<&'a str>,
+        }
+        let url = self.endpoint("/api/v1/me/profile")?;
+        self.send_json(
+            Method::PATCH,
+            url,
+            Some(&Body {
+                display_name,
+                bio,
+                email,
+            }),
+        )
+        .await
+    }
+
+    /// Meminta kode OTP verifikasi untuk menautkan atau memverifikasi email akun.
+    pub async fn request_email_bind(
+        &self,
+        email: Option<&str>,
+    ) -> Result<EmailRequestResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            email: Option<&'a str>,
+        }
+        let url = self.endpoint("/api/v1/me/email/request")?;
+        self.send_json(Method::POST, url, Some(&Body { email })).await
+    }
+
+    /// Mengonfirmasi OTP 6 digit untuk memindahkan `pending_email` menjadi email terverifikasi.
+    pub async fn confirm_email_bind(&self, code: &str) -> Result<UserInfo, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            code: &'a str,
+        }
+        let url = self.endpoint("/api/v1/me/email/confirm")?;
+        let resp: ProfileResponse = self
+            .send_json(Method::POST, url, Some(&Body { code: code.trim() }))
+            .await?;
+        Ok(resp.user)
+    }
+
+    /// Membatalkan permintaan verifikasi/perubahan email yang tertunda.
+    pub async fn cancel_pending_email(&self) -> Result<UserInfo, ApiError> {
+        let url = self.endpoint("/api/v1/me/email/pending")?;
+        let resp: ProfileResponse = self
+            .send_json::<ProfileResponse, ()>(Method::DELETE, url, None)
+            .await?;
+        Ok(resp.user)
+    }
+
+    /// Meminta kode OTP konfirmasi ganti kata sandi ke email terverifikasi akun aktif.
+    pub async fn request_password_change_code(&self) -> Result<PasswordCodeResponse, ApiError> {
+        let url = self.endpoint("/api/v1/me/password/code")?;
+        self.send_json(Method::POST, url, Some(&serde_json::json!({})))
+            .await
+    }
+
     /// Mengganti kata sandi akun aktif (`POST /api/v1/me/password`).
     pub async fn change_password(
         &self,
         current_password: &str,
         new_password: &str,
     ) -> Result<(), ApiError> {
+        self.change_password_with_code(current_password, new_password, None)
+            .await
+    }
+
+    /// Mengganti kata sandi akun aktif beserta kode OTP email opsional (wajib bila email terverifikasi).
+    pub async fn change_password_with_code(
+        &self,
+        current_password: &str,
+        new_password: &str,
+        code: Option<&str>,
+    ) -> Result<(), ApiError> {
         #[derive(Serialize)]
         struct Body<'a> {
             current_password: &'a str,
             new_password: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            code: Option<&'a str>,
         }
         let url = self.endpoint("/api/v1/me/password")?;
         let resp = self
@@ -790,6 +876,53 @@ impl BanksalClient {
                 url,
                 Some(&Body {
                     current_password,
+                    new_password,
+                    code: code.map(str::trim).filter(|s| !s.is_empty()),
+                }),
+            )
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    /// Mengajukan kode OTP reset kata sandi (endpoint publik anti-enumerasi).
+    pub async fn request_password_reset(
+        &self,
+        email: &str,
+    ) -> Result<PasswordResetRequestResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            email: &'a str,
+        }
+        let url = self.endpoint("/api/v1/password-reset/request")?;
+        self.send_json(Method::POST, url, Some(&Body { email: email.trim() }))
+            .await
+    }
+
+    /// Menyelesaikan reset kata sandi memakai kode OTP 6 digit.
+    pub async fn confirm_password_reset(
+        &self,
+        email: &str,
+        code: &str,
+        new_password: &str,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            email: &'a str,
+            code: &'a str,
+            new_password: &'a str,
+        }
+        let url = self.endpoint("/api/v1/password-reset/confirm")?;
+        let resp = self
+            .send_raw(
+                Method::POST,
+                url,
+                Some(&Body {
+                    email: email.trim(),
+                    code: code.trim(),
                     new_password,
                 }),
             )

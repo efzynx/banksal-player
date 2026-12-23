@@ -219,6 +219,8 @@ impl Render for BanksalApp {
                                     | ActiveInput::PasswordCurrent
                                     | ActiveInput::PasswordNew
                                     | ActiveInput::PasswordConfirm
+                                    | ActiveInput::ResetNewPassword
+                                    | ActiveInput::ResetConfirmPassword
                             );
                             this.update_input_pointer(field, ev.position.x, masked, window, true);
                             cx.notify();

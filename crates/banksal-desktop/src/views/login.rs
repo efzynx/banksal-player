@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use crate::components::{hairline, primary_btn, secondary_btn, surface_card, text_input_box};
+use crate::i18n::tr;
 use crate::icons::icon;
 use crate::state::{ActiveInput, BanksalApp, Route};
 use crate::theme::Palette;
@@ -17,6 +18,7 @@ pub fn render_login(
 ) -> AnyElement {
     let en = app.is_english();
     let is_token = app.login_mode == "token";
+    let reset_mode = app.login_reset_mode.as_str();
 
     let mut card = surface_card(p, neu)
         .w(px(430.0))
@@ -89,7 +91,9 @@ pub fn render_login(
                         .text_size(px(22.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.ink)
-                        .child(if en {
+                        .child(if !reset_mode.is_empty() {
+                            tr("reset_password_title", en)
+                        } else if en {
                             "Sign in to account"
                         } else {
                             "Masuk ke akun"
@@ -99,13 +103,203 @@ pub fn render_login(
                     div()
                         .text_size(px(12.0))
                         .text_color(p.soft)
-                        .child(if en {
+                        .child(if reset_mode == "request" {
+                            if en {
+                                "Enter your verified email to receive a 6-digit reset code."
+                            } else {
+                                "Masukkan email terverifikasi Anda untuk menerima kode reset 6 digit."
+                            }
+                        } else if reset_mode == "confirm" {
+                            if en {
+                                "Enter the 6-digit code and choose a new password."
+                            } else {
+                                "Masukkan kode 6 digit dan buat kata sandi baru."
+                            }
+                        } else if en {
                             "Use your BANKSAL server or a native API token."
                         } else {
                             "Gunakan akun BANKSAL atau token API native Anda."
                         }),
                 ),
         );
+
+    if reset_mode == "request" || reset_mode == "confirm" {
+        if !app.reset_info.is_empty() {
+            card = card.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(p.vault.opacity(0.16))
+                    .text_size(px(12.0))
+                    .text_color(p.vault)
+                    .child(app.reset_info.clone()),
+            );
+        }
+        if !app.reset_error.is_empty() {
+            card = card.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(p.error_bg)
+                    .text_size(px(12.0))
+                    .text_color(p.on_error)
+                    .child(app.reset_error.clone()),
+            );
+        }
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.soft)
+                        .child(tr("email_label", en)),
+                )
+                .child(text_input_box(
+                    app,
+                    "reset-email-in",
+                    ActiveInput::ResetEmail,
+                    tr("email_placeholder", en),
+                    false,
+                    p,
+                    neu,
+                    cx,
+                )),
+        );
+        if reset_mode == "confirm" {
+            card = card
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.soft)
+                                .child(tr("otp_placeholder", en)),
+                        )
+                        .child(text_input_box(
+                            app,
+                            "reset-code-in",
+                            ActiveInput::ResetCode,
+                            "123456",
+                            false,
+                            p,
+                            neu,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.soft)
+                                .child(tr("new_password", en)),
+                        )
+                        .child(text_input_box(
+                            app,
+                            "reset-newpw-in",
+                            ActiveInput::ResetNewPassword,
+                            "••••••••••",
+                            true,
+                            p,
+                            neu,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.soft)
+                                .child(tr("confirm_password", en)),
+                        )
+                        .child(text_input_box(
+                            app,
+                            "reset-cfmpw-in",
+                            ActiveInput::ResetConfirmPassword,
+                            "••••••••••",
+                            true,
+                            p,
+                            neu,
+                            cx,
+                        )),
+                );
+        }
+        let is_confirm = reset_mode == "confirm";
+        card = card
+            .child(
+                div().pt(px(4.0)).w_full().child(
+                    primary_btn(
+                        "reset-submit-btn",
+                        if app.reset_busy {
+                            if en { "Processing…" } else { "Memproses…" }
+                        } else if is_confirm {
+                            tr("reset_password_btn", en)
+                        } else {
+                            tr("send_reset_code", en)
+                        },
+                        p,
+                        neu,
+                    )
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_confirm {
+                            this.submit_password_reset_confirm();
+                        } else {
+                            this.submit_password_reset_request();
+                        }
+                        cx.notify();
+                    })),
+                ),
+            )
+            .when(is_confirm, |el| {
+                el.child(
+                    secondary_btn("reset-resend-btn", tr("resend_code", en), false, p, neu)
+                        .w_full()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.login_reset_mode = "request".into();
+                            this.reset_error.clear();
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                secondary_btn("reset-back-btn", tr("back_to_login", en), false, p, neu)
+                    .w_full()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.login_reset_mode.clear();
+                        this.reset_error.clear();
+                        this.reset_info.clear();
+                        cx.notify();
+                    })),
+            );
+        return div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element();
+    }
 
     if app.login_show_custom_server {
         card = card.child(
@@ -294,29 +488,52 @@ pub fn render_login(
         )
         .child(
             div()
-                .id("login-toggle-server")
                 .flex()
+                .items_center()
                 .justify_center()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.soft)
-                .cursor_pointer()
-                .hover(|s| s.text_color(p.accent))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.login_show_custom_server = !this.login_show_custom_server;
-                    cx.notify();
-                }))
-                .child(if app.login_show_custom_server {
-                    if en {
-                        "Hide custom server URL"
-                    } else {
-                        "Sembunyikan server kustom"
-                    }
-                } else if en {
-                    "Use custom self-hosted server"
-                } else {
-                    "Gunakan server self-hosted kustom"
-                }),
+                .gap(px(16.0))
+                .when(!is_token, |el| {
+                    el.child(
+                        div()
+                            .id("login-forgot-pw")
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.8))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.login_reset_mode = "request".into();
+                                this.reset_error.clear();
+                                this.reset_info.clear();
+                                cx.notify();
+                            }))
+                            .child(tr("forgot_password", en)),
+                    )
+                })
+                .child(
+                    div()
+                        .id("login-toggle-server")
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.soft)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.login_show_custom_server = !this.login_show_custom_server;
+                            cx.notify();
+                        }))
+                        .child(if app.login_show_custom_server {
+                            if en {
+                                "Hide custom server URL"
+                            } else {
+                                "Sembunyikan server kustom"
+                            }
+                        } else if en {
+                            "Use custom self-hosted server"
+                        } else {
+                            "Gunakan server self-hosted kustom"
+                        }),
+                ),
         );
 
     div()
