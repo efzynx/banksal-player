@@ -7,7 +7,7 @@ use reqwest::header::{
 };
 use reqwest::{Client, Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
@@ -15,7 +15,8 @@ use crate::models::{
     AdminCurrentJobResponse, AdminIndexJob, AdminJobStartResponse, AdminKeyEnvelope, AdminKeyInput,
     AdminKeysResponse, AdminOrganizePreviewResponse, AdminRevokeAllResponse,
     AdminSettingsPutRequest, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
-    AdminStorageDeleteResponse, AdminStorageResponse, AdminTierTemplates, AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
+    AdminStorageDeleteResponse, AdminStorageResponse, AdminTierDef, AdminTierTemplates,
+    AdminTiersListResponse, AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
     ApiErrorBody, ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse,
     LyricsResponse, PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
     PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
@@ -2046,6 +2047,52 @@ impl BanksalClient {
         let url = self.endpoint("/api/v1/settings")?;
         self.send_json::<AdminSettingsResponse, ()>(Method::GET, url, None)
             .await
+    }
+
+    pub async fn admin_list_tiers(&self) -> Result<AdminTiersListResponse, ApiError> {
+        let url = self.endpoint("/api/v1/tiers")?;
+        self.send_json::<AdminTiersListResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn admin_create_tier(&self, tier: &AdminTierDef) -> Result<AdminTierDef, ApiError> {
+        #[derive(Deserialize)]
+        struct Env {
+            tier: AdminTierDef,
+        }
+        let url = self.endpoint("/api/v1/tiers")?;
+        let env: Env = self.send_json(Method::POST, url, Some(tier)).await?;
+        Ok(env.tier)
+    }
+
+    pub async fn admin_update_tier(
+        &self,
+        slug: &str,
+        tier: &AdminTierDef,
+    ) -> Result<AdminTierDef, ApiError> {
+        #[derive(Deserialize)]
+        struct Env {
+            tier: AdminTierDef,
+        }
+        let mut url = self.endpoint("/api/v1/tiers")?;
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("Cannot append tier path segment".into()))?
+            .push(slug);
+        let env: Env = self.send_json(Method::PUT, url, Some(tier)).await?;
+        Ok(env.tier)
+    }
+
+    pub async fn admin_delete_tier(&self, slug: &str) -> Result<(), ApiError> {
+        let mut url = self.endpoint("/api/v1/tiers")?;
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("Cannot append tier path segment".into()))?
+            .push(slug);
+        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
     }
 
     pub async fn admin_put_settings(

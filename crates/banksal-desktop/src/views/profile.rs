@@ -66,7 +66,8 @@ pub fn render_profile(
         .map(|u| u.role.eq_ignore_ascii_case("owner"))
         .unwrap_or(false);
 
-    let vault_ratio = if app.vault_quota.quota_bytes > 0 {
+    let is_unlimited = is_owner || app.vault_quota.quota_unlimited;
+    let vault_ratio = if !is_unlimited && app.vault_quota.quota_bytes > 0 {
         (app.vault_quota.used_bytes as f32 / app.vault_quota.quota_bytes as f32).clamp(0.0, 1.0)
     } else {
         0.0
@@ -272,11 +273,20 @@ pub fn render_profile(
                         .font_family(font_mono())
                         .text_size(px(10.0))
                         .text_color(p.placeholder)
-                        .child(format!(
-                            "{:.2} / {:.2} GB · {vault_pct}%",
-                            app.vault_quota.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                            (app.vault_quota.quota_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).max(0.01),
-                        )),
+                        .child(if is_unlimited {
+                            format!(
+                                "{:.2} GB / {}",
+                                app.vault_quota.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                                if en { "Unlimited" } else { "Tanpa batas" },
+                            )
+                        } else {
+                            format!(
+                                "{:.2} / {:.2} GB · {vault_pct}%",
+                                app.vault_quota.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                                (app.vault_quota.quota_bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+                                    .max(0.01),
+                            )
+                        }),
                 ),
         )
         .child(

@@ -616,30 +616,46 @@ pub fn quality_badge(track: &PlayerTrack, sm: bool, p: &Palette) -> Div {
 }
 
 pub fn tier_badge(tier: &str, p: &Palette) -> Div {
-    render_tier_badge_impl(tier, false, p)
+    render_tier_badge_impl(tier, "", "", false, p)
 }
 
 pub fn tier_badge_sm(tier: &str, p: &Palette) -> Div {
-    render_tier_badge_impl(tier, true, p)
+    render_tier_badge_impl(tier, "", "", true, p)
 }
 
-fn render_tier_badge_impl(tier: &str, sm: bool, p: &Palette) -> Div {
+pub fn tier_badge_styled(slug: &str, name: &str, color: &str, p: &Palette) -> Div {
+    render_tier_badge_impl(slug, name, color, false, p)
+}
+
+pub fn tier_badge_styled_sm(slug: &str, name: &str, color: &str, p: &Palette) -> Div {
+    render_tier_badge_impl(slug, name, color, true, p)
+}
+
+fn render_tier_badge_impl(tier: &str, custom_name: &str, custom_color: &str, sm: bool, p: &Palette) -> Div {
     let norm = tier.trim().to_ascii_uppercase();
-    let kind = match norm.as_str() {
-        "OWNER" | "ADMIN" => "owner",
-        "PREMIUM" | "VVIP" | "ULTRA" | "AUDIOPHILE" => "premium",
-        "PRO" | "PLUS" | "VIP" => "pro",
-        _ => "free",
+    let col = custom_color.trim().to_ascii_lowercase();
+    let kind = match col.as_str() {
+        "gold" => "premium",
+        "blue" => "pro",
+        "emerald" => "emerald",
+        "violet" => "violet",
+        "rose" => "rose",
+        "neutral" => "free",
+        _ => match norm.as_str() {
+            "OWNER" | "ADMIN" => "owner",
+            "PREMIUM" | "VVIP" | "ULTRA" | "AUDIOPHILE" => "premium",
+            "PRO" | "PLUS" | "VIP" => "pro",
+            _ => "free",
+        },
     };
-    let display = if norm.is_empty() {
+    let display = if !custom_name.trim().is_empty() {
+        custom_name.trim().to_ascii_uppercase()
+    } else if norm.is_empty() {
         "FREE".to_string()
+    } else if kind == "owner" {
+        "OWNER".to_string()
     } else {
-        match kind {
-            "owner" => "OWNER".to_string(),
-            "premium" => "PREMIUM".to_string(),
-            "pro" => "PRO".to_string(),
-            _ => "FREE".to_string(),
-        }
+        norm.clone()
     };
 
     let (emblem, bg, border, fg, glow): (&'static str, gpui::Background, Hsla, Hsla, Option<Hsla>) =
@@ -665,6 +681,39 @@ fn render_tier_badge_impl(tier: &str, sm: bool, p: &Palette) -> Div {
                 rgba(0x93c5fd8c).into(),
                 rgba(0xeff6ffff).into(),
                 Some(rgba(0x3b82f652).into()),
+            ),
+            "emerald" => (
+                "diamond",
+                linear_gradient(
+                    135.0,
+                    linear_color_stop(rgba(0x10b981ff), 0.0),
+                    linear_color_stop(rgba(0x059669ff), 1.0),
+                ),
+                rgba(0x6ee7b788).into(),
+                rgba(0xecfdf5ff).into(),
+                Some(rgba(0x10b98152).into()),
+            ),
+            "violet" => (
+                "crown",
+                linear_gradient(
+                    135.0,
+                    linear_color_stop(rgba(0x8b5cf6ff), 0.0),
+                    linear_color_stop(rgba(0x6d28d9ff), 1.0),
+                ),
+                rgba(0xc4b5fd88).into(),
+                rgba(0xf5f3ffff).into(),
+                Some(rgba(0x8b5cf652).into()),
+            ),
+            "rose" => (
+                "diamond",
+                linear_gradient(
+                    135.0,
+                    linear_color_stop(rgba(0xf43f5eff), 0.0),
+                    linear_color_stop(rgba(0xbe123cff), 1.0),
+                ),
+                rgba(0xfda4af88).into(),
+                rgba(0xfff1f2ff).into(),
+                Some(rgba(0xf43f5e52).into()),
             ),
             "owner" => (
                 "shield_star",
@@ -2321,7 +2370,8 @@ pub fn render_sidebar(
         nav_items.push((Route::Admin, "shield_star"));
     }
 
-    let quota_ratio = if app.vault_quota.quota_bytes > 0 {
+    let is_unlimited = app.is_owner() || app.vault_quota.quota_unlimited;
+    let quota_ratio = if !is_unlimited && app.vault_quota.quota_bytes > 0 {
         (app.vault_quota.used_bytes as f32 / app.vault_quota.quota_bytes as f32).clamp(0.0, 1.0)
     } else {
         0.0
@@ -2672,7 +2722,11 @@ pub fn render_sidebar(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .child(div().text_color(p.soft).child("Vault"))
-                        .child(div().text_color(p.vault).child(format!("{quota_pct}%"))),
+                        .child(div().text_color(p.vault).child(if is_unlimited {
+                            if en { "Unlimited" } else { "Tanpa batas" }.to_string()
+                        } else {
+                            format!("{quota_pct}%")
+                        })),
                 )
                 .child(
                     div()
@@ -2687,11 +2741,19 @@ pub fn render_sidebar(
                     div()
                         .text_size(px(10.0))
                         .text_color(p.soft)
-                        .child(format!(
-                            "{} / {}",
-                            format_bytes(app.vault_quota.used_bytes),
-                            format_bytes(app.vault_quota.quota_bytes)
-                        )),
+                        .child(if is_unlimited {
+                            format!(
+                                "{} / {}",
+                                format_bytes(app.vault_quota.used_bytes),
+                                if en { "Unlimited" } else { "Tanpa batas" }
+                            )
+                        } else {
+                            format!(
+                                "{} / {}",
+                                format_bytes(app.vault_quota.used_bytes),
+                                format_bytes(app.vault_quota.quota_bytes)
+                            )
+                        }),
                 ),
         );
 

@@ -614,8 +614,8 @@ private fun BanksalRootApp(
                         )
                         if (showHeaderTierBadge) {
                             TierBadge(
-                                label = tierDisplayLabel(activeTier, str),
-                                style = tierStyleFor(activeTier),
+                                label = tierDisplayLabel(activeTier, str, state.profileUser?.tierName.orEmpty()),
+                                style = tierStyleFor(activeTier, state.profileUser?.tierColor.orEmpty()),
                                 compact = true,
                             )
                         }
@@ -683,8 +683,8 @@ private fun BanksalRootApp(
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         TierBadge(
-                                            label = tierDisplayLabel(activeTier, str),
-                                            style = tierStyleFor(activeTier),
+                                            label = tierDisplayLabel(activeTier, str, state.profileUser?.tierName.orEmpty()),
+                                            style = tierStyleFor(activeTier, state.profileUser?.tierColor.orEmpty()),
                                             compact = true,
                                         )
                                     }

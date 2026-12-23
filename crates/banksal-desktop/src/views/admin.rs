@@ -7,7 +7,8 @@ use gpui::{
 
 use crate::components::{
     avatar_square, badge_pill, console_toggle, danger_btn, icon_btn, primary_btn, recessed_box,
-    secondary_btn, surface_card, text_input_box,
+    secondary_btn, surface_card, text_input_box, tier_badge_sm, tier_badge_styled,
+    tier_badge_styled_sm,
 };
 use crate::icons::icon;
 use crate::state::{format_bytes, ActiveInput, BanksalApp};
@@ -926,24 +927,35 @@ fn render_admin_users(
                 )
                 .child(
                     div()
-                        .w(px(190.0))
-                        .text_size(px(11.5))
-                        .text_color(p.ink)
-                        .truncate()
+                        .w(px(210.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
                         .child(if u.role == "owner" {
-                            format!(
-                                "OWNER · {} / {}",
-                                format_bytes(u.storage_used_bytes.max(0)),
-                                if en { "Unlimited" } else { "Tanpa batas" }
-                            )
+                            tier_badge_sm("owner", p)
                         } else {
-                            format!(
-                                "{} · {} / {:.1} GB",
-                                u.tier.to_uppercase(),
-                                format_bytes(u.storage_used_bytes.max(0)),
-                                quota_gb_val
-                            )
-                        }),
+                            tier_badge_styled_sm(&u.tier, &u.tier_name, &u.tier_color, p)
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.ink)
+                                .truncate()
+                                .child(if u.role == "owner" || u.quota_unlimited {
+                                    format!(
+                                        "{} / {}",
+                                        format_bytes(u.storage_used_bytes.max(0)),
+                                        if en { "Unlimited" } else { "Tanpa batas" }
+                                    )
+                                } else {
+                                    format!(
+                                        "{} / {:.1} GB",
+                                        format_bytes(u.storage_used_bytes.max(0)),
+                                        quota_gb_val
+                                    )
+                                }),
+                        ),
                 )
                 .child(div().w(px(80.0)).flex().child(badge_pill(
                     if u.role == "owner" {
@@ -2966,7 +2978,202 @@ fn render_admin_settings(
             })),
         );
     }
-    let tier_templates_section = div()
+    let tier_templates_section = if let Some(tiers) = app.admin_settings.as_ref().map(|s| &s.tiers).filter(|v| !v.is_empty()) {
+        let mut grid = div().grid().grid_cols(3).gap(px(12.0));
+        for t in tiers {
+            let t_edit = t.clone();
+            let slug_del = t.slug.clone();
+            let is_def = t.is_default;
+            let global_lbl = if en { "Global" } else { "Global" };
+            grid = grid.child(
+                recessed_box(p, neu)
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(tier_badge_styled_sm(&t.slug, &t.name, &t.badge_color, p))
+                                    .when(is_def, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(p.soft)
+                                                .child("Default"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(p.soft)
+                                    .child(format!(
+                                        "{} {}",
+                                        t.user_count,
+                                        if en { "users" } else { "akun" }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div().text_size(px(11.0)).text_color(p.soft).child(format!(
+                            "Vault: {} · BYO: {}",
+                            if t.vault_unlimited {
+                                "∞".to_string()
+                            } else {
+                                format!("{} GB", t.vault_quota_gb)
+                            },
+                            if t.byo_enabled {
+                                if en { "On" } else { "Aktif" }
+                            } else if en {
+                                "Off"
+                            } else {
+                                "Terkunci"
+                            }
+                        )),
+                    )
+                    .child(
+                        div().text_size(px(10.5)).text_color(p.soft).child(format!(
+                            "Stream: {} · DL: {} · Exempt: {}",
+                            if t.can_stream { "✓" } else { "✗" },
+                            if t.can_download { "✓" } else { "✗" },
+                            if t.exempt_stream_quota { "✓" } else { "✗" }
+                        )),
+                    )
+                    .child(
+                        div().text_size(px(10.5)).text_color(p.soft).child(format!(
+                            "Key: {}d · Trk: {} · MB: {} · Slot: {}",
+                            t.key_days,
+                            if t.daily_tracks_unlimited {
+                                "∞".to_string()
+                            } else if t.daily_tracks > 0 {
+                                t.daily_tracks.to_string()
+                            } else {
+                                global_lbl.to_string()
+                            },
+                            if t.daily_mb_unlimited {
+                                "∞".to_string()
+                            } else if t.daily_mb > 0 {
+                                t.daily_mb.to_string()
+                            } else {
+                                global_lbl.to_string()
+                            },
+                            if t.slots_unlimited {
+                                "∞".to_string()
+                            } else if t.slots > 0 {
+                                t.slots.to_string()
+                            } else {
+                                global_lbl.to_string()
+                            }
+                        )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(6.0))
+                            .pt(px(4.0))
+                            .child(
+                                secondary_btn(
+                                    SharedString::from(format!("adm-tier-edit-{}", t.slug)),
+                                    if en { "Edit" } else { "Edit" },
+                                    false,
+                                    p,
+                                    neu,
+                                )
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.admin_open_edit_tier(t_edit.clone());
+                                    cx.notify();
+                                })),
+                            )
+                            .when(!is_def, |el| {
+                                el.child(
+                                    icon_btn(
+                                        SharedString::from(format!("adm-tier-del-{}", t.slug)),
+                                        "trash",
+                                        28.0,
+                                        false,
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.admin_delete_tier(slug_del.clone());
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    ),
+            );
+        }
+        div()
+            .w_full()
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.ink)
+                                    .child(if en {
+                                        "Custom Tiers (Dynamic)"
+                                    } else {
+                                        "Manajemen Tier Kustom"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.soft)
+                                    .child(if en {
+                                        "Create unlimited custom tiers with per-option Unlimited toggles and an Unlimited All shortcut. Owner accounts always bypass limits."
+                                    } else {
+                                        "Buat tier kustom bebas jumlah dengan toggle Unlimited per opsi dan shortcut Unlimited All. Akun Owner selalu bebas batas."
+                                    }),
+                            ),
+                    )
+                    .child(
+                        primary_btn(
+                            "adm-tier-add",
+                            if en { "+ Add Tier" } else { "+ Tambah Tier" },
+                            p,
+                            neu,
+                        )
+                        .h(px(32.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.admin_open_create_tier();
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(grid)
+    } else {
+        div()
         .w_full()
         .pt(px(10.0))
         .border_t_1()
@@ -3113,7 +3320,8 @@ fn render_admin_settings(
                     ActiveInput::AdminTplVaultGb,
                     cx,
                 )),
-        );
+        )
+    };
 
     card.child(policies).child(tier_templates_section).child(
         div().flex().justify_end().pt(px(4.0)).child(
@@ -3149,7 +3357,426 @@ fn render_admin_modal_overlay(
     cx: &mut Context<BanksalApp>,
 ) -> Option<impl IntoElement> {
     let en = app.is_english();
-    let modal_card = if app.admin_create_open {
+    let modal_card = if app.admin_tier_modal_open {
+        let d = &app.admin_tier_draft;
+        let is_edit = app.admin_tier_editing_slug.is_some();
+        let mut colors_row = div().flex().flex_wrap().gap(px(6.0));
+        for col in ["neutral", "blue", "gold", "emerald", "violet", "rose"] {
+            let active = d.badge_color.eq_ignore_ascii_case(col);
+            let col_s = col.to_string();
+            colors_row = colors_row.child(
+                div()
+                    .id(SharedString::from(format!("adm-tier-col-{col}")))
+                    .cursor_pointer()
+                    .rounded(px(999.0))
+                    .border_2()
+                    .border_color(if active { p.accent } else { gpui::transparent_black() })
+                    .child(tier_badge_styled_sm(col, col, col, p))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.admin_tier_draft.badge_color = col_s.clone();
+                        cx.notify();
+                    })),
+            );
+        }
+        let limit_toggle_row = |label: &str,
+                                input_id: &'static str,
+                                input_kind: ActiveInput,
+                                id_toggle: &'static str,
+                                unl: bool,
+                                on_toggle: Box<dyn Fn(&mut BanksalApp)>,
+                                cx: &mut Context<BanksalApp>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.soft)
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(unl, |el| el.opacity(0.45))
+                                .child(text_input_box(
+                                    app,
+                                    input_id,
+                                    input_kind,
+                                    "0",
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            console_toggle(id_toggle, unl, true, p, neu)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    on_toggle(this);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(58.0))
+                                .text_size(px(10.5))
+                                .text_color(if unl { p.vault } else { p.soft })
+                                .child(if unl { "Unlimited" } else { "Limit" }),
+                        ),
+                )
+        };
+        let flag_row = |id: &'static str,
+                        label: &str,
+                        on: bool,
+                        on_toggle: Box<dyn Fn(&mut BanksalApp)>,
+                        cx: &mut Context<BanksalApp>| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.ink)
+                        .child(label.to_string()),
+                )
+                .child(
+                    console_toggle(id, on, true, p, neu)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_toggle(this);
+                            cx.notify();
+                        })),
+                )
+        };
+        Some(
+            surface_card(p, neu)
+                .id("admin-modal-tier")
+                .w(px(560.0))
+                .max_w_full()
+                .max_h(px(680.0))
+                .overflow_y_scroll()
+                .p(px(22.0))
+                .flex()
+                .flex_col()
+                .gap(px(11.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(tier_badge_styled(
+                                    &app.admin_tier_slug,
+                                    if app.admin_tier_name.trim().is_empty() {
+                                        "Preview"
+                                    } else {
+                                        &app.admin_tier_name
+                                    },
+                                    &d.badge_color,
+                                    p,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.ink)
+                                        .child(if is_edit {
+                                            if en { "Edit Tier" } else { "Edit Tier" }
+                                        } else if en {
+                                            "New Custom Tier"
+                                        } else {
+                                            "Tambah Tier Kustom"
+                                        }),
+                                ),
+                        )
+                        .child(
+                            secondary_btn(
+                                "adm-tier-unl-all",
+                                "Unlimited All",
+                                false,
+                                p,
+                                neu,
+                            )
+                            .h(px(30.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.admin_tier_unlimited_all();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when(!app.admin_tier_error.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.error)
+                            .child(app.admin_tier_error.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(div().text_size(px(11.0)).text_color(p.soft).child("Slug"))
+                                .child(
+                                    div()
+                                        .when(is_edit, |el| el.opacity(0.6))
+                                        .child(text_input_box(
+                                            app,
+                                            "adm-tier-slug",
+                                            ActiveInput::AdminTierSlug,
+                                            "family",
+                                            false,
+                                            p,
+                                            neu,
+                                            cx,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.soft)
+                                        .child(if en { "Display Name" } else { "Nama Tampilan" }),
+                                )
+                                .child(text_input_box(
+                                    app,
+                                    "adm-tier-name",
+                                    ActiveInput::AdminTierName,
+                                    "Family VIP",
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(colors_row)
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.soft)
+                                        .child(if en { "Sort Order" } else { "Urutan" }),
+                                )
+                                .child(text_input_box(
+                                    app,
+                                    "adm-tier-order",
+                                    ActiveInput::AdminTierOrder,
+                                    "40",
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.soft)
+                                        .child(if en {
+                                            "Key Validity (1–30 days)"
+                                        } else {
+                                            "Umur Key (1–30 hari)"
+                                        }),
+                                )
+                                .child(text_input_box(
+                                    app,
+                                    "adm-tier-kdays",
+                                    ActiveInput::AdminTierKeyDays,
+                                    "30",
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(limit_toggle_row(
+                    if en { "Vault Quota (GB)" } else { "Kuota Vault (GB)" },
+                    "adm-tier-vgb",
+                    ActiveInput::AdminTierVaultGb,
+                    "adm-tier-vgb-unl",
+                    d.vault_unlimited,
+                    Box::new(|this| {
+                        this.admin_tier_draft.vault_unlimited =
+                            !this.admin_tier_draft.vault_unlimited
+                    }),
+                    cx,
+                ))
+                .child(limit_toggle_row(
+                    if en { "Tracks / day (0 = global)" } else { "Track / hari (0 = global)" },
+                    "adm-tier-trk",
+                    ActiveInput::AdminTierTracks,
+                    "adm-tier-trk-unl",
+                    d.daily_tracks_unlimited,
+                    Box::new(|this| {
+                        this.admin_tier_draft.daily_tracks_unlimited =
+                            !this.admin_tier_draft.daily_tracks_unlimited
+                    }),
+                    cx,
+                ))
+                .child(limit_toggle_row(
+                    if en { "Data MB / day (0 = global)" } else { "Data MB / hari (0 = global)" },
+                    "adm-tier-mb",
+                    ActiveInput::AdminTierMb,
+                    "adm-tier-mb-unl",
+                    d.daily_mb_unlimited,
+                    Box::new(|this| {
+                        this.admin_tier_draft.daily_mb_unlimited =
+                            !this.admin_tier_draft.daily_mb_unlimited
+                    }),
+                    cx,
+                ))
+                .child(limit_toggle_row(
+                    if en { "Concurrent streams (0 = global)" } else { "Stream bersamaan (0 = global)" },
+                    "adm-tier-slots",
+                    ActiveInput::AdminTierSlots,
+                    "adm-tier-slots-unl",
+                    d.slots_unlimited,
+                    Box::new(|this| {
+                        this.admin_tier_draft.slots_unlimited =
+                            !this.admin_tier_draft.slots_unlimited
+                    }),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(flag_row(
+                            "adm-tier-f-stream",
+                            if en { "Allow stream" } else { "Izinkan stream" },
+                            d.can_stream,
+                            Box::new(|this| {
+                                this.admin_tier_draft.can_stream = !this.admin_tier_draft.can_stream
+                            }),
+                            cx,
+                        ))
+                        .child(flag_row(
+                            "adm-tier-f-dl",
+                            if en { "Allow download" } else { "Izinkan download" },
+                            d.can_download,
+                            Box::new(|this| {
+                                this.admin_tier_draft.can_download =
+                                    !this.admin_tier_draft.can_download
+                            }),
+                            cx,
+                        ))
+                        .child(flag_row(
+                            "adm-tier-f-ex",
+                            if en { "Bypass stream quota" } else { "Bypass kuota stream" },
+                            d.exempt_stream_quota,
+                            Box::new(|this| {
+                                this.admin_tier_draft.exempt_stream_quota =
+                                    !this.admin_tier_draft.exempt_stream_quota
+                            }),
+                            cx,
+                        ))
+                        .child(flag_row(
+                            "adm-tier-f-byo",
+                            "BYO Cloudflare R2",
+                            d.byo_enabled,
+                            Box::new(|this| {
+                                this.admin_tier_draft.byo_enabled =
+                                    !this.admin_tier_draft.byo_enabled
+                            }),
+                            cx,
+                        ))
+                        .child(flag_row(
+                            "adm-tier-f-kunl",
+                            if en { "Key unlimited (owner)" } else { "Key unlimited (owner)" },
+                            d.key_unlimited,
+                            Box::new(|this| {
+                                this.admin_tier_draft.key_unlimited =
+                                    !this.admin_tier_draft.key_unlimited
+                            }),
+                            cx,
+                        ))
+                        .child(flag_row(
+                            "adm-tier-f-def",
+                            if en { "Default tier" } else { "Tier default" },
+                            d.is_default,
+                            Box::new(|this| {
+                                this.admin_tier_draft.is_default = !this.admin_tier_draft.is_default
+                            }),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .pt(px(6.0))
+                        .child(
+                            secondary_btn(
+                                "adm-tier-cancel",
+                                if en { "Cancel" } else { "Batal" },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.admin_tier_modal_open = false;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            primary_btn(
+                                "adm-tier-save",
+                                if en { "Save Tier" } else { "Simpan Tier" },
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.admin_submit_tier();
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+    } else if app.admin_create_open {
         let role_member = app.admin_create_role != "owner";
         Some(
             surface_card(p, neu)
@@ -3317,90 +3944,148 @@ fn render_admin_modal_overlay(
                     ),
             )
         } else {
-            let mut tier_row = div().flex().gap(px(8.0));
-            for (tk, label) in [("free", "FREE"), ("pro", "PRO"), ("premium", "PREMIUM")] {
-                let active = app.admin_quota_tier.eq_ignore_ascii_case(tk);
-                let tk_s = tk.to_string();
+            let dyn_tiers: Vec<(String, String)> = app
+                .admin_settings
+                .as_ref()
+                .filter(|s| !s.tiers.is_empty())
+                .map(|s| {
+                    s.tiers
+                        .iter()
+                        .map(|t| (t.slug.clone(), t.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    vec![
+                        ("free".into(), "FREE".into()),
+                        ("pro".into(), "PRO".into()),
+                        ("premium".into(), "PREMIUM".into()),
+                    ]
+                });
+            let mut tier_row = div().flex().flex_wrap().gap(px(8.0));
+            for (tk, label) in dyn_tiers {
+                let active = app.admin_quota_tier.eq_ignore_ascii_case(&tk);
+                let tk_s = tk.clone();
                 tier_row = tier_row.child(
                     secondary_btn(
                         SharedString::from(format!("adm-q-tier-{tk}")),
-                        label,
+                        &label,
                         active,
                         p,
                         neu,
                     )
-                    .flex_1()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.admin_quota_tier = tk_s.clone();
                         cx.notify();
                     })),
                 );
             }
-            let preview_tpl = app.admin_settings.as_ref().map(|s| match app.admin_quota_tier.to_ascii_lowercase().as_str() {
-                "pro" => &s.tier_templates.pro,
-                "premium" => &s.tier_templates.premium,
-                _ => &s.tier_templates.free,
-            });
-            let preview_card = preview_tpl.map(|tpl| {
+            let preview_dyn = app
+                .admin_settings
+                .as_ref()
+                .and_then(|s| s.tiers.iter().find(|t| t.slug.eq_ignore_ascii_case(&app.admin_quota_tier)));
+            let preview_card = if let Some(t) = preview_dyn {
                 let global_lbl = if en { "Global" } else { "Ikut global" };
-                let tracks = if tpl.daily_tracks > 0 {
-                    tpl.daily_tracks.to_string()
+                let tracks = if t.daily_tracks_unlimited {
+                    "Unlimited".to_string()
+                } else if t.daily_tracks > 0 {
+                    t.daily_tracks.to_string()
                 } else {
                     global_lbl.to_string()
                 };
-                let mb = if tpl.daily_mb > 0 {
-                    format!("{} MB", tpl.daily_mb)
+                let mb = if t.daily_mb_unlimited {
+                    "Unlimited".to_string()
+                } else if t.daily_mb > 0 {
+                    format!("{} MB", t.daily_mb)
                 } else {
                     global_lbl.to_string()
                 };
-                let slots = if tpl.slots > 0 {
-                    tpl.slots.to_string()
+                let slots = if t.slots_unlimited {
+                    "Unlimited".to_string()
+                } else if t.slots > 0 {
+                    t.slots.to_string()
                 } else {
                     global_lbl.to_string()
                 };
-                let byo_txt = if tpl.byo_enabled {
+                let vault = if t.vault_unlimited {
+                    "Unlimited".to_string()
+                } else {
+                    format!("{} GB", t.vault_quota_gb)
+                };
+                let byo_txt = if t.byo_enabled {
                     if en { "Active" } else { "Aktif" }
                 } else if en {
                     "Locked"
                 } else {
                     "Terkunci"
                 };
-                div()
-                    .p(px(12.0))
-                    .rounded(px(12.0))
-                    .bg(p.surface)
-                    .border_1()
-                    .border_color(p.border)
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(8.0))
-                    .text_size(px(11.5))
-                    .text_color(p.soft)
-                    .child(format!(
-                        "{}: {} GB",
-                        if en { "Vault Quota" } else { "Kuota Vault" },
-                        tpl.vault_quota_gb
-                    ))
-                    .child(format!("BYO R2: {byo_txt}"))
-                    .child(format!(
-                        "{}: {} {}",
-                        if en { "Key validity" } else { "Umur key baru" },
-                        tpl.key_days,
-                        if en { "days" } else { "hari" }
-                    ))
-                    .child(format!(
-                        "{}: {tracks}",
-                        if en { "Tracks/day" } else { "Track/hari" }
-                    ))
-                    .child(format!(
-                        "{}: {mb}",
-                        if en { "Data/day" } else { "Data/hari" }
-                    ))
-                    .child(format!(
-                        "{}: {slots}",
-                        if en { "Streams" } else { "Stream" }
-                    ))
-            });
+                Some(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(12.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(p.soft)
+                        .child(format!(
+                            "{}: {vault}",
+                            if en { "Vault Quota" } else { "Kuota Vault" }
+                        ))
+                        .child(format!("BYO R2: {byo_txt}"))
+                        .child(format!(
+                            "Stream: {} · DL: {}",
+                            if t.can_stream { "✓" } else { "✗" },
+                            if t.can_download { "✓" } else { "✗" }
+                        ))
+                        .child(format!(
+                            "{}: {}",
+                            if en { "Quota exempt" } else { "Bypass kuota" },
+                            if t.exempt_stream_quota { "✓" } else { "✗" }
+                        ))
+                        .child(format!(
+                            "{}: {} {}",
+                            if en { "Key validity" } else { "Umur key baru" },
+                            t.key_days,
+                            if en { "days" } else { "hari" }
+                        ))
+                        .child(format!(
+                            "{}: {tracks}",
+                            if en { "Tracks/day" } else { "Track/hari" }
+                        ))
+                        .child(format!(
+                            "{}: {mb}",
+                            if en { "Data/day" } else { "Data/hari" }
+                        ))
+                        .child(format!(
+                            "{}: {slots}",
+                            if en { "Streams" } else { "Stream" }
+                        )),
+                )
+            } else {
+                app.admin_settings.as_ref().map(|s| {
+                    let tpl = match app.admin_quota_tier.to_ascii_lowercase().as_str() {
+                        "pro" => &s.tier_templates.pro,
+                        "premium" => &s.tier_templates.premium,
+                        _ => &s.tier_templates.free,
+                    };
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(12.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(p.soft)
+                        .child(format!("Vault: {} GB", tpl.vault_quota_gb))
+                        .child(format!("BYO R2: {}", if tpl.byo_enabled { "Aktif" } else { "Terkunci" }))
+                })
+            };
             Some(
                 surface_card(p, neu)
                     .id("admin-modal-quota")
