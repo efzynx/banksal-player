@@ -1033,7 +1033,11 @@ impl OutputDeviceProfile {
         Self {
             profile_key: profile_key.trim().to_string(),
             display_name: display_name.trim().to_string(),
-            output_kind: if kind.is_empty() { "speaker".to_string() } else { kind.clone() },
+            output_kind: if kind.is_empty() {
+                "speaker".to_string()
+            } else {
+                kind.clone()
+            },
             exclusive_bit_perfect: is_usb,
             bit_perfect_app_volume: true,
             bit_perfect_volume_mode: "auto".to_string(),
@@ -1218,6 +1222,317 @@ pub struct AdminStatsResponse {
     pub uptime: String,
 }
 
+/// Batas global key addon (`limits` pada `GET /api/v1/keys`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminKeyLimits {
+    #[serde(default)]
+    pub days: i64,
+    #[serde(default)]
+    pub tracks_per_ip: i64,
+    #[serde(default)]
+    pub max_per_key: i64,
+    #[serde(default)]
+    pub budget_gb: i64,
+    #[serde(default)]
+    pub budget_bytes: i64,
+    #[serde(default)]
+    pub slots: i64,
+    #[serde(default)]
+    pub keys_per_hour: i64,
+}
+
+/// Satu key addon pada konsol admin (`GET /api/v1/keys`). `copy_value` hanya
+/// identifier ter-mask (prefix + hint), bukan nilai key sebenarnya.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminApiKey {
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub masked: String,
+    #[serde(default)]
+    pub copy_value: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_label: String,
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub expires_label: String,
+    #[serde(default)]
+    pub days_left: i64,
+    #[serde(default)]
+    pub days_total: i64,
+    #[serde(default)]
+    pub unlimited: bool,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub quota_text: String,
+    #[serde(default)]
+    pub daily_tracks: Option<i64>,
+    #[serde(default)]
+    pub daily_mb: Option<i64>,
+    #[serde(default)]
+    pub daily_gb: String,
+    #[serde(default)]
+    pub slots: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminKeysResponse {
+    #[serde(default)]
+    pub keys: Vec<AdminApiKey>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub page: i64,
+    #[serde(default)]
+    pub pages: i64,
+    #[serde(default)]
+    pub limit: i64,
+    #[serde(default)]
+    pub limits: AdminKeyLimits,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminKeyEnvelope {
+    pub key: AdminApiKey,
+    /// Nilai key polos; hanya terisi pada respons pembuatan key.
+    #[serde(default)]
+    pub plain: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminRevokeAllResponse {
+    #[serde(default)]
+    pub revoked: i64,
+}
+
+/// Payload buat/edit key addon. Field `None` tidak dikirim agar server
+/// memakai batas global (buat) atau mempertahankan nilai lama (edit),
+/// kecuali pemanggil mengisi `Some(0)` untuk mengosongkan kuota per key.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct AdminKeyInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlimited: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tracks: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageCrumb {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageFolder {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageObject {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: String,
+    #[serde(default)]
+    pub size_bytes: i64,
+    #[serde(default)]
+    pub modified: String,
+    #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
+    pub track_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub codec: Option<String>,
+    #[serde(default)]
+    pub sample_rate: Option<i64>,
+    #[serde(default)]
+    pub bit_depth: Option<i64>,
+    #[serde(default)]
+    pub duration: Option<i64>,
+}
+
+/// Penjelajah penyimpanan global (`GET /api/v1/storage`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageResponse {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub next: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub count_sudah: i64,
+    #[serde(default)]
+    pub count_belum: i64,
+    #[serde(default)]
+    pub segments: Vec<AdminStorageCrumb>,
+    #[serde(default)]
+    pub folders: Vec<AdminStorageFolder>,
+    #[serde(default)]
+    pub objects: Vec<AdminStorageObject>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminIndexJobItem {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub target_key: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub percent: Option<i64>,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Job indeks/organize penyimpanan (`/api/v1/storage/jobs`).
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminIndexJob {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub percent: Option<i64>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub done: i64,
+    #[serde(default)]
+    pub ok: i64,
+    #[serde(default)]
+    pub failed: i64,
+    #[serde(default)]
+    pub canceled: Option<i64>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    #[serde(default)]
+    pub items: Vec<AdminIndexJobItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminCurrentJobResponse {
+    #[serde(default)]
+    pub job: Option<AdminIndexJob>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminJobStartResponse {
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub job: Option<AdminIndexJob>,
+    #[serde(default)]
+    pub already_organized: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminOrganizeItem {
+    #[serde(default)]
+    pub track_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminOrganizePreviewResponse {
+    #[serde(default)]
+    pub total_tracks: i64,
+    #[serde(default)]
+    pub already_organized: i64,
+    #[serde(default)]
+    pub pending_count: i64,
+    #[serde(default)]
+    pub pending: Vec<AdminOrganizeItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageDeleteFailure {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminStorageDeleteResponse {
+    #[serde(default)]
+    pub deleted: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<AdminStorageDeleteFailure>,
+    #[serde(default)]
+    pub deleted_count: i64,
+    #[serde(default)]
+    pub failed_count: i64,
+    #[serde(default)]
+    pub pruned_covers: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1322,7 +1637,10 @@ mod tests {
                 sample_rate: 96_000,
                 ..Default::default()
             };
-            assert!(!ambiguous_m4a.is_lossless(), "m4a with quality={q:?} must not be lossless");
+            assert!(
+                !ambiguous_m4a.is_lossless(),
+                "m4a with quality={q:?} must not be lossless"
+            );
             assert!(!ambiguous_m4a.is_hi_res());
             assert_eq!(ambiguous_m4a.quality_label(), "M4A");
         }

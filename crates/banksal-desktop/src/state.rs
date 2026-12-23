@@ -15,11 +15,13 @@ use banksal_core::lyrics::{
     fetch_word_synced_lyrics, has_word_timing, lyrics_duration_plausible, lyrics_text_compatible,
 };
 use banksal_core::{
-    normalize_tier, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
-    AdminUserDetail, AdminUsersResponse, AlbumSummary, AppSettings, AudioEngine, AudioInput,
-    AudioSnapshot, BanksalClient, DacDeviceInfo, HistoryItem, ListeningChartPoint, LocalStore,
-    LyricLine, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary,
-    ProfileStatsResponse, SavedAccount, ThemeMode, UserInfo, VaultQuota,
+    normalize_tier, AdminApiKey, AdminIndexJob, AdminKeyInput, AdminKeysResponse,
+    AdminOrganizePreviewResponse, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
+    AdminStorageResponse, AdminUserDetail, AdminUsersResponse, AlbumSummary, AppSettings,
+    AudioEngine, AudioInput, AudioSnapshot, BanksalClient, DacDeviceInfo, HistoryItem,
+    ListeningChartPoint, LocalStore, LyricLine, PlaybackSessionSnapshot, PlaybackStatus,
+    PlayerTrack, PlaylistSummary, ProfileStatsResponse, SavedAccount, ThemeMode, UserInfo,
+    VaultQuota,
 };
 use gpui::{
     point, px, Bounds, ClipboardItem, Context, KeystrokeEvent, Pixels, RenderImage, ScrollHandle,
@@ -95,17 +97,59 @@ pub enum Route {
 impl Route {
     pub fn label(self, en: bool) -> &'static str {
         match self {
-            Route::Home => if en { "Home" } else { "Beranda" },
-            Route::Browse => if en { "Browse" } else { "Jelajah" },
+            Route::Home => {
+                if en {
+                    "Home"
+                } else {
+                    "Beranda"
+                }
+            }
+            Route::Browse => {
+                if en {
+                    "Browse"
+                } else {
+                    "Jelajah"
+                }
+            }
             Route::AlbumDetail => "Album",
-            Route::Collections => if en { "Collections" } else { "Koleksi" },
+            Route::Collections => {
+                if en {
+                    "Collections"
+                } else {
+                    "Koleksi"
+                }
+            }
             Route::Vault => "Vault",
             Route::Offline => "Offline",
-            Route::Player => if en { "Now Playing" } else { "Pemutar" },
-            Route::Settings => if en { "Settings" } else { "Setelan" },
+            Route::Player => {
+                if en {
+                    "Now Playing"
+                } else {
+                    "Pemutar"
+                }
+            }
+            Route::Settings => {
+                if en {
+                    "Settings"
+                } else {
+                    "Setelan"
+                }
+            }
             Route::Admin => "Admin",
-            Route::Profile => if en { "Profile" } else { "Profil" },
-            Route::Login => if en { "Sign In" } else { "Masuk" },
+            Route::Profile => {
+                if en {
+                    "Profile"
+                } else {
+                    "Profil"
+                }
+            }
+            Route::Login => {
+                if en {
+                    "Sign In"
+                } else {
+                    "Masuk"
+                }
+            }
         }
     }
 }
@@ -154,6 +198,18 @@ pub enum ActiveInput {
     AdminSetBudget,
     AdminSetConcurrent,
     AdminSetRate,
+    AdminKeySearch,
+    AdminKeyCreateName,
+    AdminKeyCreateTracks,
+    AdminKeyCreateGb,
+    AdminKeyCreateSlots,
+    AdminKeyEditName,
+    AdminKeyEditDays,
+    AdminKeyEditTracks,
+    AdminKeyEditGb,
+    AdminKeyEditSlots,
+    AdminStorageUploadPath,
+    AdminStorageSearch,
     TurntableScaleInput,
     PlayerTextScaleInput,
     LyricGlowInput,
@@ -358,6 +414,38 @@ pub enum BgEvent {
         gen: u64,
         req_id: u64,
         settings: AdminSettingsResponse,
+    },
+    AdminKeysLoaded {
+        gen: u64,
+        req_id: u64,
+        keys: AdminKeysResponse,
+    },
+    AdminKeyIssued {
+        gen: u64,
+        req_id: u64,
+        name: String,
+        plain: String,
+    },
+    AdminStorageLoaded {
+        gen: u64,
+        req_id: u64,
+        storage: AdminStorageResponse,
+    },
+    AdminStorageJobLoaded {
+        gen: u64,
+        req_id: u64,
+        job: Option<AdminIndexJob>,
+    },
+    AdminOrganizePreviewLoaded {
+        gen: u64,
+        req_id: u64,
+        preview: AdminOrganizePreviewResponse,
+    },
+    AdminStorageUploadProgress {
+        gen: u64,
+        req_id: u64,
+        sent: u64,
+        total: u64,
     },
     AdminActionDone {
         gen: u64,
@@ -597,8 +685,8 @@ pub struct BanksalApp {
     pub password_otp_input: String,
     pub password_otp_sent_to: String,
     pub password_code_busy: bool,
-    pub login_mode: String, // "credentials" | "token"
-    pub login_reset_mode: String, // "" | "request" | "confirm"
+    pub login_mode: String,         // "credentials" | "token"
+    pub login_reset_mode: String,   // "" | "request" | "confirm"
     pub profile_reset_mode: String, // "" | "request" | "confirm"
     pub reset_email_input: String,
     pub reset_code_input: String,
@@ -650,7 +738,7 @@ pub struct BanksalApp {
     pub last_active_input: Option<ActiveInput>,
     // Admin / Owner State (token admin disimpan hanya di memori, dicabut saat lock/logout/quit)
     pub admin_token: Option<String>,
-    pub admin_tab: String, // "overview" | "users" | "settings"
+    pub admin_tab: String, // "overview" | "keys" | "users" | "storage" | "settings"
     pub admin_loading_count: u32,
     pub admin_mutating: bool,
     pub admin_modal_open_seq: u64,
@@ -684,6 +772,45 @@ pub struct BanksalApp {
     pub admin_disable_error: String,
     pub admin_delete_user: Option<AdminUserDetail>,
     pub admin_delete_error: String,
+    pub admin_keys: Option<AdminKeysResponse>,
+    pub admin_keys_query: String,
+    pub admin_keys_status: String,
+    pub admin_keys_sort: String,
+    pub admin_keys_page: i64,
+    pub admin_key_create_open: bool,
+    pub admin_key_create_name: String,
+    pub admin_key_create_tracks: String,
+    pub admin_key_create_gb: String,
+    pub admin_key_create_slots: String,
+    pub admin_key_create_unlimited: bool,
+    pub admin_key_create_error: String,
+    pub admin_key_edit: Option<AdminApiKey>,
+    pub admin_key_edit_name: String,
+    pub admin_key_edit_status: String,
+    pub admin_key_edit_days: String,
+    pub admin_key_edit_tracks: String,
+    pub admin_key_edit_gb: String,
+    pub admin_key_edit_slots: String,
+    pub admin_key_edit_unlimited: bool,
+    pub admin_key_edit_error: String,
+    pub admin_key_confirm: Option<AdminApiKey>,
+    pub admin_key_confirm_kind: String,
+    pub admin_key_confirm_error: String,
+    pub admin_key_issued: Option<(String, String)>,
+    pub admin_storage: Option<AdminStorageResponse>,
+    pub admin_storage_prefix: String,
+    pub admin_storage_status: String,
+    pub admin_storage_after: String,
+    pub admin_storage_query: String,
+    pub admin_storage_selected: HashSet<String>,
+    pub admin_storage_job: Option<AdminIndexJob>,
+    pub admin_storage_organize: Option<AdminOrganizePreviewResponse>,
+    pub admin_storage_upload_path: String,
+    pub admin_storage_auto_organize: bool,
+    pub admin_storage_uploading: bool,
+    pub admin_storage_progress: String,
+    pub admin_storage_confirm: String,
+    pub admin_storage_error: String,
     pub admin_settings_dirty: bool,
     pub admin_settings_confirm_discard: bool,
     pub admin_settings_save_req_id: u64,
@@ -691,6 +818,9 @@ pub struct BanksalApp {
     pub admin_users_req_id: u64,
     pub admin_settings_req_id: u64,
     pub admin_create_req_id: u64,
+    pub admin_keys_req_id: u64,
+    pub admin_storage_req_id: u64,
+    pub admin_storage_job_req_id: u64,
     pub admin_unlock_handles: Vec<tokio::task::JoinHandle<()>>,
     pub admin_gen: Arc<AtomicU64>,
     pub quitting: Arc<AtomicBool>,
@@ -770,18 +900,20 @@ impl BanksalApp {
         let cached_entries = if active_acct_id.is_empty() {
             Vec::new()
         } else {
-            store.list_cached_tracks_for(&active_acct_id).unwrap_or_default()
+            store
+                .list_cached_tracks_for(&active_acct_id)
+                .unwrap_or_default()
         };
-        let cached_ids: HashSet<String> = cached_entries
-            .iter()
-            .map(|c| c.track.id.clone())
-            .collect();
+        let cached_ids: HashSet<String> =
+            cached_entries.iter().map(|c| c.track.id.clone()).collect();
         let offline_tracks: Vec<PlayerTrack> =
             cached_entries.into_iter().map(|c| c.track).collect();
         let (cache_count, cache_bytes) = if active_acct_id.is_empty() {
             (0, 0)
         } else {
-            store.cache_total_bytes_for(&active_acct_id).unwrap_or((0, 0))
+            store
+                .cache_total_bytes_for(&active_acct_id)
+                .unwrap_or((0, 0))
         };
         let mut account_avatar_paths = HashMap::new();
         for a in &accounts {
@@ -824,7 +956,10 @@ impl BanksalApp {
             client: None,
             settings,
             accounts,
-            account_id: active_acct.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
+            account_id: active_acct
+                .as_ref()
+                .map(|a| a.id.clone())
+                .unwrap_or_default(),
             server_url: active_acct
                 .as_ref()
                 .map(|a| a.server_url.clone())
@@ -1102,6 +1237,45 @@ impl BanksalApp {
             admin_disable_error: String::new(),
             admin_delete_user: None,
             admin_delete_error: String::new(),
+            admin_keys: None,
+            admin_keys_query: String::new(),
+            admin_keys_status: String::new(),
+            admin_keys_sort: "terbaru".to_string(),
+            admin_keys_page: 1,
+            admin_key_create_open: false,
+            admin_key_create_name: String::new(),
+            admin_key_create_tracks: String::new(),
+            admin_key_create_gb: String::new(),
+            admin_key_create_slots: String::new(),
+            admin_key_create_unlimited: false,
+            admin_key_create_error: String::new(),
+            admin_key_edit: None,
+            admin_key_edit_name: String::new(),
+            admin_key_edit_status: "aktif".to_string(),
+            admin_key_edit_days: String::new(),
+            admin_key_edit_tracks: String::new(),
+            admin_key_edit_gb: String::new(),
+            admin_key_edit_slots: String::new(),
+            admin_key_edit_unlimited: false,
+            admin_key_edit_error: String::new(),
+            admin_key_confirm: None,
+            admin_key_confirm_kind: String::new(),
+            admin_key_confirm_error: String::new(),
+            admin_key_issued: None,
+            admin_storage: None,
+            admin_storage_prefix: String::new(),
+            admin_storage_status: String::new(),
+            admin_storage_after: String::new(),
+            admin_storage_query: String::new(),
+            admin_storage_selected: HashSet::new(),
+            admin_storage_job: None,
+            admin_storage_organize: None,
+            admin_storage_upload_path: String::new(),
+            admin_storage_auto_organize: true,
+            admin_storage_uploading: false,
+            admin_storage_progress: String::new(),
+            admin_storage_confirm: String::new(),
+            admin_storage_error: String::new(),
             admin_settings_dirty: false,
             admin_settings_confirm_discard: false,
             admin_settings_save_req_id: 0,
@@ -1109,6 +1283,9 @@ impl BanksalApp {
             admin_users_req_id: 0,
             admin_settings_req_id: 0,
             admin_create_req_id: 0,
+            admin_keys_req_id: 0,
+            admin_storage_req_id: 0,
+            admin_storage_job_req_id: 0,
             admin_unlock_handles: Vec::new(),
             admin_gen: Arc::new(AtomicU64::new(0)),
             quitting: Arc::new(AtomicBool::new(false)),
@@ -1467,7 +1644,8 @@ impl BanksalApp {
         };
         if let Some(target_y) = target_opt {
             if self.settings.reduce_motion {
-                self.settings_scroll.set_offset(point(px(0.0), px(target_y)));
+                self.settings_scroll
+                    .set_offset(point(px(0.0), px(target_y)));
                 self.settings_scroll_target_y = None;
                 self.settings_last_anim_y = None;
                 self.settings_spy_lock_until = None;
@@ -1547,7 +1725,9 @@ impl BanksalApp {
                     let ratio = (1.0 - (f32::from(pos.y) - f32::from(b.top())) / h).clamp(0.0, 1.0);
                     let raw = -12.0 + ratio * 24.0;
                     let snapped = (raw * 2.0).round() * 0.5;
-                    if (self.settings.eq_bands[idx] - snapped).abs() > 0.01 || !self.settings.eq_enabled {
+                    if (self.settings.eq_bands[idx] - snapped).abs() > 0.01
+                        || !self.settings.eq_enabled
+                    {
                         self.settings.eq_enabled = true;
                         self.settings.eq_mode = "geq".into();
                         self.settings.eq_preset = "custom".into();
@@ -1659,10 +1839,13 @@ impl BanksalApp {
                             }
                         }
                     } else {
-                        let thumb_opt = match cli.fetch_user_avatar_bytes(user.id, &user.avatar_url).await {
-                            Ok(bytes) if !bytes.is_empty() => Some(downscale_square_avatar(&bytes, 256)),
-                            _ => None,
-                        };
+                        let thumb_opt =
+                            match cli.fetch_user_avatar_bytes(user.id, &user.avatar_url).await {
+                                Ok(bytes) if !bytes.is_empty() => {
+                                    Some(downscale_square_avatar(&bytes, 256))
+                                }
+                                _ => None,
+                            };
                         if let Ok(guard) = avatar_gens.lock() {
                             if guard.get(&acct.id).copied().unwrap_or(0) == sync_av_gen {
                                 if let Some(thumb) = thumb_opt {
@@ -1732,7 +1915,10 @@ impl BanksalApp {
 
             // Ambil avatar akun lain untuk Account Switcher popover
             let mut other_map: HashMap<String, (u64, Option<PathBuf>)> = HashMap::new();
-            for oa in accounts.into_iter().filter(|a| a.id != acct.id && !a.token.trim().is_empty()) {
+            for oa in accounts
+                .into_iter()
+                .filter(|a| a.id != acct.id && !a.token.trim().is_empty())
+            {
                 let oa_av_gen = current_avatar_gen(&avatar_gens, &oa.id);
                 if let Ok(oc) = BanksalClient::new(&oa.server_url, Some(oa.token.clone())) {
                     if let Ok(u) = oc.get_me_profile().await {
@@ -2058,6 +2244,9 @@ impl BanksalApp {
         self.admin_users_req_id = self.admin_users_req_id.wrapping_add(1);
         self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
         self.admin_create_req_id = self.admin_create_req_id.wrapping_add(1);
+        self.admin_keys_req_id = self.admin_keys_req_id.wrapping_add(1);
+        self.admin_storage_req_id = self.admin_storage_req_id.wrapping_add(1);
+        self.admin_storage_job_req_id = self.admin_storage_job_req_id.wrapping_add(1);
         self.admin_set_durasi.clear();
         self.admin_set_kuota_ip.clear();
         self.admin_set_kuota_key.clear();
@@ -2079,6 +2268,37 @@ impl BanksalApp {
         self.admin_disable_error.clear();
         self.admin_delete_user = None;
         self.admin_delete_error.clear();
+        self.admin_keys = None;
+        self.admin_keys_query.clear();
+        self.admin_keys_status.clear();
+        self.admin_keys_sort = "terbaru".to_string();
+        self.admin_keys_page = 1;
+        self.admin_key_create_open = false;
+        self.admin_key_create_name.clear();
+        self.admin_key_create_tracks.clear();
+        self.admin_key_create_gb.clear();
+        self.admin_key_create_slots.clear();
+        self.admin_key_create_unlimited = false;
+        self.admin_key_create_error.clear();
+        self.admin_key_edit = None;
+        self.admin_key_edit_error.clear();
+        self.admin_key_confirm = None;
+        self.admin_key_confirm_kind.clear();
+        self.admin_key_confirm_error.clear();
+        self.admin_key_issued = None;
+        self.admin_storage = None;
+        self.admin_storage_prefix.clear();
+        self.admin_storage_status.clear();
+        self.admin_storage_after.clear();
+        self.admin_storage_query.clear();
+        self.admin_storage_selected.clear();
+        self.admin_storage_job = None;
+        self.admin_storage_organize = None;
+        self.admin_storage_upload_path.clear();
+        self.admin_storage_uploading = false;
+        self.admin_storage_progress.clear();
+        self.admin_storage_confirm.clear();
+        self.admin_storage_error.clear();
         for f in [
             ActiveInput::AdminUnlockPassword,
             ActiveInput::AdminCreatePassword,
@@ -2134,8 +2354,8 @@ impl BanksalApp {
                 Ok(res) if !res.plain.trim().is_empty() => {
                     if gen_arc.load(Ordering::SeqCst) != gen || quitting.load(Ordering::SeqCst) {
                         if let Ok(rcli) = BanksalClient::new(&orig_server, Some(res.plain)) {
-                            let _ = tokio::time::timeout(Duration::from_secs(10), rcli.logout())
-                                .await;
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(10), rcli.logout()).await;
                         }
                         return;
                     }
@@ -2185,7 +2405,10 @@ impl BanksalApp {
 
     pub fn load_admin_all(&mut self) {
         self.load_admin_stats();
+        self.load_admin_keys();
         self.load_admin_users();
+        self.load_admin_storage();
+        self.load_admin_storage_job();
         self.load_admin_settings();
     }
 
@@ -2324,7 +2547,10 @@ impl BanksalApp {
         self.admin_create_error.clear();
         self.rt.spawn(async move {
             let disp_opt = (!display.is_empty()).then_some(display.as_str());
-            match cli.admin_create_user(&username, disp_opt, &role, &password).await {
+            match cli
+                .admin_create_user(&username, disp_opt, &role, &password)
+                .await
+            {
                 Ok(_) => {
                     let _ = tx.send(BgEvent::AdminActionDone {
                         gen,
@@ -2386,7 +2612,10 @@ impl BanksalApp {
         self.admin_mutating = true;
         self.admin_quota_error.clear();
         self.rt.spawn(async move {
-            match cli.admin_patch_user_quota(target.id, &tier, gb_val, byo).await {
+            match cli
+                .admin_patch_user_quota(target.id, &tier, gb_val, byo)
+                .await
+            {
                 Ok(_) => {
                     let _ = tx.send(BgEvent::AdminActionDone {
                         gen,
@@ -2579,9 +2808,8 @@ impl BanksalApp {
         let Some(cli) = self.admin_client() else {
             return;
         };
-        let parse_pos = |raw: &str| -> Option<i32> {
-            raw.trim().parse::<i32>().ok().filter(|&v| v >= 1)
-        };
+        let parse_pos =
+            |raw: &str| -> Option<i32> { raw.trim().parse::<i32>().ok().filter(|&v| v >= 1) };
         let (Some(dur), Some(kip), Some(kmk), Some(bud), Some(con), Some(rate)) = (
             parse_pos(&self.admin_set_durasi).filter(|&v| v <= 30),
             parse_pos(&self.admin_set_kuota_ip),
@@ -2641,6 +2869,689 @@ impl BanksalApp {
                         req_id,
                         target_user_id: 0,
                         target: "settings_save",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn load_admin_keys(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_keys_req_id = self.admin_keys_req_id.wrapping_add(1);
+        let req_id = self.admin_keys_req_id;
+        self.admin_loading_count = self.admin_loading_count.saturating_add(1);
+        let en = self.is_english();
+        let (q, status, sort, page) = (
+            self.admin_keys_query.clone(),
+            self.admin_keys_status.clone(),
+            self.admin_keys_sort.clone(),
+            self.admin_keys_page,
+        );
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_list_keys(&q, &status, &sort, page, 10).await {
+                Ok(keys) => {
+                    let _ = tx.send(BgEvent::AdminKeysLoaded { gen, req_id, keys });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "keys_load",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    fn admin_key_limits(&self) -> (i64, i64, i64) {
+        // (max days, max tracks per key, budget GB) mengikuti batas global server.
+        match &self.admin_keys {
+            Some(k) if k.limits.days > 0 => {
+                (k.limits.days, k.limits.max_per_key, k.limits.budget_gb)
+            }
+            _ => (30, 60, 20),
+        }
+    }
+
+    fn parse_admin_key_quota(
+        &self,
+        tracks_raw: &str,
+        gb_raw: &str,
+        slots_raw: &str,
+        en: bool,
+    ) -> Result<(Option<i64>, Option<f64>, Option<i64>), String> {
+        let (_, max_tracks, budget_gb) = self.admin_key_limits();
+        let tracks = if tracks_raw.trim().is_empty() {
+            None
+        } else {
+            match tracks_raw.trim().parse::<i64>() {
+                Ok(n) if (0..=max_tracks).contains(&n) => Some(n),
+                _ => {
+                    return Err(if en {
+                        format!("Daily track quota must be 0..{max_tracks}.")
+                    } else {
+                        format!("Kuota track harian harus 0..{max_tracks}.")
+                    })
+                }
+            }
+        };
+        let gb = if gb_raw.trim().is_empty() {
+            None
+        } else {
+            match gb_raw.trim().replace(',', ".").parse::<f64>() {
+                Ok(g) if g >= 0.0 && g <= budget_gb as f64 => Some(g),
+                _ => {
+                    return Err(if en {
+                        format!("Daily data limit must be at most {budget_gb} GB.")
+                    } else {
+                        format!("Batas data harian maksimal {budget_gb} GB.")
+                    })
+                }
+            }
+        };
+        let slots = if slots_raw.trim().is_empty() {
+            None
+        } else {
+            match slots_raw.trim().parse::<i64>() {
+                Ok(n) if (0..=64).contains(&n) => Some(n),
+                _ => {
+                    return Err(if en {
+                        "Concurrent streams must be 0..64.".into()
+                    } else {
+                        "Stream bersamaan harus 0..64.".into()
+                    })
+                }
+            }
+        };
+        Ok((tracks, gb, slots))
+    }
+
+    pub fn admin_submit_create_key(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let name = self.admin_key_create_name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 40 {
+            self.admin_key_create_error = if en {
+                "Addon name is required (max 40 characters).".into()
+            } else {
+                "Nama addon wajib diisi (maksimal 40 karakter).".into()
+            };
+            return;
+        }
+        let (tracks, gb, slots) = match self.parse_admin_key_quota(
+            &self.admin_key_create_tracks.clone(),
+            &self.admin_key_create_gb.clone(),
+            &self.admin_key_create_slots.clone(),
+            en,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                self.admin_key_create_error = e;
+                return;
+            }
+        };
+        let input = AdminKeyInput {
+            name: Some(name),
+            unlimited: Some(self.admin_key_create_unlimited),
+            daily_tracks: tracks.filter(|&n| n > 0),
+            daily_gb: gb.filter(|&g| g > 0.0),
+            slots: slots.filter(|&n| n > 0),
+            ..Default::default()
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_key_create_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_create_key(&input).await {
+                Ok(env) => {
+                    let _ = tx.send(BgEvent::AdminKeyIssued {
+                        gen,
+                        req_id,
+                        name: env.key.name.clone(),
+                        plain: env.plain.clone(),
+                    });
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: env.key.id,
+                        toast: if en {
+                            "API key issued.".into()
+                        } else {
+                            "API key berhasil diterbitkan.".into()
+                        },
+                        reload_users: false,
+                        close_modal: "key_create",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "key_create",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_submit_edit_key(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(target) = self.admin_key_edit.clone() else {
+            return;
+        };
+        let name = self.admin_key_edit_name.trim().to_string();
+        if name.chars().count() > 40 {
+            self.admin_key_edit_error = if en {
+                "Addon name is at most 40 characters.".into()
+            } else {
+                "Nama addon maksimal 40 karakter.".into()
+            };
+            return;
+        }
+        let (max_days, _, _) = self.admin_key_limits();
+        let days = if self.admin_key_edit_days.trim().is_empty() {
+            None
+        } else {
+            match self.admin_key_edit_days.trim().parse::<i64>() {
+                Ok(d) if (1..=max_days).contains(&d) => Some(d),
+                _ => {
+                    self.admin_key_edit_error = if en {
+                        format!("Validity must be 1..{max_days} days.")
+                    } else {
+                        format!("Masa berlaku harus 1..{max_days} hari.")
+                    };
+                    return;
+                }
+            }
+        };
+        let (tracks, gb, slots) = match self.parse_admin_key_quota(
+            &self.admin_key_edit_tracks.clone(),
+            &self.admin_key_edit_gb.clone(),
+            &self.admin_key_edit_slots.clone(),
+            en,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                self.admin_key_edit_error = e;
+                return;
+            }
+        };
+        // Samakan web: field kuota kosong berarti 0 (ikut batas global).
+        let input = AdminKeyInput {
+            note: Some(name),
+            status: Some(self.admin_key_edit_status.clone()),
+            days,
+            unlimited: Some(self.admin_key_edit_unlimited),
+            daily_tracks: Some(tracks.unwrap_or(0)),
+            daily_gb: Some(gb.unwrap_or(0.0)),
+            slots: Some(slots.unwrap_or(0)),
+            ..Default::default()
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_key_edit_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_patch_key(target.id, &input).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        toast: if en {
+                            "Changes saved.".into()
+                        } else {
+                            "Perubahan disimpan.".into()
+                        },
+                        reload_users: false,
+                        close_modal: "key_edit",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target.id,
+                        target: "key_edit",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Aksi konfirmasi key: revoke / restore / delete / revoke_all.
+    pub fn admin_submit_key_confirm(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let kind = self.admin_key_confirm_kind.clone();
+        let target_id = self.admin_key_confirm.as_ref().map(|k| k.id).unwrap_or(0);
+        if kind != "revoke_all" && target_id == 0 {
+            return;
+        }
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_key_confirm_error.clear();
+        self.rt.spawn(async move {
+            let result: Result<String, banksal_core::ApiError> = match kind.as_str() {
+                "revoke" => cli.admin_revoke_key(target_id).await.map(|_| {
+                    if en {
+                        "API key revoked."
+                    } else {
+                        "API key dicabut."
+                    }
+                    .to_string()
+                }),
+                "restore" => cli.admin_restore_key(target_id).await.map(|_| {
+                    if en {
+                        "API key restored."
+                    } else {
+                        "API key dipulihkan."
+                    }
+                    .to_string()
+                }),
+                "delete" => cli.admin_delete_key(target_id).await.map(|_| {
+                    if en {
+                        "API key permanently deleted."
+                    } else {
+                        "API key dihapus permanen."
+                    }
+                    .to_string()
+                }),
+                _ => cli.admin_revoke_all_keys().await.map(|r| {
+                    if en {
+                        format!("{} API keys revoked.", r.revoked)
+                    } else {
+                        format!("{} API key dicabut.", r.revoked)
+                    }
+                }),
+            };
+            match result {
+                Ok(toast) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: target_id,
+                        toast,
+                        reload_users: false,
+                        close_modal: "key_confirm",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: target_id,
+                        target: "key_confirm",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn load_admin_storage(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_storage_req_id = self.admin_storage_req_id.wrapping_add(1);
+        let req_id = self.admin_storage_req_id;
+        self.admin_loading_count = self.admin_loading_count.saturating_add(1);
+        let en = self.is_english();
+        let (prefix, status, after) = (
+            self.admin_storage_prefix.clone(),
+            self.admin_storage_status.clone(),
+            self.admin_storage_after.clone(),
+        );
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_list_storage(&prefix, &status, &after).await {
+                Ok(storage) => {
+                    let _ = tx.send(BgEvent::AdminStorageLoaded {
+                        gen,
+                        req_id,
+                        storage,
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage_load",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn load_admin_storage_job(&mut self) {
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_storage_job_req_id = self.admin_storage_job_req_id.wrapping_add(1);
+        let req_id = self.admin_storage_job_req_id;
+        let en = self.is_english();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.admin_storage_current_job().await {
+                Ok(resp) => {
+                    let _ = tx.send(BgEvent::AdminStorageJobLoaded {
+                        gen,
+                        req_id,
+                        job: resp.job,
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage_job_load",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_storage_open_organize_preview(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let prefix = self.admin_storage_prefix.clone();
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_storage_error.clear();
+        self.rt.spawn(async move {
+            match cli.admin_storage_organize_preview(&prefix).await {
+                Ok(preview) => {
+                    let _ = tx.send(BgEvent::AdminOrganizePreviewLoaded {
+                        gen,
+                        req_id,
+                        preview,
+                    });
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast: String::new(),
+                        reload_users: false,
+                        close_modal: "storage_organize_preview",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Aksi konfirmasi penyimpanan: delete (objek terpilih), organize,
+    /// index_belum (indeks yang belum terindeks), index_selected.
+    pub fn admin_submit_storage_confirm(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let kind = self.admin_storage_confirm.clone();
+        let prefix = self.admin_storage_prefix.clone();
+        let mut selected: Vec<String> = self.admin_storage_selected.iter().cloned().collect();
+        selected.sort();
+        if (kind == "delete" || kind == "index_selected") && selected.is_empty() {
+            return;
+        }
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.admin_storage_error.clear();
+        self.rt.spawn(async move {
+            let result: Result<String, banksal_core::ApiError> = match kind.as_str() {
+                "delete" => cli.admin_storage_delete(&selected, true).await.map(|r| {
+                    if en {
+                        format!(
+                            "{} objects deleted, {} failed.",
+                            r.deleted_count, r.failed_count
+                        )
+                    } else {
+                        format!(
+                            "{} objek dihapus, {} gagal.",
+                            r.deleted_count, r.failed_count
+                        )
+                    }
+                }),
+                "organize" => cli.admin_storage_organize_start(&prefix).await.map(|r| {
+                    if r.already_organized == Some(true) {
+                        if en {
+                            "Everything is already organized.".to_string()
+                        } else {
+                            "Semua sudah terorganisasi.".to_string()
+                        }
+                    } else if en {
+                        "Organize job started.".to_string()
+                    } else {
+                        "Job organize dimulai.".to_string()
+                    }
+                }),
+                "index_selected" => cli.admin_storage_start_index(&selected, "").await.map(|_| {
+                    if en {
+                        "Index job started.".to_string()
+                    } else {
+                        "Job indeks dimulai.".to_string()
+                    }
+                }),
+                _ => cli.admin_storage_start_index(&[], &prefix).await.map(|_| {
+                    if en {
+                        "Index job started.".to_string()
+                    } else {
+                        "Job indeks dimulai.".to_string()
+                    }
+                }),
+            };
+            match result {
+                Ok(toast) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast,
+                        reload_users: false,
+                        close_modal: "storage_confirm",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage_confirm",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_storage_cancel_job(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let Some(job) = self.admin_storage_job.clone() else {
+            return;
+        };
+        if job.status != "running" {
+            return;
+        }
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_mutating = true;
+        self.rt.spawn(async move {
+            match cli.admin_storage_cancel_job(&job.id).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast: if en {
+                            "Job cancellation requested.".into()
+                        } else {
+                            "Pembatalan job diminta.".into()
+                        },
+                        reload_users: false,
+                        close_modal: "storage_job_cancel",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage",
+                        error: e.user_message(en),
+                        lock_if_unauth: lock,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn admin_storage_upload(&mut self) {
+        if self.admin_mutating || self.admin_storage_uploading {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let raw = self
+            .admin_storage_upload_path
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        let path = PathBuf::from(&raw);
+        if raw.is_empty() || !path.is_file() {
+            self.admin_storage_error = if en {
+                "Choose an existing audio file path first.".into()
+            } else {
+                "Pilih path berkas audio yang ada terlebih dahulu.".into()
+            };
+            return;
+        }
+        let prefix = self.admin_storage_prefix.clone();
+        let auto_organize = self.admin_storage_auto_organize;
+        let gen = self.admin_gen.load(Ordering::SeqCst);
+        self.admin_modal_open_seq = self.admin_modal_open_seq.wrapping_add(1);
+        let req_id = self.admin_modal_open_seq;
+        let tx = self.bg_tx.clone();
+        self.admin_storage_uploading = true;
+        self.admin_storage_progress.clear();
+        self.admin_storage_error.clear();
+        self.rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let result = cli
+                .admin_storage_upload_file(&path, &prefix, auto_organize, move |sent, total| {
+                    let _ = tx_prog.send(BgEvent::AdminStorageUploadProgress {
+                        gen,
+                        req_id,
+                        sent,
+                        total,
+                    });
+                })
+                .await;
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(BgEvent::AdminActionDone {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        toast: if en {
+                            "Upload complete; indexing runs on the server.".into()
+                        } else {
+                            "Unggahan selesai; indeks berjalan di server.".into()
+                        },
+                        reload_users: false,
+                        close_modal: "storage_upload",
+                    });
+                }
+                Err(e) => {
+                    let lock = e.is_unauthorized();
+                    let _ = tx.send(BgEvent::AdminActionFailed {
+                        gen,
+                        req_id,
+                        target_user_id: 0,
+                        target: "storage_upload",
                         error: e.user_message(en),
                         lock_if_unauth: lock,
                     });
@@ -2903,7 +3814,8 @@ impl BanksalApp {
             } else {
                 parse_custom_folders(&folder)
             };
-            let tracks = scan_local_music_with_options(&roots, min_secs, skip_banksal, Some(&store));
+            let tracks =
+                scan_local_music_with_options(&roots, min_secs, skip_banksal, Some(&store));
             let albums = build_local_albums(&tracks);
             let count = tracks.len();
             let _ = tx.send(BgEvent::LocalScanDone {
@@ -3059,8 +3971,7 @@ impl BanksalApp {
             match input_res {
                 Ok(input) => {
                     let started = {
-                        let _start_guard =
-                            start_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let _start_guard = start_lock.lock().unwrap_or_else(|e| e.into_inner());
                         if pgen.load(Ordering::SeqCst) == gen
                             && agen_ref.load(Ordering::SeqCst) == agen
                         {
@@ -3099,8 +4010,7 @@ impl BanksalApp {
                     }
                 }
                 Err(err) => {
-                    if pgen.load(Ordering::SeqCst) == gen
-                        && agen_ref.load(Ordering::SeqCst) == agen
+                    if pgen.load(Ordering::SeqCst) == gen && agen_ref.load(Ordering::SeqCst) == agen
                     {
                         audio.stop();
                         let _ = tx.send(BgEvent::PlaybackError(err));
@@ -3247,24 +4157,31 @@ impl BanksalApp {
                     None
                 }
             } else {
-                fetch_lyrics_from_provider(&prov, &trk.title, &trk.artist, &trk.album, trk.duration_ms)
-                    .await
-                    .map(|r| {
-                        (
-                            clean_lyric_lines(r.lines),
-                            clean_plain_lyrics(&r.text),
-                            if r.source.is_empty() {
-                                prov.clone()
-                            } else {
-                                r.source
-                            },
-                        )
-                    })
+                fetch_lyrics_from_provider(
+                    &prov,
+                    &trk.title,
+                    &trk.artist,
+                    &trk.album,
+                    trk.duration_ms,
+                )
+                .await
+                .map(|r| {
+                    (
+                        clean_lyric_lines(r.lines),
+                        clean_plain_lyrics(&r.text),
+                        if r.source.is_empty() {
+                            prov.clone()
+                        } else {
+                            r.source
+                        },
+                    )
+                })
             };
 
             if let Some((lines, plain, src)) = fetched {
                 if !lines.is_empty() || !plain.is_empty() {
-                    let tagged = if !prov.eq_ignore_ascii_case("auto") && !src.ends_with("(Manual)") {
+                    let tagged = if !prov.eq_ignore_ascii_case("auto") && !src.ends_with("(Manual)")
+                    {
                         format!("{src} (Manual)")
                     } else {
                         src
@@ -3292,7 +4209,10 @@ impl BanksalApp {
             return;
         };
         let next = (self.lyric_offset_ms + delta_ms).clamp(-15_000, 15_000);
-        self.lyric_offset_ms = self.store.set_lyric_offset_ms(&trk.id, next).unwrap_or(next);
+        self.lyric_offset_ms = self
+            .store
+            .set_lyric_offset_ms(&trk.id, next)
+            .unwrap_or(next);
     }
 
     pub fn reset_lyric_offset(&mut self) {
@@ -3817,11 +4737,13 @@ impl BanksalApp {
             self.show_toast(self.download_denial_message(denial));
             return;
         }
-        if self
-            .download_jobs
-            .iter()
-            .any(|j| j.track.id == track.id && matches!(j.status, DownloadStatus::Queued | DownloadStatus::Downloading))
-        {
+        if self.download_jobs.iter().any(|j| {
+            j.track.id == track.id
+                && matches!(
+                    j.status,
+                    DownloadStatus::Queued | DownloadStatus::Downloading
+                )
+        }) {
             return;
         }
         self.download_jobs.retain(|j| j.track.id != track.id);
@@ -3857,7 +4779,10 @@ impl BanksalApp {
             }
             if !self.download_jobs.iter().any(|j| {
                 j.track.id == t.id
-                    && matches!(j.status, DownloadStatus::Queued | DownloadStatus::Downloading)
+                    && matches!(
+                        j.status,
+                        DownloadStatus::Queued | DownloadStatus::Downloading
+                    )
             }) {
                 self.download_jobs.retain(|j| j.track.id != t.id);
                 self.download_jobs.push(DownloadJob {
@@ -3901,7 +4826,11 @@ impl BanksalApp {
             "Dibatalkan"
         };
         let mut was_active = false;
-        if let Some(j) = self.download_jobs.iter_mut().find(|j| j.track.id == track_id) {
+        if let Some(j) = self
+            .download_jobs
+            .iter_mut()
+            .find(|j| j.track.id == track_id)
+        {
             j.cancel.store(true, Ordering::SeqCst);
             if j.status == DownloadStatus::Downloading {
                 was_active = true;
@@ -3935,7 +4864,10 @@ impl BanksalApp {
             "Dibatalkan"
         };
         for j in &mut self.download_jobs {
-            if matches!(j.status, DownloadStatus::Queued | DownloadStatus::Downloading) {
+            if matches!(
+                j.status,
+                DownloadStatus::Queued | DownloadStatus::Downloading
+            ) {
                 j.cancel.store(true, Ordering::SeqCst);
                 j.status = DownloadStatus::Cancelled;
                 j.progress_pct = 0;
@@ -3947,7 +4879,11 @@ impl BanksalApp {
     pub fn toggle_pause_downloads(&mut self) {
         if self.downloads_paused {
             self.downloads_paused = false;
-            let queued_msg = if self.is_english() { "Queued" } else { "Menunggu…" };
+            let queued_msg = if self.is_english() {
+                "Queued"
+            } else {
+                "Menunggu…"
+            };
             for j in &mut self.download_jobs {
                 if j.status == DownloadStatus::Queued {
                     j.message = queued_msg.into();
@@ -3959,9 +4895,17 @@ impl BanksalApp {
             if let Some(abort) = self.download_active_abort.take() {
                 abort.abort();
             }
-            let paused_msg = if self.is_english() { "Paused" } else { "Dijeda" };
+            let paused_msg = if self.is_english() {
+                "Paused"
+            } else {
+                "Dijeda"
+            };
             if let Some(active_tid) = self.download_active_track_id.take() {
-                if let Some(j) = self.download_jobs.iter_mut().find(|j| j.track.id == active_tid) {
+                if let Some(j) = self
+                    .download_jobs
+                    .iter_mut()
+                    .find(|j| j.track.id == active_tid)
+                {
                     if j.status == DownloadStatus::Downloading {
                         j.status = DownloadStatus::Queued;
                         j.cancel = Arc::new(AtomicBool::new(false));
@@ -3991,7 +4935,11 @@ impl BanksalApp {
             "Menunggu ulang…"
         };
         self.downloads_paused = false;
-        if let Some(j) = self.download_jobs.iter_mut().find(|j| j.track.id == track_id) {
+        if let Some(j) = self
+            .download_jobs
+            .iter_mut()
+            .find(|j| j.track.id == track_id)
+        {
             j.cancel = Arc::new(AtomicBool::new(false));
             j.status = DownloadStatus::Queued;
             j.progress_pct = 0;
@@ -4602,9 +5550,21 @@ impl BanksalApp {
             }
             let tid = ids[0].clone();
             if let Some(trk) = self.vault_tracks.iter().find(|t| t.id == tid).cloned() {
-                let next_title = if title.is_empty() { trk.title.clone() } else { title };
-                let next_artist = if artist.is_empty() { trk.artist.clone() } else { artist };
-                let next_album = if album.is_empty() { trk.album.clone() } else { album };
+                let next_title = if title.is_empty() {
+                    trk.title.clone()
+                } else {
+                    title
+                };
+                let next_artist = if artist.is_empty() {
+                    trk.artist.clone()
+                } else {
+                    artist
+                };
+                let next_album = if album.is_empty() {
+                    trk.album.clone()
+                } else {
+                    album
+                };
                 // Terapkan langsung ke state memori agar Vault & Album Detail langsung berubah
                 for list in [
                     &mut self.vault_tracks,
@@ -4770,7 +5730,8 @@ impl BanksalApp {
             "day" | "week" | "month" | "year" => period,
             _ => "week",
         };
-        if self.stats_period == norm && matches!(self.stats_chart_state, StatsChartState::Ready(_)) {
+        if self.stats_period == norm && matches!(self.stats_chart_state, StatsChartState::Ready(_))
+        {
             return;
         }
         self.stats_period = norm.to_string();
@@ -5514,7 +6475,8 @@ impl BanksalApp {
                         info: if en {
                             "Password reset. Please sign in with your new password.".into()
                         } else {
-                            "Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.".into()
+                            "Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru."
+                                .into()
                         },
                         error: String::new(),
                     });
@@ -5655,15 +6617,22 @@ impl BanksalApp {
 
     pub fn apply_audio_settings(&mut self) {
         self.audio.set_buffer_ms(self.settings.buffer_ms);
-        self.audio.set_replay_gain_mode(&self.settings.replay_gain_mode);
+        self.audio
+            .set_replay_gain_mode(&self.settings.replay_gain_mode);
         self.audio.set_channel_mode(&self.settings.channel_mode);
-        self.audio.set_bit_perfect_app_volume(self.settings.bit_perfect_app_volume);
-        self.audio.set_direct_dac_device(&self.settings.direct_dac_device);
+        self.audio
+            .set_bit_perfect_app_volume(self.settings.bit_perfect_app_volume);
+        self.audio
+            .set_direct_dac_device(&self.settings.direct_dac_device);
         self.audio.set_crossfade_secs(self.settings.crossfade_secs);
-        self.audio.set_replay_gain_bypass_bit_perfect(self.settings.replay_gain_bypass_bit_perfect);
-        self.audio.set_stream_cache_enabled(self.settings.stream_cache_enabled);
-        self.audio.set_stream_cache_prefetch_secs(self.settings.stream_prefetch_secs);
-        self.audio.set_stream_cache_max_mb(self.settings.stream_cache_max_mb);
+        self.audio
+            .set_replay_gain_bypass_bit_perfect(self.settings.replay_gain_bypass_bit_perfect);
+        self.audio
+            .set_stream_cache_enabled(self.settings.stream_cache_enabled);
+        self.audio
+            .set_stream_cache_prefetch_secs(self.settings.stream_prefetch_secs);
+        self.audio
+            .set_stream_cache_max_mb(self.settings.stream_cache_max_mb);
         let pref = if self.settings.output_device.trim().is_empty() {
             None
         } else {
@@ -5675,7 +6644,8 @@ impl BanksalApp {
     }
 
     pub fn apply_eq_settings(&mut self) {
-        self.audio.set_eq_config(eq_config_from_settings(&self.settings));
+        self.audio
+            .set_eq_config(eq_config_from_settings(&self.settings));
         self.save_settings();
     }
 
@@ -6018,6 +6988,18 @@ impl BanksalApp {
             ActiveInput::AdminSetBudget => &self.admin_set_budget,
             ActiveInput::AdminSetConcurrent => &self.admin_set_concurrent,
             ActiveInput::AdminSetRate => &self.admin_set_rate,
+            ActiveInput::AdminKeySearch => &self.admin_keys_query,
+            ActiveInput::AdminKeyCreateName => &self.admin_key_create_name,
+            ActiveInput::AdminKeyCreateTracks => &self.admin_key_create_tracks,
+            ActiveInput::AdminKeyCreateGb => &self.admin_key_create_gb,
+            ActiveInput::AdminKeyCreateSlots => &self.admin_key_create_slots,
+            ActiveInput::AdminKeyEditName => &self.admin_key_edit_name,
+            ActiveInput::AdminKeyEditDays => &self.admin_key_edit_days,
+            ActiveInput::AdminKeyEditTracks => &self.admin_key_edit_tracks,
+            ActiveInput::AdminKeyEditGb => &self.admin_key_edit_gb,
+            ActiveInput::AdminKeyEditSlots => &self.admin_key_edit_slots,
+            ActiveInput::AdminStorageUploadPath => &self.admin_storage_upload_path,
+            ActiveInput::AdminStorageSearch => &self.admin_storage_query,
             ActiveInput::TurntableScaleInput => &self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &self.lyric_glow_str,
@@ -6115,6 +7097,18 @@ impl BanksalApp {
                 self.admin_settings_confirm_discard = false;
                 &mut self.admin_set_rate
             }
+            ActiveInput::AdminKeySearch => &mut self.admin_keys_query,
+            ActiveInput::AdminKeyCreateName => &mut self.admin_key_create_name,
+            ActiveInput::AdminKeyCreateTracks => &mut self.admin_key_create_tracks,
+            ActiveInput::AdminKeyCreateGb => &mut self.admin_key_create_gb,
+            ActiveInput::AdminKeyCreateSlots => &mut self.admin_key_create_slots,
+            ActiveInput::AdminKeyEditName => &mut self.admin_key_edit_name,
+            ActiveInput::AdminKeyEditDays => &mut self.admin_key_edit_days,
+            ActiveInput::AdminKeyEditTracks => &mut self.admin_key_edit_tracks,
+            ActiveInput::AdminKeyEditGb => &mut self.admin_key_edit_gb,
+            ActiveInput::AdminKeyEditSlots => &mut self.admin_key_edit_slots,
+            ActiveInput::AdminStorageUploadPath => &mut self.admin_storage_upload_path,
+            ActiveInput::AdminStorageSearch => &mut self.admin_storage_query,
             ActiveInput::TurntableScaleInput => &mut self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &mut self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &mut self.lyric_glow_str,
@@ -6180,7 +7174,9 @@ impl BanksalApp {
         let (lo, hi) = if let Some((a, b)) = self.active_selection_range() {
             (a, b)
         } else {
-            let cur = self.input_cursor.min(self.input_value(field).chars().count());
+            let cur = self
+                .input_cursor
+                .min(self.input_value(field).chars().count());
             (cur, cur)
         };
         let max_len = match field {
@@ -6343,9 +7339,25 @@ impl BanksalApp {
 
     pub fn on_tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_tick_instant).as_secs_f32().min(0.15);
+        let dt = now
+            .duration_since(self.last_tick_instant)
+            .as_secs_f32()
+            .min(0.15);
         self.last_tick_instant = now;
         self.tick_counter = self.tick_counter.wrapping_add(1);
+
+        // Poll job penyimpanan yang sedang berjalan (~500 ms), seperti web.
+        if self.tick_counter % 15 == 0
+            && self.admin_token.is_some()
+            && self.admin_tab == "storage"
+            && self
+                .admin_storage_job
+                .as_ref()
+                .map(|j| j.status == "running")
+                .unwrap_or(false)
+        {
+            self.load_admin_storage_job();
+        }
 
         let mut dirty = false;
 
@@ -6572,12 +7584,20 @@ impl BanksalApp {
             let rms_norm = ((self.snap.live_rms_db + 54.0) / 52.0).clamp(0.0, 1.0);
             let energy = (bass_norm * 0.72 + rms_norm * 0.28).powf(1.45);
             let target_w = energy * 240.0;
-            let attack = if target_w > self.smooth_watt { 0.42 } else { 0.14 };
+            let attack = if target_w > self.smooth_watt {
+                0.42
+            } else {
+                0.14
+            };
             self.smooth_watt += (target_w - self.smooth_watt) * attack;
             self.smooth_bass_db += (self.snap.live_bass_db - self.smooth_bass_db) * 0.35;
 
             let lerp_db = |cur: f32, target: f32| -> f32 {
-                let t = if target.is_finite() { target.clamp(-96.0, 0.0) } else { -96.0 };
+                let t = if target.is_finite() {
+                    target.clamp(-96.0, 0.0)
+                } else {
+                    -96.0
+                };
                 let k = if t > cur { 0.55 } else { 0.24 };
                 cur + (t - cur) * k
             };
@@ -6602,7 +7622,10 @@ impl BanksalApp {
             } else {
                 self.smooth_watt = 0.0;
             }
-            if self.smooth_peak_l_db > -95.0 || self.smooth_peak_r_db > -95.0 || self.smooth_rms_db > -95.0 {
+            if self.smooth_peak_l_db > -95.0
+                || self.smooth_peak_r_db > -95.0
+                || self.smooth_rms_db > -95.0
+            {
                 self.smooth_peak_l_db = (self.smooth_peak_l_db - 4.5).max(-96.0);
                 self.smooth_peak_r_db = (self.smooth_peak_r_db - 4.5).max(-96.0);
                 self.smooth_rms_db = (self.smooth_rms_db - 4.5).max(-96.0);
@@ -6655,9 +7678,7 @@ impl BanksalApp {
         }
 
         // 5a. Animasi kilau slide pada lencana TIER (PRO/PREMIUM/OWNER) hanya saat terlihat
-        if (self.route == Route::Profile
-            || self.route == Route::Vault
-            || self.account_popover_open)
+        if (self.route == Route::Profile || self.route == Route::Vault || self.account_popover_open)
             && crate::components::tier_sheen_phase().is_some()
         {
             dirty = true;
@@ -6721,7 +7742,8 @@ impl BanksalApp {
                 } else {
                     let diff = target_y - cur_y;
                     if diff.abs() < 1.5 {
-                        self.settings_scroll.set_offset(point(px(0.0), px(target_y)));
+                        self.settings_scroll
+                            .set_offset(point(px(0.0), px(target_y)));
                         self.settings_scroll_target_y = None;
                         self.settings_last_anim_y = None;
                         dirty = true;
@@ -6732,7 +7754,10 @@ impl BanksalApp {
                         dirty = true;
                     }
                 }
-            } else if self.settings_spy_lock_until.map_or(true, |until| now >= until) {
+            } else if self
+                .settings_spy_lock_until
+                .map_or(true, |until| now >= until)
+            {
                 self.settings_spy_lock_until = None;
                 let offset_y = f32::from(self.settings_scroll.offset().y);
                 let max_y = f32::from(self.settings_scroll.max_offset().y);
@@ -6745,7 +7770,9 @@ impl BanksalApp {
                     } else {
                         let threshold = vp_top + (vp_h * 0.28).min(180.0);
                         let mut chosen = "01";
-                        for &(sec_id, child_ix) in &[("01", 1usize), ("02", 3), ("03", 5), ("04", 7)] {
+                        for &(sec_id, child_ix) in
+                            &[("01", 1usize), ("02", 3), ("03", 5), ("04", 7)]
+                        {
                             if let Some(cb) = self.settings_scroll.bounds_for_item(child_ix) {
                                 let screen_top = f32::from(cb.top()) + offset_y;
                                 if screen_top <= threshold {
@@ -6782,70 +7809,68 @@ impl BanksalApp {
 
         // 5c. Auto-scroll halus Lirik Apple-Music-style di Main Player
         if self.route == Route::Player && self.player_tab == "lyrics" && !self.lyrics.is_empty() {
-                let latency_comp = (self.snap.buffer_ms.min(120) as i64) / 2;
-                let eff_ms = (self.smooth_pos_ms as i64) - latency_comp + self.lyric_offset_ms;
-                let cur_active = find_active_lyric_index(&self.lyrics, eff_ms);
+            let latency_comp = (self.snap.buffer_ms.min(120) as i64) / 2;
+            let eff_ms = (self.smooth_pos_ms as i64) - latency_comp + self.lyric_offset_ms;
+            let cur_active = find_active_lyric_index(&self.lyrics, eff_ms);
 
-                if cur_active != self.lyrics_last_active_idx {
-                    self.lyrics_last_active_idx = cur_active;
-                    let allow_auto = self
-                        .lyrics_user_scroll_until
-                        .map_or(true, |until| now >= until);
-                    if allow_auto {
-                        if let Some(idx) = cur_active {
-                            let vp = self.lyrics_scroll.bounds();
-                            let vp_top = f32::from(vp.top());
-                            let vp_h = f32::from(vp.size.height);
-                            let max_y = f32::from(self.lyrics_scroll.max_offset().y).max(0.0);
-                            if let Some(cb) = self.lyrics_scroll.bounds_for_item(idx) {
-                                let line_center =
-                                    f32::from(cb.top()) + f32::from(cb.size.height) * 0.5;
-                                let desired_center = vp_top + vp_h * 0.44;
-                                let target_y = (desired_center - line_center).clamp(-max_y, 0.0);
-                                if self.settings.reduce_motion {
-                                    self.lyrics_scroll.set_offset(point(px(0.0), px(target_y)));
-                                    self.lyrics_scroll_target_y = None;
-                                    self.lyrics_last_anim_y = None;
-                                } else {
-                                    self.lyrics_scroll_target_y = Some(target_y);
-                                    self.lyrics_last_anim_y =
-                                        Some(f32::from(self.lyrics_scroll.offset().y));
-                                }
-                                dirty = true;
+            if cur_active != self.lyrics_last_active_idx {
+                self.lyrics_last_active_idx = cur_active;
+                let allow_auto = self
+                    .lyrics_user_scroll_until
+                    .map_or(true, |until| now >= until);
+                if allow_auto {
+                    if let Some(idx) = cur_active {
+                        let vp = self.lyrics_scroll.bounds();
+                        let vp_top = f32::from(vp.top());
+                        let vp_h = f32::from(vp.size.height);
+                        let max_y = f32::from(self.lyrics_scroll.max_offset().y).max(0.0);
+                        if let Some(cb) = self.lyrics_scroll.bounds_for_item(idx) {
+                            let line_center = f32::from(cb.top()) + f32::from(cb.size.height) * 0.5;
+                            let desired_center = vp_top + vp_h * 0.44;
+                            let target_y = (desired_center - line_center).clamp(-max_y, 0.0);
+                            if self.settings.reduce_motion {
+                                self.lyrics_scroll.set_offset(point(px(0.0), px(target_y)));
+                                self.lyrics_scroll_target_y = None;
+                                self.lyrics_last_anim_y = None;
+                            } else {
+                                self.lyrics_scroll_target_y = Some(target_y);
+                                self.lyrics_last_anim_y =
+                                    Some(f32::from(self.lyrics_scroll.offset().y));
                             }
-                        } else {
-                            self.lyrics_scroll.set_offset(point(px(0.0), px(0.0)));
-                            self.lyrics_scroll_target_y = None;
-                            self.lyrics_last_anim_y = None;
+                            dirty = true;
                         }
-                    }
-                }
-
-                if let Some(target_y) = self.lyrics_scroll_target_y {
-                    let cur_y = f32::from(self.lyrics_scroll.offset().y);
-                    let user_moved = self
-                        .lyrics_last_anim_y
-                        .is_some_and(|prev| (cur_y - prev).abs() > 4.0);
-                    if user_moved {
+                    } else {
+                        self.lyrics_scroll.set_offset(point(px(0.0), px(0.0)));
                         self.lyrics_scroll_target_y = None;
                         self.lyrics_last_anim_y = None;
-                        self.lyrics_user_scroll_until =
-                            Some(now + Duration::from_millis(3200));
-                    } else {
-                        let diff = target_y - cur_y;
-                        if diff.abs() < 1.2 {
-                            self.lyrics_scroll.set_offset(point(px(0.0), px(target_y)));
-                            self.lyrics_scroll_target_y = None;
-                            self.lyrics_last_anim_y = None;
-                            dirty = true;
-                        } else {
-                            let next_y = cur_y + diff * 0.22;
-                            self.lyrics_scroll.set_offset(point(px(0.0), px(next_y)));
-                            self.lyrics_last_anim_y = Some(next_y);
-                            dirty = true;
-                        }
                     }
                 }
+            }
+
+            if let Some(target_y) = self.lyrics_scroll_target_y {
+                let cur_y = f32::from(self.lyrics_scroll.offset().y);
+                let user_moved = self
+                    .lyrics_last_anim_y
+                    .is_some_and(|prev| (cur_y - prev).abs() > 4.0);
+                if user_moved {
+                    self.lyrics_scroll_target_y = None;
+                    self.lyrics_last_anim_y = None;
+                    self.lyrics_user_scroll_until = Some(now + Duration::from_millis(3200));
+                } else {
+                    let diff = target_y - cur_y;
+                    if diff.abs() < 1.2 {
+                        self.lyrics_scroll.set_offset(point(px(0.0), px(target_y)));
+                        self.lyrics_scroll_target_y = None;
+                        self.lyrics_last_anim_y = None;
+                        dirty = true;
+                    } else {
+                        let next_y = cur_y + diff * 0.22;
+                        self.lyrics_scroll.set_offset(point(px(0.0), px(next_y)));
+                        self.lyrics_last_anim_y = Some(next_y);
+                        dirty = true;
+                    }
+                }
+            }
         }
 
         // 6. Auto-expire Toast
@@ -6994,8 +8019,11 @@ impl BanksalApp {
 
                 if let Some(st) = stats {
                     self.top_song_tracks = st.top_songs.iter().map(|s| s.track.clone()).collect();
-                    self.top_song_counts =
-                        st.top_songs.iter().map(|s| s.plays.max(0) as usize).collect();
+                    self.top_song_counts = st
+                        .top_songs
+                        .iter()
+                        .map(|s| s.plays.max(0) as usize)
+                        .collect();
                     self.stats_from_history_fallback = false;
                     self.stats_capped = st.history_capped;
                     self.profile_stats = Some(st);
@@ -7027,12 +8055,19 @@ impl BanksalApp {
                             if sess.shuffle_on {
                                 self.shuffle_order = build_shuffle_order(self.queue.len(), idx);
                             }
-                            self.repeat_mode = match sess.repeat_mode.trim().to_ascii_lowercase().as_str() {
-                                "one" | "single" | "track" => "one".to_string(),
-                                "all" | "queue" => "all".to_string(),
-                                "off" => "off".to_string(),
-                                _ => if sess.repeat_on { "all".to_string() } else { "off".to_string() },
-                            };
+                            self.repeat_mode =
+                                match sess.repeat_mode.trim().to_ascii_lowercase().as_str() {
+                                    "one" | "single" | "track" => "one".to_string(),
+                                    "all" | "queue" => "all".to_string(),
+                                    "off" => "off".to_string(),
+                                    _ => {
+                                        if sess.repeat_on {
+                                            "all".to_string()
+                                        } else {
+                                            "off".to_string()
+                                        }
+                                    }
+                                };
                             let dur = self
                                 .queue
                                 .get(idx)
@@ -7154,7 +8189,11 @@ impl BanksalApp {
                 if run_gen != self.download_run_gen || self.downloads_paused {
                     return;
                 }
-                if let Some(j) = self.download_jobs.iter_mut().find(|j| j.track.id == track_id) {
+                if let Some(j) = self
+                    .download_jobs
+                    .iter_mut()
+                    .find(|j| j.track.id == track_id)
+                {
                     if j.status == DownloadStatus::Downloading {
                         j.status = status;
                         j.progress_pct = pct;
@@ -7174,7 +8213,11 @@ impl BanksalApp {
                 self.download_worker_active = false;
                 self.download_active_track_id = None;
                 self.download_active_abort = None;
-                if let Some(j) = self.download_jobs.iter_mut().find(|j| j.track.id == track_id) {
+                if let Some(j) = self
+                    .download_jobs
+                    .iter_mut()
+                    .find(|j| j.track.id == track_id)
+                {
                     if j.status != DownloadStatus::Cancelled {
                         j.status = if ok {
                             DownloadStatus::Done
@@ -7363,7 +8406,10 @@ impl BanksalApp {
                             .map(|u| u.email.trim().to_string())
                             .unwrap_or_default();
                         if !own_email.is_empty()
-                            && self.reset_email_input.trim().eq_ignore_ascii_case(&own_email)
+                            && self
+                                .reset_email_input
+                                .trim()
+                                .eq_ignore_ascii_case(&own_email)
                         {
                             self.sign_out_preserving_data(cx);
                         }
@@ -7385,8 +8431,10 @@ impl BanksalApp {
                 self.admin_mutating = false;
                 self.admin_error.clear();
                 self.admin_unlock_password.clear();
-                self.revealed_inputs.remove(&ActiveInput::AdminUnlockPassword);
-                self.revealed_until.remove(&ActiveInput::AdminUnlockPassword);
+                self.revealed_inputs
+                    .remove(&ActiveInput::AdminUnlockPassword);
+                self.revealed_until
+                    .remove(&ActiveInput::AdminUnlockPassword);
                 self.admin_token = Some(token);
                 self.show_toast(toast);
                 self.load_admin_all();
@@ -7445,6 +8493,98 @@ impl BanksalApp {
                 }
                 self.admin_settings = Some(settings);
             }
+            BgEvent::AdminKeysLoaded { gen, req_id, keys } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                if req_id != self.admin_keys_req_id {
+                    return;
+                }
+                self.admin_keys_page = keys.page.max(1);
+                self.admin_keys = Some(keys);
+            }
+            BgEvent::AdminKeyIssued {
+                gen,
+                req_id,
+                name,
+                plain,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen
+                    || req_id != self.admin_modal_open_seq
+                {
+                    return;
+                }
+                self.admin_key_issued = Some((name, plain));
+            }
+            BgEvent::AdminStorageLoaded {
+                gen,
+                req_id,
+                storage,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
+                if req_id != self.admin_storage_req_id {
+                    return;
+                }
+                self.admin_storage_prefix = storage.prefix.clone();
+                self.admin_storage = Some(storage);
+            }
+            BgEvent::AdminStorageJobLoaded { gen, req_id, job } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen
+                    || req_id != self.admin_storage_job_req_id
+                {
+                    return;
+                }
+                let was_running = self
+                    .admin_storage_job
+                    .as_ref()
+                    .map(|j| j.status == "running")
+                    .unwrap_or(false);
+                let finished = job.as_ref().map(|j| j.status != "running").unwrap_or(false);
+                self.admin_storage_job = job;
+                if was_running && finished {
+                    self.admin_storage_after.clear();
+                    self.load_admin_storage();
+                }
+            }
+            BgEvent::AdminOrganizePreviewLoaded {
+                gen,
+                req_id,
+                preview,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen
+                    || req_id != self.admin_modal_open_seq
+                {
+                    return;
+                }
+                self.admin_storage_organize = Some(preview);
+            }
+            BgEvent::AdminStorageUploadProgress {
+                gen,
+                req_id,
+                sent,
+                total,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen
+                    || req_id != self.admin_modal_open_seq
+                {
+                    return;
+                }
+                let pct = if total > 0 {
+                    (sent.saturating_mul(100) / total).min(100)
+                } else {
+                    0
+                };
+                self.admin_storage_progress = format!(
+                    "{} / {} ({}%)",
+                    format_bytes(sent as i64),
+                    format_bytes(total as i64),
+                    pct
+                );
+            }
             BgEvent::AdminActionDone {
                 gen,
                 req_id,
@@ -7461,8 +8601,10 @@ impl BanksalApp {
                     "create" if req_id == self.admin_modal_open_seq => {
                         self.admin_create_open = false;
                         self.admin_create_password.clear();
-                        self.revealed_inputs.remove(&ActiveInput::AdminCreatePassword);
-                        self.revealed_until.remove(&ActiveInput::AdminCreatePassword);
+                        self.revealed_inputs
+                            .remove(&ActiveInput::AdminCreatePassword);
+                        self.revealed_until
+                            .remove(&ActiveInput::AdminCreatePassword);
                     }
                     "quota"
                         if req_id == self.admin_modal_open_seq
@@ -7479,7 +8621,8 @@ impl BanksalApp {
                     {
                         self.admin_reset_user = None;
                         self.admin_reset_password.clear();
-                        self.revealed_inputs.remove(&ActiveInput::AdminResetPassword);
+                        self.revealed_inputs
+                            .remove(&ActiveInput::AdminResetPassword);
                         self.revealed_until.remove(&ActiveInput::AdminResetPassword);
                     }
                     "disable"
@@ -7502,12 +8645,65 @@ impl BanksalApp {
                         self.admin_settings_dirty = false;
                         self.admin_settings_confirm_discard = false;
                     }
+                    "key_create" if req_id == self.admin_modal_open_seq => {
+                        self.admin_key_create_open = false;
+                        self.admin_key_create_name.clear();
+                        self.admin_key_create_tracks.clear();
+                        self.admin_key_create_gb.clear();
+                        self.admin_key_create_slots.clear();
+                        self.admin_key_create_unlimited = false;
+                        self.admin_key_create_error.clear();
+                    }
+                    "key_edit"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_key_edit.as_ref().map(|k| k.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_key_edit = None;
+                        self.admin_key_edit_error.clear();
+                    }
+                    "key_confirm"
+                        if req_id == self.admin_modal_open_seq
+                            && (target_user_id == 0
+                                || self.admin_key_confirm.as_ref().map(|k| k.id)
+                                    == Some(target_user_id)) =>
+                    {
+                        self.admin_key_confirm = None;
+                        self.admin_key_confirm_kind.clear();
+                        self.admin_key_confirm_error.clear();
+                    }
+                    "storage_confirm" if req_id == self.admin_modal_open_seq => {
+                        self.admin_storage_confirm.clear();
+                        self.admin_storage_selected.clear();
+                        self.admin_storage_organize = None;
+                    }
+                    "storage_upload" if req_id == self.admin_modal_open_seq => {
+                        self.admin_storage_uploading = false;
+                        self.admin_storage_progress.clear();
+                        self.admin_storage_upload_path.clear();
+                    }
                     _ => {}
                 }
-                self.show_toast(toast);
+                if !toast.is_empty() {
+                    self.show_toast(toast);
+                }
                 if reload_users {
                     self.load_admin_users();
                     self.load_admin_stats();
+                }
+                match close_modal {
+                    "key_create" | "key_edit" | "key_confirm" => {
+                        self.load_admin_keys();
+                        self.load_admin_stats();
+                    }
+                    "storage_confirm" | "storage_upload" => {
+                        self.load_admin_storage();
+                        self.load_admin_storage_job();
+                    }
+                    "storage_job_cancel" => {
+                        self.load_admin_storage_job();
+                    }
+                    _ => {}
                 }
             }
             BgEvent::AdminActionFailed {
@@ -7521,7 +8717,10 @@ impl BanksalApp {
                 if self.admin_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let is_load = matches!(target, "stats" | "users" | "settings_load");
+                let is_load = matches!(
+                    target,
+                    "stats" | "users" | "settings_load" | "keys_load" | "storage_load"
+                );
                 if is_load {
                     self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
                 } else {
@@ -7575,6 +8774,39 @@ impl BanksalApp {
                     }
                     "settings_save" if req_id == self.admin_settings_save_req_id => {
                         self.admin_error = error;
+                    }
+                    "keys_load" if req_id == self.admin_keys_req_id => {
+                        self.admin_error = error;
+                    }
+                    "storage_load" if req_id == self.admin_storage_req_id => {
+                        self.admin_error = error;
+                    }
+                    "key_create" if req_id == self.admin_modal_open_seq => {
+                        self.admin_key_create_error = error;
+                    }
+                    "key_edit"
+                        if req_id == self.admin_modal_open_seq
+                            && self.admin_key_edit.as_ref().map(|k| k.id)
+                                == Some(target_user_id) =>
+                    {
+                        self.admin_key_edit_error = error;
+                    }
+                    "key_confirm"
+                        if req_id == self.admin_modal_open_seq
+                            && (target_user_id == 0
+                                || self.admin_key_confirm.as_ref().map(|k| k.id)
+                                    == Some(target_user_id)) =>
+                    {
+                        self.admin_key_confirm_error = error;
+                    }
+                    "storage" | "storage_confirm" | "storage_upload"
+                        if req_id == self.admin_modal_open_seq =>
+                    {
+                        if target == "storage_upload" {
+                            self.admin_storage_uploading = false;
+                            self.admin_storage_progress.clear();
+                        }
+                        self.admin_storage_error = error;
                     }
                     _ => {}
                 }
@@ -7671,11 +8903,17 @@ impl BanksalApp {
                 }
                 out.sort_by(|a, b| {
                     let ra = rank_map
-                        .get(&(a.artist.trim().to_lowercase(), a.album.trim().to_lowercase()))
+                        .get(&(
+                            a.artist.trim().to_lowercase(),
+                            a.album.trim().to_lowercase(),
+                        ))
                         .copied()
                         .unwrap_or(0);
                     let rb = rank_map
-                        .get(&(b.artist.trim().to_lowercase(), b.album.trim().to_lowercase()))
+                        .get(&(
+                            b.artist.trim().to_lowercase(),
+                            b.album.trim().to_lowercase(),
+                        ))
                         .copied()
                         .unwrap_or(0);
                     rb.cmp(&ra)
@@ -7882,20 +9120,14 @@ pub fn weekday_from_days(days_since_epoch: i64) -> usize {
     (days_since_epoch + 4).rem_euclid(7) as usize
 }
 
-fn current_avatar_gen(
-    gens: &std::sync::Mutex<HashMap<String, u64>>,
-    account_id: &str,
-) -> u64 {
+fn current_avatar_gen(gens: &std::sync::Mutex<HashMap<String, u64>>, account_id: &str) -> u64 {
     gens.lock()
         .ok()
         .and_then(|m| m.get(account_id).copied())
         .unwrap_or(0)
 }
 
-fn bump_avatar_gen(
-    gens: &std::sync::Mutex<HashMap<String, u64>>,
-    account_id: &str,
-) -> u64 {
+fn bump_avatar_gen(gens: &std::sync::Mutex<HashMap<String, u64>>, account_id: &str) -> u64 {
     if let Ok(mut m) = gens.lock() {
         let e = m.entry(account_id.to_string()).or_insert(0);
         *e = e.wrapping_add(1);
@@ -7977,13 +9209,12 @@ pub fn local_calendar_parts(unix_secs: i64) -> Option<(i64, u32, u32, u32)> {
         w_milliseconds: 0,
     };
     let mut tzi: TimeZoneInformation = unsafe { std::mem::zeroed() };
-    let tzi_ptr = if unsafe { GetTimeZoneInformationForYear(y as u16, std::ptr::null(), &mut tzi) }
-        != 0
-    {
-        &tzi as *const TimeZoneInformation
-    } else {
-        std::ptr::null()
-    };
+    let tzi_ptr =
+        if unsafe { GetTimeZoneInformationForYear(y as u16, std::ptr::null(), &mut tzi) } != 0 {
+            &tzi as *const TimeZoneInformation
+        } else {
+            std::ptr::null()
+        };
     let mut local_st: SystemTimeWin = unsafe { std::mem::zeroed() };
     if unsafe { SystemTimeToTzSpecificLocalTime(tzi_ptr, &utc_st, &mut local_st) } == 0 {
         return None;
@@ -8360,7 +9591,10 @@ pub fn eq_config_from_settings(s: &AppSettings) -> EqConfig {
     }
 }
 
-pub fn dedup_queue_with_target(tracks: Vec<PlayerTrack>, target: usize) -> (Vec<PlayerTrack>, usize) {
+pub fn dedup_queue_with_target(
+    tracks: Vec<PlayerTrack>,
+    target: usize,
+) -> (Vec<PlayerTrack>, usize) {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(tracks.len());
     let mut mapped = 0usize;
@@ -8387,7 +9621,9 @@ pub fn build_shuffle_order(len: usize, current: usize) -> Vec<usize> {
         .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 13))
         .unwrap_or(0x5eed1234);
     for i in (1..order.len()).rev() {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let j = (seed as usize) % (i + 1);
         order.swap(i, j);
     }
@@ -8614,7 +9850,8 @@ fn rotate_disc_bgra(n: u32, src: &[u8], angle_rad: f32) -> Arc<RenderImage> {
         }
     }
 
-    let img_buf = image::RgbaImage::from_raw(n, n, out).unwrap_or_else(|| image::RgbaImage::new(n, n));
+    let img_buf =
+        image::RgbaImage::from_raw(n, n, out).unwrap_or_else(|| image::RgbaImage::new(n, n));
     Arc::new(RenderImage::new(vec![image::Frame::new(img_buf)]))
 }
 
@@ -8629,9 +9866,7 @@ pub fn char_to_byte(s: &str, ci: usize) -> usize {
 }
 
 pub fn byte_to_char(s: &str, bi: usize) -> usize {
-    s.char_indices()
-        .take_while(|(i, _)| *i < bi)
-        .count()
+    s.char_indices().take_while(|(i, _)| *i < bi).count()
 }
 
 fn word_left_idx(s: &str, cursor: usize) -> usize {
@@ -8640,7 +9875,10 @@ fn word_left_idx(s: &str, cursor: usize) -> usize {
     while i > 0 && chars[i - 1].is_whitespace() {
         i -= 1;
     }
-    while i > 0 && !chars[i - 1].is_whitespace() && !matches!(chars[i - 1], '/' | '\\' | '-' | '_' | '.') {
+    while i > 0
+        && !chars[i - 1].is_whitespace()
+        && !matches!(chars[i - 1], '/' | '\\' | '-' | '_' | '.')
+    {
         i -= 1;
     }
     i
@@ -8666,10 +9904,15 @@ fn is_valid_email_format(email: &str) -> bool {
 fn word_right_idx(s: &str, cursor: usize) -> usize {
     let chars: Vec<char> = s.chars().collect();
     let mut i = cursor.min(chars.len());
-    while i < chars.len() && !chars[i].is_whitespace() && !matches!(chars[i], '/' | '\\' | '-' | '_' | '.') {
+    while i < chars.len()
+        && !chars[i].is_whitespace()
+        && !matches!(chars[i], '/' | '\\' | '-' | '_' | '.')
+    {
         i += 1;
     }
-    while i < chars.len() && (chars[i].is_whitespace() || matches!(chars[i], '/' | '\\' | '-' | '_' | '.')) {
+    while i < chars.len()
+        && (chars[i].is_whitespace() || matches!(chars[i], '/' | '\\' | '-' | '_' | '.'))
+    {
         i += 1;
     }
     i
@@ -8709,7 +9952,13 @@ pub(crate) fn classify_download(
 mod stats_chart_tests {
     use super::*;
 
-    fn mk_history(played_at: i64, duration_played_ms: i64, codec: &str, bit_depth: i32, sample_rate: i32) -> HistoryItem {
+    fn mk_history(
+        played_at: i64,
+        duration_played_ms: i64,
+        codec: &str,
+        bit_depth: i32,
+        sample_rate: i32,
+    ) -> HistoryItem {
         let mut t = PlayerTrack::default();
         t.id = format!("t-{played_at}");
         t.codec = codec.to_string();
@@ -8782,7 +10031,10 @@ mod stats_chart_tests {
         assert_eq!(month.iter().map(|p| p.plays).sum::<i64>(), 3);
         // 10 days ago item had duration_played_ms=0 so fallback to track.duration_ms=200_000
         assert_eq!(month.iter().map(|p| p.listen_ms).sum::<i64>(), 500_000);
-        assert_eq!(month.iter().map(|p| p.hires_listen_ms).sum::<i64>(), 180_000);
+        assert_eq!(
+            month.iter().map(|p| p.hires_listen_ms).sum::<i64>(),
+            180_000
+        );
 
         let year = compute_chart_series_from_history_with(&items, "year", now_utc, to_wib);
         assert_eq!(year.len(), 12);
@@ -8806,7 +10058,11 @@ mod stats_chart_tests {
         let edt_start = days_from_civil(2026, 3, 8) * 86_400 + 7 * 3600;
         let edt_end = days_from_civil(2026, 11, 1) * 86_400 + 6 * 3600;
         let to_ny = |ts: i64| {
-            let off = if ts >= edt_start && ts < edt_end { -240 } else { -300 };
+            let off = if ts >= edt_start && ts < edt_end {
+                -240
+            } else {
+                -300
+            };
             fixed_offset_calendar_parts(ts, off)
         };
 
@@ -8853,15 +10109,36 @@ mod stats_chart_tests {
             DownloadDenial::Local
         );
         assert_eq!(
-            classify_download("personal", "public_stream", "owner_stream_only", false, true, false),
+            classify_download(
+                "personal",
+                "public_stream",
+                "owner_stream_only",
+                false,
+                true,
+                false
+            ),
             DownloadDenial::Allowed
         );
         assert_eq!(
-            classify_download("personal", "public_stream", "owner_stream_only", false, false, false),
+            classify_download(
+                "personal",
+                "public_stream",
+                "owner_stream_only",
+                false,
+                false,
+                false
+            ),
             DownloadDenial::OwnerStreamOnly
         );
         assert_eq!(
-            classify_download("personal", "public_stream", "owner_stream_only", false, false, true),
+            classify_download(
+                "personal",
+                "public_stream",
+                "owner_stream_only",
+                false,
+                false,
+                true
+            ),
             DownloadDenial::OwnerStreamOnly
         );
         assert_eq!(
