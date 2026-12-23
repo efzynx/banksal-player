@@ -157,11 +157,12 @@ class ModelsTest {
     }
 
     @Test
-    fun tierNormalizationMapsLegacyVvipToPremium() {
+    fun tierNormalizationMapsLegacyVvipToPremiumAndPreservesCustomSlugs() {
         assertEquals("premium", normalizeTier("vvip"))
         assertEquals("premium", normalizeTier("Premium"))
         assertEquals("pro", normalizeTier("pro"))
-        assertEquals("free", normalizeTier("member"))
+        assertEquals("family", normalizeTier(" Family "))
+        assertEquals("member", normalizeTier("member"))
         assertEquals("free", normalizeTier(""))
     }
 

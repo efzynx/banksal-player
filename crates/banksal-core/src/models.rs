@@ -18,10 +18,11 @@ fn default_true() -> bool {
 
 /// Menyeragamkan nama tier server: alias lama `vvip` dipetakan ke `premium`.
 pub fn normalize_tier(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "vvip" | "premium" => "premium".to_string(),
-        "pro" => "pro".to_string(),
-        _ => "free".to_string(),
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" => "free".to_string(),
+        "vvip" => "premium".to_string(),
+        _ => norm,
     }
 }
 
@@ -45,6 +46,10 @@ pub struct UserInfo {
     pub role: String,
     #[serde(default)]
     pub tier: String,
+    #[serde(default)]
+    pub tier_name: String,
+    #[serde(default)]
+    pub tier_color: String,
     #[serde(default = "default_true")]
     pub can_stream: bool,
     #[serde(default = "default_true")]
@@ -625,7 +630,13 @@ pub struct VaultQuota {
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
+    pub tier_name: String,
+    #[serde(default)]
+    pub tier_color: String,
+    #[serde(default)]
     pub quota_bytes: i64,
+    #[serde(default)]
+    pub quota_unlimited: bool,
     #[serde(default)]
     pub used_bytes: i64,
     #[serde(default)]
@@ -1075,6 +1086,12 @@ pub struct AdminUserDetail {
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
+    pub tier_name: String,
+    #[serde(default)]
+    pub tier_color: String,
+    #[serde(default)]
+    pub quota_unlimited: bool,
+    #[serde(default)]
     pub storage_quota_bytes: i64,
     #[serde(default)]
     pub storage_used_bytes: i64,
@@ -1168,10 +1185,81 @@ pub struct AdminTierTemplates {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AdminSettingsPutRequest {
-    #[serde(flatten)]
-    pub values: AdminSettingsValues,
+    pub durasi_maksimal_key: i32,
+    pub kuota_per_ip: i32,
+    pub kuota_maks_per_key: i32,
+    pub budget_harian: i32,
+    pub stream_bersamaan: i32,
+    pub buat_key_per_jam: i32,
+    pub allow_registration: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_free: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_pro: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_premium: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_free: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_pro: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_premium: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_templates: Option<AdminTierTemplates>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTierDef {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub badge_color: String,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub can_stream: bool,
+    #[serde(default)]
+    pub can_download: bool,
+    #[serde(default)]
+    pub exempt_stream_quota: bool,
+    #[serde(default)]
+    pub byo_enabled: bool,
+    #[serde(default)]
+    pub vault_quota_gb: i32,
+    #[serde(default)]
+    pub vault_unlimited: bool,
+    #[serde(default)]
+    pub key_days: i32,
+    #[serde(default)]
+    pub daily_tracks: i32,
+    #[serde(default)]
+    pub daily_tracks_unlimited: bool,
+    #[serde(default)]
+    pub daily_mb: i32,
+    #[serde(default)]
+    pub daily_mb_unlimited: bool,
+    #[serde(default)]
+    pub slots: i32,
+    #[serde(default)]
+    pub slots_unlimited: bool,
+    #[serde(default)]
+    pub key_unlimited: bool,
+    #[serde(default)]
+    pub user_count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTiersListResponse {
+    #[serde(default)]
+    pub tiers: Vec<AdminTierDef>,
+    #[serde(default)]
+    pub default_slug: String,
+    #[serde(default)]
+    pub colors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -1180,6 +1268,8 @@ pub struct AdminSettingsResponse {
     pub settings: AdminSettingsValues,
     #[serde(default)]
     pub tier_templates: AdminTierTemplates,
+    #[serde(default)]
+    pub tiers: Vec<AdminTierDef>,
     #[serde(default)]
     pub budget_used: i64,
     #[serde(default)]

@@ -10,6 +10,7 @@ use gpui::{
 use crate::components::{
     badge_pill, cover_box, danger_btn, hard_key_destructive, neu_pill, pagination_bar, primary_btn,
     quality_badge, recessed_box, secondary_btn, surface_card, text_input_box, tier_badge,
+    tier_badge_styled,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
@@ -25,7 +26,13 @@ pub fn render_vault(
     cx: &mut Context<BanksalApp>,
 ) -> AnyElement {
     let en = app.is_english();
-    let quota_ratio = if app.vault_quota.quota_bytes > 0 {
+    let is_owner = app
+        .profile
+        .as_ref()
+        .map(|u| u.role.eq_ignore_ascii_case("owner"))
+        .unwrap_or(false);
+    let is_unlimited = is_owner || app.vault_quota.quota_unlimited;
+    let quota_ratio = if !is_unlimited && app.vault_quota.quota_bytes > 0 {
         (app.vault_quota.used_bytes as f64 / app.vault_quota.quota_bytes as f64).clamp(0.0, 1.0)
     } else {
         0.0
@@ -36,11 +43,7 @@ pub fn render_vault(
         .as_ref()
         .map(|u| u.tier.as_str())
         .unwrap_or("free");
-    let is_owner = app
-        .profile
-        .as_ref()
-        .map(|u| u.role.eq_ignore_ascii_case("owner"))
-        .unwrap_or(false);
+    let unlimited_label = if en { "Unlimited" } else { "Tanpa batas" };
 
     let mut root = div()
         .id("vault-scroll")
@@ -86,7 +89,12 @@ pub fn render_vault(
                     .items_center()
                     .gap(px(8.0))
                     .when(is_owner, |el| el.child(tier_badge("owner", p)))
-                    .child(tier_badge(tier, p))
+                    .child(tier_badge_styled(
+                        tier,
+                        &app.vault_quota.tier_name,
+                        &app.vault_quota.tier_color,
+                        p,
+                    ))
                     .child(
                         secondary_btn(
                             "vault-refresh",
@@ -128,18 +136,30 @@ pub fn render_vault(
                                 .text_color(p.ink)
                                 .child(tr("storage_quota", en)),
                         )
-                        .child(tier_badge(tier, p)),
+                        .child(tier_badge_styled(
+                            tier,
+                            &app.vault_quota.tier_name,
+                            &app.vault_quota.tier_color,
+                            p,
+                        )),
                 )
                 .child(
                     div()
                         .text_size(px(12.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.vault)
-                        .child(format!(
-                            "{} / {} · {quota_pct}%",
-                            format_bytes(app.vault_quota.used_bytes),
-                            format_bytes(app.vault_quota.quota_bytes)
-                        )),
+                        .child(if is_unlimited {
+                            format!(
+                                "{} / {unlimited_label}",
+                                format_bytes(app.vault_quota.used_bytes)
+                            )
+                        } else {
+                            format!(
+                                "{} / {} · {quota_pct}%",
+                                format_bytes(app.vault_quota.used_bytes),
+                                format_bytes(app.vault_quota.quota_bytes)
+                            )
+                        }),
                 ),
         )
         .child(
@@ -149,7 +169,11 @@ pub fn render_vault(
                 .text_size(px(11.5))
                 .text_color(p.soft)
                 .child(format!("{} {}", app.vault_tracks.len(), tr("tracks_stored", en)))
-                .child(format!("{quota_pct}%")),
+                .child(if is_unlimited {
+                    unlimited_label.to_string()
+                } else {
+                    format!("{quota_pct}%")
+                }),
         )
         .child(
             recessed_box(p, neu)

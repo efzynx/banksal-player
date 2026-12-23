@@ -194,7 +194,8 @@ fun ProfileScreen(
     val profile = state.profileUser
     val stats = state.profileStats
     val quota = state.vaultQuota
-    val quotaRatio = if (quota.quotaBytes > 0L) {
+    val isQuotaUnlimited = quota.quotaUnlimited || profile?.role.equals("owner", ignoreCase = true)
+    val quotaRatio = if (!isQuotaUnlimited && quota.quotaBytes > 0L) {
         (quota.usedBytes.toFloat() / quota.quotaBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
@@ -351,8 +352,8 @@ fun ProfileScreen(
                                     ) {
                                         val tierRaw = profile?.tier?.ifBlank { acct?.tier } ?: "free"
                                         TierBadge(
-                                            label = tierDisplayLabel(tierRaw, str),
-                                            style = tierStyleFor(tierRaw),
+                                            label = tierDisplayLabel(tierRaw, str, profile?.tierName.orEmpty().ifBlank { quota.tierName }),
+                                            style = tierStyleFor(tierRaw, profile?.tierColor.orEmpty().ifBlank { quota.tierColor }),
                                         )
                                         if (profile?.isOwner == true) {
                                             TierBadge(
@@ -415,7 +416,9 @@ fun ProfileScreen(
                                         onClick = { subpage = ProfileSubpage.STATS },
                                     )
                                     HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
-                                    val quotaSummary = if (quota.quotaBytes > 0L) {
+                                    val quotaSummary = if (isQuotaUnlimited) {
+                                        "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
+                                    } else if (quota.quotaBytes > 0L) {
                                         "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
                                     } else {
                                         formatBytesPrecise(quota.usedBytes)
@@ -1571,18 +1574,21 @@ private fun VaultManagerContent(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val isQuotaUnlimited = quota.quotaUnlimited || state.profileUser?.role.equals("owner", ignoreCase = true)
                     BanksalMeterBar(
                         label = if (isEn) "Personal Vault Storage" else "Penyimpanan Vault Pribadi",
-                        valueText = if (quota.quotaBytes > 0L) {
+                        valueText = if (isQuotaUnlimited) {
+                            "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
+                        } else if (quota.quotaBytes > 0L) {
                             "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
                         } else {
                             formatBytesPrecise(quota.usedBytes)
                         },
-                        ratio = quotaRatio,
+                        ratio = if (isQuotaUnlimited) 0f else quotaRatio,
                         fillColor = c.vault,
                     )
                     Text(
-                        text = "${tierDisplayLabel(state.userTier, str)} · ${str.vaultTrackCount(tracks.size)}",
+                        text = "${tierDisplayLabel(state.userTier, str, quota.tierName)} · ${str.vaultTrackCount(tracks.size)}",
                         color = c.soft,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,

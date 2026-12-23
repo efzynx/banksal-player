@@ -22,18 +22,24 @@ data class SavedAccount(
     val active: Boolean = false,
 )
 
-/** Normalisasi nama tier server: alias lama `vvip` dipetakan ke `premium`. */
-fun normalizeTier(raw: String): String = when (raw.trim().lowercase()) {
-    "vvip", "premium" -> "premium"
-    "pro" -> "pro"
-    else -> "free"
+/** Normalisasi nama tier server: alias lama `vvip` dipetakan ke `premium`, slug kustom dipertahankan. */
+fun normalizeTier(raw: String): String {
+    val norm = raw.trim().lowercase()
+    return when (norm) {
+        "" -> "free"
+        "vvip" -> "premium"
+        else -> norm
+    }
 }
 
 @Serializable
 data class VaultQuota(
     val tier: String = "free",
+    @SerialName("tier_name") val tierName: String = "",
+    @SerialName("tier_color") val tierColor: String = "",
     @SerialName("used_bytes") val usedBytes: Long = 0,
     @SerialName("quota_bytes") val quotaBytes: Long = 0,
+    @SerialName("quota_unlimited") val quotaUnlimited: Boolean = false,
 )
 
 @Serializable
@@ -63,6 +69,8 @@ data class UserProfile(
     @SerialName("avatar_url") val avatarUrl: String = "",
     val role: String = "",
     val tier: String = "",
+    @SerialName("tier_name") val tierName: String = "",
+    @SerialName("tier_color") val tierColor: String = "",
     @SerialName("can_stream") val canStream: Boolean = true,
     @SerialName("can_download") val canDownload: Boolean = true,
     @SerialName("storage_quota_bytes") val storageQuotaBytes: Long = 0,

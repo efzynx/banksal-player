@@ -35,18 +35,32 @@ import id.banksal.player.core.normalizeTier
 import id.banksal.player.ui.theme.BanksalStrings
 import id.banksal.player.ui.theme.BanksalTheme
 
-enum class TierBadgeStyle { FREE, PRO, PREMIUM, OWNER }
+enum class TierBadgeStyle { FREE, PRO, PREMIUM, EMERALD, VIOLET, ROSE, OWNER }
 
-fun tierStyleFor(tier: String): TierBadgeStyle = when (normalizeTier(tier)) {
-    "premium" -> TierBadgeStyle.PREMIUM
-    "pro" -> TierBadgeStyle.PRO
-    else -> TierBadgeStyle.FREE
+fun tierStyleFor(tier: String, color: String = ""): TierBadgeStyle {
+    when (color.trim().lowercase()) {
+        "gold" -> return TierBadgeStyle.PREMIUM
+        "blue" -> return TierBadgeStyle.PRO
+        "emerald" -> return TierBadgeStyle.EMERALD
+        "violet" -> return TierBadgeStyle.VIOLET
+        "rose" -> return TierBadgeStyle.ROSE
+        "neutral" -> return TierBadgeStyle.FREE
+    }
+    return when (normalizeTier(tier)) {
+        "premium" -> TierBadgeStyle.PREMIUM
+        "pro" -> TierBadgeStyle.PRO
+        else -> TierBadgeStyle.FREE
+    }
 }
 
-fun tierDisplayLabel(tier: String, str: BanksalStrings): String = when (normalizeTier(tier)) {
-    "premium" -> str.tierLabelPremium
-    "pro" -> str.tierLabelPro
-    else -> str.tierLabelFree
+fun tierDisplayLabel(tier: String, str: BanksalStrings, customName: String = ""): String {
+    if (customName.isNotBlank()) return customName.trim().uppercase()
+    return when (val norm = normalizeTier(tier)) {
+        "premium" -> str.tierLabelPremium
+        "pro" -> str.tierLabelPro
+        "free" -> str.tierLabelFree
+        else -> norm.uppercase()
+    }
 }
 
 private data class TierBadgeVisual(
@@ -94,6 +108,36 @@ fun TierBadge(
             border = Color(0x8C93C5FD),
             foreground = Color(0xFFEFF6FF),
             topRim = Color(0x61FFFFFF),
+            hasSheen = true,
+        )
+        // EMERALD — Satin Emerald
+        TierBadgeStyle.EMERALD -> TierBadgeVisual(
+            brush = Brush.linearGradient(
+                listOf(Color(0xFF10B981), Color(0xFF059669)),
+            ),
+            border = Color(0x886EE7B7),
+            foreground = Color(0xFFECFDF5),
+            topRim = Color(0x55FFFFFF),
+            hasSheen = true,
+        )
+        // VIOLET — Velvet Violet
+        TierBadgeStyle.VIOLET -> TierBadgeVisual(
+            brush = Brush.linearGradient(
+                listOf(Color(0xFF8B5CF6), Color(0xFF6D28D9)),
+            ),
+            border = Color(0x88C4B5FD),
+            foreground = Color(0xFFF5F3FF),
+            topRim = Color(0x55FFFFFF),
+            hasSheen = true,
+        )
+        // ROSE — Crimson Rose
+        TierBadgeStyle.ROSE -> TierBadgeVisual(
+            brush = Brush.linearGradient(
+                listOf(Color(0xFFF43F5E), Color(0xFFBE123C)),
+            ),
+            border = Color(0x88FDA4AF),
+            foreground = Color(0xFFFFF1F2),
+            topRim = Color(0x55FFFFFF),
             hasSheen = true,
         )
         // OWNER — Obsidian Emerald-Jade Royal Seal
@@ -234,7 +278,10 @@ private fun DrawScope.drawTierEmblem(style: TierBadgeStyle, tint: Color) {
                 size = androidx.compose.ui.geometry.Size(16f * sx, 2f * sy),
             )
         }
-        TierBadgeStyle.PRO -> {
+        TierBadgeStyle.PRO,
+        TierBadgeStyle.EMERALD,
+        TierBadgeStyle.VIOLET,
+        TierBadgeStyle.ROSE -> {
             // Faceted diamond emblem
             val diamond = Path().apply {
                 moveTo(6f * sx, 3f * sy)

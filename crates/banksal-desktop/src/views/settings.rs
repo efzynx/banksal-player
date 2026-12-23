@@ -1880,7 +1880,9 @@ fn render_sec_04_storage(
 // ─── Right Column Panel 1: Analog Vault Instrument Gauge (1:1 Gambar 2–5!) ──────
 
 fn render_vault_instrument_panel(app: &BanksalApp, p: &Palette, neu: bool) -> Div {
-    let ratio = if app.vault_quota.quota_bytes > 0 {
+    let en = app.is_english();
+    let is_unlimited = app.is_owner() || app.vault_quota.quota_unlimited;
+    let ratio = if !is_unlimited && app.vault_quota.quota_bytes > 0 {
         (app.vault_quota.used_bytes as f32 / app.vault_quota.quota_bytes as f32).clamp(0.0, 1.0)
     } else {
         0.0
@@ -1888,7 +1890,13 @@ fn render_vault_instrument_panel(app: &BanksalApp, p: &Palette, neu: bool) -> Di
     let pct = (ratio * 100.0).round() as u32;
     let used_gb = app.vault_quota.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let total_gb = app.vault_quota.quota_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let readout = if total_gb >= 1.0 {
+    let readout = if is_unlimited {
+        format!(
+            "{} / {}",
+            format_bytes(app.vault_quota.used_bytes),
+            if en { "Unlimited" } else { "Tanpa batas" }
+        )
+    } else if total_gb >= 1.0 {
         format!("{used_gb:.2} / {total_gb:.2} GB · {pct}%")
     } else {
         format!(
