@@ -267,6 +267,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
     if let Some(ref acct) = active_acct {
         if !acct.token.trim().is_empty() {
             if let Ok(cli) = BanksalClient::new(&acct.server_url, Some(acct.token.clone())) {
+                let _ = core.store.claim_legacy_cached_tracks(&acct.id);
                 *core.client.lock().unwrap() = Some(cli);
                 *core.account.lock().unwrap() = Some(acct.clone());
             }
@@ -746,7 +747,8 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
         }
         return;
     }
-    if let Ok(Some(local)) = core.store.get_cached_track_path(&track.id) {
+    let acct_id = current_account_id(core);
+    if let Ok(Some(local)) = core.store.get_cached_track_path_for(&acct_id, &track.id) {
         core.audio.preload_next(AudioInput::LocalFile {
             path: local,
             codec_hint: track.codec.clone(),
@@ -827,7 +829,8 @@ fn start_track_on_engine(
     }
 
     // 2. Cache offline SQLite
-    if let Ok(Some(local)) = core.store.get_cached_track_path(&track.id) {
+    let acct_id = current_account_id(core);
+    if let Ok(Some(local)) = core.store.get_cached_track_path_for(&acct_id, &track.id) {
         core.audio.play_at(
             AudioInput::LocalFile {
                 path: local,
@@ -1026,10 +1029,11 @@ fn build_player_state(core: &Arc<MobileCore>) -> PlayerStatePayload {
     let current_cached = cur
         .as_ref()
         .map(|t| {
+            let acct_id = current_account_id(core);
             t.id.starts_with("local::")
                 || core
                     .store
-                    .get_cached_track_path(&t.id)
+                    .get_cached_track_path_for(&acct_id, &t.id)
                     .ok()
                     .flatten()
                     .is_some()
@@ -1115,6 +1119,7 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
                 .store
                 .reconcile_login_account(acct.clone(), true)
                 .unwrap_or(acct);
+            let _ = core.store.claim_legacy_cached_tracks(&reconciled.id);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(reconciled.clone());
             core.audio.set_stream_cache_account(&reconciled.id);
@@ -1170,6 +1175,7 @@ pub fn op_login_token(server: &str, token: &str) -> String {
                 .store
                 .reconcile_login_account(acct.clone(), true)
                 .unwrap_or(acct);
+            let _ = core.store.claim_legacy_cached_tracks(&reconciled.id);
             *core.client.lock().unwrap() = Some(cli);
             *core.account.lock().unwrap() = Some(reconciled.clone());
             core.audio.set_stream_cache_account(&reconciled.id);
@@ -2236,14 +2242,15 @@ pub fn op_toggle_cache(track_json: &str) -> String {
     if track.id.starts_with("local::") {
         return ok_json(true);
     }
+    let acct_id = current_account_id(&core);
     if core
         .store
-        .get_cached_track_path(&track.id)
+        .get_cached_track_path_for(&acct_id, &track.id)
         .ok()
         .flatten()
         .is_some()
     {
-        let _ = core.store.remove_cached_track(&track.id);
+        let _ = core.store.remove_cached_track_for(&acct_id, &track.id);
         return ok_json(false);
     }
     let Some(cli) = core.client.lock().unwrap().clone() else {
@@ -2278,7 +2285,7 @@ pub fn op_toggle_cache(track_json: &str) -> String {
                 }
             })
             .await?;
-        core.store.store_cached_audio(&track, &bytes)?;
+        core.store.store_cached_audio_for(&acct_id, &track, &bytes)?;
         Ok::<_, anyhow::Error>(true)
     });
     if let Ok(mut map) = core.download_progress.lock() {
@@ -2886,8 +2893,9 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
     };
     match core.rt.block_on(cli.delete_vault_tracks(&ids, delete_file)) {
         Ok(resp) => {
+            let acct_id = current_account_id(&core);
             for id in &ids {
-                let _ = core.store.remove_cached_track(id);
+                let _ = core.store.remove_cached_track_for(&acct_id, id);
                 let _ = core.store.delete_track_meta_override(id);
             }
             ok_json(resp)
@@ -3331,9 +3339,10 @@ pub fn op_get_cached_track_path(track_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let acct_id = current_account_id(&core);
     let p = core
         .store
-        .get_cached_track_path(track_id)
+        .get_cached_track_path_for(&acct_id, track_id)
         .ok()
         .flatten()
         .map(|pb| pb.display().to_string());
@@ -3345,7 +3354,8 @@ pub fn op_update_cached_track_path(track_id: &str, new_path: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    match core.store.update_cached_track_path(track_id, new_path) {
+    let acct_id = current_account_id(&core);
+    match core.store.update_cached_track_path_for(&acct_id, track_id, new_path) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e.to_string()),
     }
@@ -3356,7 +3366,11 @@ pub fn op_list_offline() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let entries = core.store.list_cached_tracks().unwrap_or_default();
+    let acct_id = current_account_id(&core);
+    let entries = core
+        .store
+        .list_cached_tracks_for(&acct_id)
+        .unwrap_or_default();
     let total_bytes: i64 = entries.iter().map(|c| c.size_bytes.max(0)).sum();
     let display_dir = entries
         .first()
@@ -3375,7 +3389,8 @@ pub fn op_remove_offline(track_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let _ = core.store.remove_cached_track(track_id);
+    let acct_id = current_account_id(&core);
+    let _ = core.store.remove_cached_track_for(&acct_id, track_id);
     op_list_offline()
 }
 
@@ -3384,7 +3399,8 @@ pub fn op_clear_cache() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let _ = core.store.clear_audio_cache();
+    let acct_id = current_account_id(&core);
+    let _ = core.store.clear_audio_cache_for(&acct_id);
     op_list_offline()
 }
 
@@ -4432,7 +4448,8 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
     }
     match core.rt.block_on(cli.delete_vault_tracks(std::slice::from_ref(&id), delete_file)) {
         Ok(resp) => {
-            let _ = core.store.remove_cached_track(&id);
+            let acct_id = current_account_id(&core);
+            let _ = core.store.remove_cached_track_for(&acct_id, &id);
             let _ = core.store.delete_track_meta_override(&id);
             ok_json(resp)
         }

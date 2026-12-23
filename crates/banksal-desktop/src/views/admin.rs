@@ -1,12 +1,13 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, rgba, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    div, px, rgba, ClipboardItem, Context, Div, ExternalPaths, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, PathPromptOptions, SharedString,
+    StatefulInteractiveElement, Styled,
 };
 
 use crate::components::{
-    badge_pill, console_toggle, danger_btn, icon_btn, primary_btn, recessed_box, secondary_btn,
-    surface_card, text_input_box,
+    avatar_square, badge_pill, console_toggle, danger_btn, icon_btn, primary_btn, recessed_box,
+    secondary_btn, surface_card, text_input_box,
 };
 use crate::icons::icon;
 use crate::state::{format_bytes, ActiveInput, BanksalApp};
@@ -862,26 +863,54 @@ fn render_admin_users(
                         .flex_1()
                         .min_w(px(140.0))
                         .flex()
-                        .flex_col()
-                        .gap(px(1.0))
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(avatar_square(
+                            app.admin_user_avatars.get(&u.id).cloned(),
+                            &disp
+                                .chars()
+                                .take(2)
+                                .collect::<String>()
+                                .to_uppercase(),
+                            34.0,
+                            10.0,
+                            if u.role == "owner" {
+                                p.accent.opacity(0.6)
+                            } else {
+                                p.border
+                            },
+                            p,
+                        ))
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .truncate()
-                                .child(disp),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(p.soft)
-                                .truncate()
-                                .child(if u.is_self {
-                                    format!("@{} ({})", u.username, if en { "you" } else { "kamu" })
-                                } else {
-                                    format!("@{}", u.username)
-                                }),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.ink)
+                                        .truncate()
+                                        .child(disp),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.soft)
+                                        .truncate()
+                                        .child(if u.is_self {
+                                            format!(
+                                                "@{} ({})",
+                                                u.username,
+                                                if en { "you" } else { "kamu" }
+                                            )
+                                        } else {
+                                            format!("@{}", u.username)
+                                        }),
+                                ),
                         ),
                 )
                 .child(
@@ -1478,6 +1507,7 @@ fn render_admin_keys(
                             .h(px(34.0))
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.admin_key_create_tier.clear();
                                 this.admin_key_create_name.clear();
                                 this.admin_key_create_tracks.clear();
                                 this.admin_key_create_gb.clear();
@@ -1725,28 +1755,75 @@ fn render_admin_storage(
         .map(|j| j.status == "running")
         .unwrap_or(false);
 
-    let mut folders = div().flex().flex_wrap().gap(px(8.0));
+    let folder_cols = if app.content_width() >= 1120.0 {
+        4
+    } else if app.content_width() >= 820.0 {
+        3
+    } else {
+        2
+    };
+    let mut folder_grid = div().w_full().grid().grid_cols(folder_cols).gap(px(8.0));
     for folder in &data.folders {
         let target = folder.path.clone();
-        folders = folders.child(
-            secondary_btn(
-                SharedString::from(format!("adm-storage-folder-{}", folder.path)),
-                format!("{}  ·  {}", folder.name, folder.path),
-                false,
-                p,
-                neu,
-            )
-            .h(px(32.0))
-            .px(px(11.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.admin_storage_prefix = target.clone();
-                this.admin_storage_after.clear();
-                this.admin_storage_selected.clear();
-                this.load_admin_storage();
-                cx.notify();
-            })),
+        let display_name = folder.name.trim().trim_end_matches('/').to_string();
+        folder_grid = folder_grid.child(
+            div()
+                .id(SharedString::from(format!(
+                    "adm-storage-folder-{}",
+                    folder.path
+                )))
+                .h(px(38.0))
+                .px(px(11.0))
+                .rounded(px(11.0))
+                .bg(p.low)
+                .border_1()
+                .border_color(p.border)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .hover(|s| s.bg(p.high).border_color(p.accent.opacity(0.55)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.admin_storage_prefix = target.clone();
+                    this.admin_storage_after.clear();
+                    this.admin_storage_selected.clear();
+                    this.load_admin_storage();
+                    cx.notify();
+                }))
+                .child(icon("folder", px(15.0), p.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
+                        .truncate()
+                        .child(display_name),
+                ),
         );
     }
+    let folders = div()
+        .w_full()
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(p.border_soft)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.soft)
+                .child(if en {
+                    format!("Folders ({})", data.folders.len())
+                } else {
+                    format!("Folder ({})", data.folders.len())
+                }),
+        )
+        .child(folder_grid);
 
     let mut table = div().w_full().flex().flex_col();
     table = table.child(
@@ -2122,14 +2199,50 @@ fn render_admin_storage(
                 .w_full()
                 .p(px(16.0))
                 .flex()
+                .id("adm-storage-upload-dropzone")
                 .flex_col()
                 .gap(px(12.0))
+                .border_1()
+                .border_color(p.border)
+                .drag_over::<ExternalPaths>({
+                    let drop_border = p.accent;
+                    let drop_bg = p.accent_soft;
+                    move |s, _, _, _| s.border_color(drop_border).bg(drop_bg)
+                })
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    if let Some(first) = paths.paths().first() {
+                        this.admin_set_dropped_storage_file(first.clone());
+                        cx.notify();
+                    }
+                }))
                 .child(
                     div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.ink)
-                        .child(if en { "Upload audio" } else { "Unggah audio" }),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .child(if en { "Upload audio" } else { "Unggah audio" }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(icon("upload", px(13.0), p.accent))
+                                .child(if en {
+                                    "Drag & drop an audio file onto this card"
+                                } else {
+                                    "Seret & lepas berkas audio ke kartu ini"
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -2137,20 +2250,59 @@ fn render_admin_storage(
                         .items_center()
                         .gap(px(10.0))
                         .flex_wrap()
-                        .child(div().flex_1().min_w(px(280.0)).child(text_input_box(
+                        .child(div().flex_1().min_w(px(260.0)).child(text_input_box(
                             app,
                             "adm-storage-upload-path",
                             ActiveInput::AdminStorageUploadPath,
                             if en {
-                                "Absolute path to an audio file..."
+                                "Drop an audio file here or enter absolute path..."
                             } else {
-                                "Path absolut berkas audio..."
+                                "Seret berkas audio ke sini atau isi path absolut..."
                             },
                             false,
                             p,
                             neu,
                             cx,
                         )))
+                        .child(
+                            secondary_btn(
+                                "adm-storage-browse-btn",
+                                if en { "Browse" } else { "Pilih Berkas" },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .h(px(34.0))
+                            .px(px(12.0))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some(
+                                        if en {
+                                            "Select audio file to upload"
+                                        } else {
+                                            "Pilih berkas audio untuk diunggah"
+                                        }
+                                        .into(),
+                                    ),
+                                });
+                                cx.spawn(async move |weak, cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let Some(path) = paths.into_iter().next() {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.admin_storage_upload_path =
+                                                    path.display().to_string();
+                                                this.admin_storage_error.clear();
+                                                cx.notify();
+                                            });
+                                        }
+                                    }
+                                })
+                                .detach();
+                            })),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -2767,7 +2919,157 @@ fn render_admin_settings(
             cx,
         ));
 
-    card.child(policies).child(
+    let cur_tpl_tab = app.admin_tpl_tab.as_str();
+    let cur_tpl_unlimited = match cur_tpl_tab {
+        "pro" => app.admin_tier_templates_draft.pro.unlimited,
+        "premium" => app.admin_tier_templates_draft.premium.unlimited,
+        _ => app.admin_tier_templates_draft.free.unlimited,
+    };
+    let mut tpl_tabs = div().flex().gap(px(6.0));
+    for (tk, label) in [("free", "FREE"), ("pro", "PRO"), ("premium", "PREMIUM")] {
+        let active = cur_tpl_tab == tk;
+        tpl_tabs = tpl_tabs.child(
+            secondary_btn(
+                SharedString::from(format!("adm-tpl-tab-{tk}")),
+                label,
+                active,
+                p,
+                neu,
+            )
+            .h(px(30.0))
+            .px(px(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.admin_select_tpl_tab(tk);
+                cx.notify();
+            })),
+        );
+    }
+    let tier_templates_section = div()
+        .w_full()
+        .pt(px(10.0))
+        .border_t_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Tier Templates (Auto Key & Vault Defaults)"
+                                } else {
+                                    "Template Tier (Bawaan Key & Vault Otomatis)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Applied automatically when members create a key. Set 0 on tracks/MB/streams to follow global server limits."
+                                } else {
+                                    "Otomatis dipakai saat member membuat key baru. Isi 0 pada track/MB/stream untuk mengikuti batas global server."
+                                }),
+                        ),
+                )
+                .child(tpl_tabs),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .py(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.ink)
+                        .child(if en {
+                            format!("Unlimited quota for {} keys", cur_tpl_tab.to_uppercase())
+                        } else {
+                            format!("Kuota tanpa batas untuk key {}", cur_tpl_tab.to_uppercase())
+                        }),
+                )
+                .child(
+                    console_toggle("adm-tpl-unlimited", cur_tpl_unlimited, true, p, neu)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.admin_toggle_tpl_unlimited();
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .grid()
+                .grid_cols(3)
+                .gap(px(12.0))
+                .child(num_field(
+                    if en {
+                        "Key validity (days, 1–30)"
+                    } else {
+                        "Umur key (hari, 1–30)"
+                    },
+                    "adm-tpl-days",
+                    ActiveInput::AdminTplKeyDays,
+                    cx,
+                ))
+                .child(num_field(
+                    if en {
+                        "Tracks / day (0 = global)"
+                    } else {
+                        "Track / hari (0 = global)"
+                    },
+                    "adm-tpl-tracks",
+                    ActiveInput::AdminTplDailyTracks,
+                    cx,
+                ))
+                .child(num_field(
+                    if en {
+                        "Data MB / day (0 = global)"
+                    } else {
+                        "Data MB / hari (0 = global)"
+                    },
+                    "adm-tpl-mb",
+                    ActiveInput::AdminTplDailyMb,
+                    cx,
+                ))
+                .child(num_field(
+                    if en {
+                        "Concurrent streams (0 = global)"
+                    } else {
+                        "Stream bersamaan (0 = global)"
+                    },
+                    "adm-tpl-slots",
+                    ActiveInput::AdminTplSlots,
+                    cx,
+                ))
+                .child(num_field(
+                    if en {
+                        "Default Vault quota (GB)"
+                    } else {
+                        "Bawaan kuota Vault (GB)"
+                    },
+                    "adm-tpl-vault",
+                    ActiveInput::AdminTplVaultGb,
+                    cx,
+                )),
+        );
+
+    card.child(policies).child(tier_templates_section).child(
         div().flex().justify_end().pt(px(4.0)).child(
             primary_btn(
                 "admin-settings-save",
@@ -2935,6 +3237,16 @@ fn render_admin_modal_overlay(
                 .flex_1()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.admin_quota_tier = tk_s.clone();
+                    if let Some(ref s) = this.admin_settings {
+                        let gb = match tk_s.as_str() {
+                            "pro" => s.tier_templates.pro.vault_quota_gb,
+                            "premium" => s.tier_templates.premium.vault_quota_gb,
+                            _ => s.tier_templates.free.vault_quota_gb,
+                        };
+                        if gb > 0 {
+                            this.admin_quota_gb = gb.to_string();
+                        }
+                    }
                     cx.notify();
                 })),
             );
@@ -3406,6 +3718,46 @@ fn render_admin_modal_overlay(
                     neu,
                     cx,
                 ))
+                .child({
+                    let mut row = div().flex().gap(px(6.0));
+                    for (tk, label) in [
+                        ("", if en { "Global" } else { "Global" }),
+                        ("free", "FREE"),
+                        ("pro", "PRO"),
+                        ("premium", "PREMIUM"),
+                    ] {
+                        let active = app.admin_key_create_tier == tk;
+                        let tk_s = tk.to_string();
+                        row = row.child(
+                            secondary_btn(
+                                SharedString::from(format!(
+                                    "adm-kc-tier-{}",
+                                    if tk.is_empty() { "global" } else { tk }
+                                )),
+                                label,
+                                active,
+                                p,
+                                neu,
+                            )
+                            .flex_1()
+                            .h(px(30.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.admin_key_create_tier = tk_s.clone();
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).text_color(p.soft).child(if en {
+                            "Tier template (optional)"
+                        } else {
+                            "Template tier (opsional)"
+                        }))
+                        .child(row)
+                })
                 .child(
                     div()
                         .flex()

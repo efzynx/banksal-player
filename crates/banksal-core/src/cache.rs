@@ -469,6 +469,22 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Varian per-akun untuk memperbarui path lokal berkas offline.
+    pub fn update_cached_track_path_for(
+        &self,
+        account_id: &str,
+        track_id: &str,
+        new_path: &str,
+    ) -> Result<()> {
+        let acct = account_id.trim();
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE cached_tracks SET local_path = ?1 WHERE account_id = ?2 AND track_id = ?3",
+            params![new_path, acct, track_id],
+        )?;
+        Ok(())
+    }
+
     pub fn get_cached_track_path(&self, track_id: &str) -> Result<Option<PathBuf>> {
         let conn = self.conn.lock().expect("lock store");
         let path: Option<String> = conn
@@ -1570,6 +1586,12 @@ mod tests {
         store.store_cached_audio_for("srv::bob", &shared, b"bob-bytes-longer").unwrap();
         let pa = store.get_cached_track_path_for("srv::alice", "shared-1").unwrap().unwrap();
         let pb = store.get_cached_track_path_for("srv::bob", "shared-1").unwrap().unwrap();
+        assert_ne!(pa, pb);
+        store
+            .update_cached_track_path_for("srv::alice", "shared-1", "/tmp/alice-only.flac")
+            .unwrap();
+        let pb_after = store.get_cached_track_path_for("srv::bob", "shared-1").unwrap().unwrap();
+        assert_eq!(pb_after, pb);
         assert_ne!(pa, pb);
         assert_eq!(store.cache_total_bytes_for("srv::alice").unwrap(), (2, 19));
         assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));

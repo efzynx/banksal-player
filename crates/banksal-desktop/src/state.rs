@@ -17,11 +17,11 @@ use banksal_core::lyrics::{
 use banksal_core::{
     normalize_tier, AdminApiKey, AdminIndexJob, AdminKeyInput, AdminKeysResponse,
     AdminOrganizePreviewResponse, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
-    AdminStorageResponse, AdminUserDetail, AdminUsersResponse, AlbumSummary, AppSettings,
-    AudioEngine, AudioInput, AudioSnapshot, BanksalClient, DacDeviceInfo, HistoryItem,
-    ListeningChartPoint, LocalStore, LyricLine, PlaybackSessionSnapshot, PlaybackStatus,
-    PlayerTrack, PlaylistSummary, ProfileStatsResponse, SavedAccount, ThemeMode, UserInfo,
-    VaultQuota,
+    AdminStorageResponse, AdminTierTemplate, AdminTierTemplates, AdminUserDetail,
+    AdminUsersResponse, AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot,
+    BanksalClient, DacDeviceInfo, HistoryItem, ListeningChartPoint, LocalStore, LyricLine,
+    PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary, ProfileStatsResponse,
+    SavedAccount, ThemeMode, UserInfo, VaultQuota,
 };
 use gpui::{
     point, px, Bounds, ClipboardItem, Context, KeystrokeEvent, Pixels, RenderImage, ScrollHandle,
@@ -198,6 +198,11 @@ pub enum ActiveInput {
     AdminSetBudget,
     AdminSetConcurrent,
     AdminSetRate,
+    AdminTplKeyDays,
+    AdminTplDailyTracks,
+    AdminTplDailyMb,
+    AdminTplSlots,
+    AdminTplVaultGb,
     AdminKeySearch,
     AdminKeyCreateName,
     AdminKeyCreateTracks,
@@ -409,6 +414,11 @@ pub enum BgEvent {
         gen: u64,
         req_id: u64,
         users: AdminUsersResponse,
+    },
+    AdminUserAvatarLoaded {
+        gen: u64,
+        user_id: i64,
+        path: PathBuf,
     },
     AdminSettingsLoaded {
         gen: u64,
@@ -746,8 +756,16 @@ pub struct BanksalApp {
     pub admin_unlock_password: String,
     pub admin_stats: Option<AdminStatsResponse>,
     pub admin_users: Option<AdminUsersResponse>,
+    pub admin_user_avatars: HashMap<i64, PathBuf>,
     pub admin_settings: Option<AdminSettingsResponse>,
     pub admin_settings_draft: AdminSettingsValues,
+    pub admin_tier_templates_draft: AdminTierTemplates,
+    pub admin_tpl_tab: String,
+    pub admin_tpl_key_days: String,
+    pub admin_tpl_daily_tracks: String,
+    pub admin_tpl_daily_mb: String,
+    pub admin_tpl_slots: String,
+    pub admin_tpl_vault_gb: String,
     pub admin_set_durasi: String,
     pub admin_set_kuota_ip: String,
     pub admin_set_kuota_key: String,
@@ -778,6 +796,7 @@ pub struct BanksalApp {
     pub admin_keys_sort: String,
     pub admin_keys_page: i64,
     pub admin_key_create_open: bool,
+    pub admin_key_create_tier: String,
     pub admin_key_create_name: String,
     pub admin_key_create_tracks: String,
     pub admin_key_create_gb: String,
@@ -1215,8 +1234,16 @@ impl BanksalApp {
             admin_unlock_password: String::new(),
             admin_stats: None,
             admin_users: None,
+            admin_user_avatars: HashMap::new(),
             admin_settings: None,
             admin_settings_draft: AdminSettingsValues::default(),
+            admin_tier_templates_draft: AdminTierTemplates::default(),
+            admin_tpl_tab: "free".to_string(),
+            admin_tpl_key_days: "7".to_string(),
+            admin_tpl_daily_tracks: "20".to_string(),
+            admin_tpl_daily_mb: "1024".to_string(),
+            admin_tpl_slots: "1".to_string(),
+            admin_tpl_vault_gb: "1".to_string(),
             admin_set_durasi: String::new(),
             admin_set_kuota_ip: String::new(),
             admin_set_kuota_key: String::new(),
@@ -1247,6 +1274,7 @@ impl BanksalApp {
             admin_keys_sort: "terbaru".to_string(),
             admin_keys_page: 1,
             admin_key_create_open: false,
+            admin_key_create_tier: String::new(),
             admin_key_create_name: String::new(),
             admin_key_create_tracks: String::new(),
             admin_key_create_gb: String::new(),
@@ -2243,8 +2271,16 @@ impl BanksalApp {
         self.admin_unlock_password.clear();
         self.admin_stats = None;
         self.admin_users = None;
+        self.admin_user_avatars.clear();
         self.admin_settings = None;
         self.admin_settings_draft = AdminSettingsValues::default();
+        self.admin_tier_templates_draft = AdminTierTemplates::default();
+        self.admin_tpl_tab = "free".to_string();
+        self.admin_tpl_key_days.clear();
+        self.admin_tpl_daily_tracks.clear();
+        self.admin_tpl_daily_mb.clear();
+        self.admin_tpl_slots.clear();
+        self.admin_tpl_vault_gb.clear();
         self.admin_settings_dirty = false;
         self.admin_settings_confirm_discard = false;
         self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
@@ -2283,6 +2319,7 @@ impl BanksalApp {
         self.admin_keys_sort = "terbaru".to_string();
         self.admin_keys_page = 1;
         self.admin_key_create_open = false;
+        self.admin_key_create_tier.clear();
         self.admin_key_create_name.clear();
         self.admin_key_create_tracks.clear();
         self.admin_key_create_gb.clear();
@@ -2810,6 +2847,121 @@ impl BanksalApp {
         });
     }
 
+    fn admin_tpl_ref(&self, tier: &str) -> &AdminTierTemplate {
+        match tier {
+            "pro" => &self.admin_tier_templates_draft.pro,
+            "premium" => &self.admin_tier_templates_draft.premium,
+            _ => &self.admin_tier_templates_draft.free,
+        }
+    }
+
+    fn admin_tpl_mut(&mut self, tier: &str) -> &mut AdminTierTemplate {
+        match tier {
+            "pro" => &mut self.admin_tier_templates_draft.pro,
+            "premium" => &mut self.admin_tier_templates_draft.premium,
+            _ => &mut self.admin_tier_templates_draft.free,
+        }
+    }
+
+    fn load_admin_tpl_inputs(&mut self, tier: &str) {
+        let tpl = self.admin_tpl_ref(tier).clone();
+        self.admin_tpl_key_days = tpl.key_days.max(1).to_string();
+        self.admin_tpl_daily_tracks = tpl.daily_tracks.max(0).to_string();
+        self.admin_tpl_daily_mb = tpl.daily_mb.max(0).to_string();
+        self.admin_tpl_slots = tpl.slots.max(0).to_string();
+        self.admin_tpl_vault_gb = tpl.vault_quota_gb.max(0).to_string();
+    }
+
+    fn commit_admin_tpl_inputs(&mut self) -> Result<(), String> {
+        let en = self.is_english();
+        let parse_range = |raw: &str, lo: i32, hi: i32, label: &str| -> Result<i32, String> {
+            match raw.trim().parse::<i32>() {
+                Ok(v) if (lo..=hi).contains(&v) => Ok(v),
+                _ => Err(if en {
+                    format!("{label} must be between {lo} and {hi}.")
+                } else {
+                    format!("{label} harus antara {lo} dan {hi}.")
+                }),
+            }
+        };
+        let days = parse_range(
+            &self.admin_tpl_key_days,
+            1,
+            30,
+            if en { "Template key days" } else { "Umur key template" },
+        )?;
+        let tracks = parse_range(
+            &self.admin_tpl_daily_tracks,
+            0,
+            1000,
+            if en {
+                "Template tracks/day"
+            } else {
+                "Track/hari template"
+            },
+        )?;
+        let mb = parse_range(
+            &self.admin_tpl_daily_mb,
+            0,
+            1_024_000,
+            if en {
+                "Template MB/day"
+            } else {
+                "MB/hari template"
+            },
+        )?;
+        let slots = parse_range(
+            &self.admin_tpl_slots,
+            0,
+            64,
+            if en {
+                "Template concurrent streams"
+            } else {
+                "Stream bersamaan template"
+            },
+        )?;
+        let vault_gb = parse_range(
+            &self.admin_tpl_vault_gb,
+            0,
+            10_000,
+            if en {
+                "Template Vault quota (GB)"
+            } else {
+                "Kuota Vault template (GB)"
+            },
+        )?;
+        let tab = self.admin_tpl_tab.clone();
+        let tpl = self.admin_tpl_mut(&tab);
+        tpl.key_days = days;
+        tpl.daily_tracks = tracks;
+        tpl.daily_mb = mb;
+        tpl.slots = slots;
+        tpl.vault_quota_gb = vault_gb;
+        Ok(())
+    }
+
+    pub fn admin_select_tpl_tab(&mut self, next_tier: &str) {
+        if self.admin_tpl_tab == next_tier {
+            return;
+        }
+        if let Err(err) = self.commit_admin_tpl_inputs() {
+            self.admin_error = err;
+            return;
+        }
+        self.admin_error.clear();
+        self.admin_tpl_tab = next_tier.to_string();
+        self.load_admin_tpl_inputs(next_tier);
+    }
+
+    pub fn admin_toggle_tpl_unlimited(&mut self) {
+        let tab = self.admin_tpl_tab.clone();
+        let tpl = self.admin_tpl_mut(&tab);
+        tpl.unlimited = !tpl.unlimited;
+        self.admin_settings_dirty = true;
+        self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+        self.admin_settings_confirm_discard = false;
+    }
+
     pub fn admin_submit_settings(&mut self) {
         if self.admin_mutating {
             return;
@@ -2836,6 +2988,10 @@ impl BanksalApp {
             .into();
             return;
         };
+        if let Err(err) = self.commit_admin_tpl_inputs() {
+            self.admin_error = err;
+            return;
+        }
         let mut values = self.admin_settings_draft.clone();
         values.durasi_maksimal_key = dur;
         values.kuota_per_ip = kip;
@@ -2843,6 +2999,7 @@ impl BanksalApp {
         values.budget_harian = bud;
         values.stream_bersamaan = con;
         values.buat_key_per_jam = rate;
+        let tpls = self.admin_tier_templates_draft.clone();
         let gen = self.admin_gen.load(Ordering::SeqCst);
         self.admin_settings_req_id = self.admin_settings_req_id.wrapping_add(1);
         let req_id = self.admin_settings_req_id;
@@ -2851,7 +3008,7 @@ impl BanksalApp {
         self.admin_mutating = true;
         self.admin_error.clear();
         self.rt.spawn(async move {
-            match cli.admin_put_settings(&values).await {
+            match cli.admin_put_settings(&values, Some(&tpls)).await {
                 Ok(settings) => {
                     let _ = tx.send(BgEvent::AdminActionDone {
                         gen,
@@ -3015,9 +3172,23 @@ impl BanksalApp {
                 return;
             }
         };
+        let tier_opt = {
+            let t = self.admin_key_create_tier.trim().to_ascii_lowercase();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        };
+        let unlimited_opt = if tier_opt.is_some() && !self.admin_key_create_unlimited {
+            None
+        } else {
+            Some(self.admin_key_create_unlimited)
+        };
         let input = AdminKeyInput {
             name: Some(name),
-            unlimited: Some(self.admin_key_create_unlimited),
+            tier: tier_opt,
+            unlimited: unlimited_opt,
             daily_tracks: tracks.filter(|&n| n > 0),
             daily_gb: gb.filter(|&g| g > 0.0),
             slots: slots.filter(|&n| n > 0),
@@ -3550,6 +3721,47 @@ impl BanksalApp {
                 }
             }
         });
+    }
+
+    pub fn admin_set_dropped_storage_file(&mut self, path: PathBuf) {
+        let en = self.is_english();
+        if !path.is_file() {
+            self.admin_storage_error = if en {
+                "Drop a single audio file (folders are not supported)."
+            } else {
+                "Seret satu berkas audio (folder tidak didukung)."
+            }
+            .into();
+            return;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "flac" | "m4a" | "alac" | "mp3" | "wav" | "ogg" | "opus" | "aiff" | "aif" | "aac"
+        ) {
+            self.admin_storage_error = if en {
+                "Unsupported file format. Drop an audio file (.flac, .m4a, .alac, .mp3, .wav, .ogg, .opus)."
+            } else {
+                "Format berkas tidak didukung. Seret berkas audio (.flac, .m4a, .alac, .mp3, .wav, .ogg, .opus)."
+            }
+            .into();
+            return;
+        }
+        self.admin_storage_upload_path = path.display().to_string();
+        self.admin_storage_error.clear();
+        if !self.admin_mutating && !self.admin_storage_uploading {
+            self.admin_storage_upload();
+        } else {
+            self.show_toast(if en {
+                "Audio path filled. Click Upload when the current task finishes."
+            } else {
+                "Path audio terisi. Klik Unggah setelah tugas saat ini selesai."
+            });
+        }
     }
 
     pub fn admin_storage_upload(&mut self) {
@@ -7062,6 +7274,11 @@ impl BanksalApp {
             ActiveInput::AdminSetBudget => &self.admin_set_budget,
             ActiveInput::AdminSetConcurrent => &self.admin_set_concurrent,
             ActiveInput::AdminSetRate => &self.admin_set_rate,
+            ActiveInput::AdminTplKeyDays => &self.admin_tpl_key_days,
+            ActiveInput::AdminTplDailyTracks => &self.admin_tpl_daily_tracks,
+            ActiveInput::AdminTplDailyMb => &self.admin_tpl_daily_mb,
+            ActiveInput::AdminTplSlots => &self.admin_tpl_slots,
+            ActiveInput::AdminTplVaultGb => &self.admin_tpl_vault_gb,
             ActiveInput::AdminKeySearch => &self.admin_keys_query,
             ActiveInput::AdminKeyCreateName => &self.admin_key_create_name,
             ActiveInput::AdminKeyCreateTracks => &self.admin_key_create_tracks,
@@ -7170,6 +7387,36 @@ impl BanksalApp {
                 self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
                 self.admin_settings_confirm_discard = false;
                 &mut self.admin_set_rate
+            }
+            ActiveInput::AdminTplKeyDays => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_tpl_key_days
+            }
+            ActiveInput::AdminTplDailyTracks => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_tpl_daily_tracks
+            }
+            ActiveInput::AdminTplDailyMb => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_tpl_daily_mb
+            }
+            ActiveInput::AdminTplSlots => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_tpl_slots
+            }
+            ActiveInput::AdminTplVaultGb => {
+                self.admin_settings_dirty = true;
+                self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+                self.admin_settings_confirm_discard = false;
+                &mut self.admin_tpl_vault_gb
             }
             ActiveInput::AdminKeySearch => &mut self.admin_keys_query,
             ActiveInput::AdminKeyCreateName => &mut self.admin_key_create_name,
@@ -8539,7 +8786,58 @@ impl BanksalApp {
                 if req_id != self.admin_users_req_id {
                     return;
                 }
+                let live_ids: HashSet<i64> = users.users.iter().map(|u| u.id).collect();
+                self.admin_user_avatars.retain(|id, _| live_ids.contains(id));
+                if let Some(cli) = self.admin_client() {
+                    let store = self.store.clone();
+                    let tx = self.bg_tx.clone();
+                    for u in &users.users {
+                        if u.avatar_url.trim().is_empty() {
+                            self.admin_user_avatars.remove(&u.id);
+                            continue;
+                        }
+                        let ver = u
+                            .avatar_url
+                            .split("v=")
+                            .nth(1)
+                            .unwrap_or(&u.avatar_url)
+                            .trim()
+                            .to_string();
+                        let ver_safe: String = ver
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .collect();
+                        let cache_key = format!("admav{}_{}", u.id, ver_safe);
+                        if let Ok(Some(cached)) = store.read_or_write_cover(&cache_key, None) {
+                            self.admin_user_avatars.insert(u.id, cached);
+                            continue;
+                        }
+                        let uid = u.id;
+                        let cli_c = cli.clone();
+                        let store_c = store.clone();
+                        let tx_c = tx.clone();
+                        self.rt.spawn(async move {
+                            if let Ok(bytes) = cli_c.fetch_user_avatar_bytes(uid, &ver).await {
+                                if let Ok(Some(path)) =
+                                    store_c.read_or_write_cover(&cache_key, Some(&bytes))
+                                {
+                                    let _ = tx_c.send(BgEvent::AdminUserAvatarLoaded {
+                                        gen,
+                                        user_id: uid,
+                                        path,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
                 self.admin_users = Some(users);
+            }
+            BgEvent::AdminUserAvatarLoaded { gen, user_id, path } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.admin_user_avatars.insert(user_id, path);
             }
             BgEvent::AdminSettingsLoaded {
                 gen,
@@ -8564,6 +8862,9 @@ impl BanksalApp {
                     self.admin_set_concurrent = s.stream_bersamaan.to_string();
                     self.admin_set_rate = s.buat_key_per_jam.to_string();
                     self.admin_settings_draft = s;
+                    self.admin_tier_templates_draft = settings.tier_templates.clone();
+                    let cur_tab = self.admin_tpl_tab.clone();
+                    self.load_admin_tpl_inputs(&cur_tab);
                 }
                 self.admin_settings = Some(settings);
             }
@@ -8723,6 +9024,7 @@ impl BanksalApp {
                     }
                     "key_create" if req_id == self.admin_modal_open_seq => {
                         self.admin_key_create_open = false;
+                        self.admin_key_create_tier.clear();
                         self.admin_key_create_name.clear();
                         self.admin_key_create_tracks.clear();
                         self.admin_key_create_gb.clear();

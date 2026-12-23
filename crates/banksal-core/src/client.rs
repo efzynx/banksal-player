@@ -13,9 +13,9 @@ use url::Url;
 
 use crate::models::{
     AdminCurrentJobResponse, AdminIndexJob, AdminJobStartResponse, AdminKeyEnvelope, AdminKeyInput,
-    AdminKeysResponse, AdminOrganizePreviewResponse, AdminRevokeAllResponse, AdminSettingsResponse,
-    AdminSettingsValues, AdminStatsResponse, AdminStorageDeleteResponse, AdminStorageResponse,
-    AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
+    AdminKeysResponse, AdminOrganizePreviewResponse, AdminRevokeAllResponse,
+    AdminSettingsPutRequest, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
+    AdminStorageDeleteResponse, AdminStorageResponse, AdminTierTemplates, AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
     ApiErrorBody, ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse,
     LyricsResponse, PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
     PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
@@ -2031,9 +2031,14 @@ impl BanksalClient {
     pub async fn admin_put_settings(
         &self,
         values: &AdminSettingsValues,
+        tier_templates: Option<&AdminTierTemplates>,
     ) -> Result<AdminSettingsResponse, ApiError> {
         let url = self.endpoint("/api/v1/settings")?;
-        self.send_json(Method::PUT, url, Some(values)).await
+        let payload = AdminSettingsPutRequest {
+            values: values.clone(),
+            tier_templates: tier_templates.cloned(),
+        };
+        self.send_json(Method::PUT, url, Some(&payload)).await
     }
 
     // ─── Admin: API Key addon ────────────────────────────────────────────────

@@ -361,6 +361,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             visibleAlbums = emptyList(),
                             favoriteTracks = emptyList(),
                             playlists = emptyList(),
+                            offlineEntries = emptyList(),
+                            offlineTotalBytes = 0L,
+                            offlineDownloads = emptyList(),
                             lyrics = emptyList(),
                             plainLyrics = "",
                             player = PlayerStatePayload(),
@@ -387,6 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadVaultQuota()
                     refreshCollections()
                     refreshProfileData()
+                    refreshOffline()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Login gagal") }
@@ -426,6 +430,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             visibleAlbums = emptyList(),
                             favoriteTracks = emptyList(),
                             playlists = emptyList(),
+                            offlineEntries = emptyList(),
+                            offlineTotalBytes = 0L,
+                            offlineDownloads = emptyList(),
                             lyrics = emptyList(),
                             plainLyrics = "",
                             player = PlayerStatePayload(),
@@ -452,6 +459,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadVaultQuota()
                     refreshCollections()
                     refreshProfileData()
+                    refreshOffline()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Token tidak valid") }
@@ -480,6 +488,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     visibleTracks = emptyList(),
                     visibleArtists = emptyList(),
                     visibleAlbums = emptyList(),
+                    offlineEntries = emptyList(),
+                    offlineTotalBytes = 0L,
+                    offlineDownloads = emptyList(),
                     lyrics = emptyList(),
                     plainLyrics = "",
                     player = PlayerStatePayload(),
@@ -1920,6 +1931,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             serverAlbums = emptyList(),
                             favoriteTracks = emptyList(),
                             playlists = emptyList(),
+                            offlineEntries = emptyList(),
+                            offlineTotalBytes = 0L,
+                            offlineDownloads = emptyList(),
                             lyrics = emptyList(),
                             plainLyrics = "",
                             player = PlayerStatePayload(),
@@ -1945,6 +1959,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadVaultQuota()
                     refreshCollections()
                     refreshProfileData()
+                    refreshOffline()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(statusMessage = err.message ?: "Gagal mengganti akun") }
@@ -1974,6 +1989,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 profileStartVault = false,
                                 nowPlayingOpen = false,
                                 detailSheet = null,
+                                offlineEntries = emptyList(),
+                                offlineTotalBytes = 0L,
+                                offlineDownloads = emptyList(),
                                 player = PlayerStatePayload(),
                                 profileUser = null,
                                 profileAvatarPath = null,
@@ -3049,8 +3067,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastProgressSample.remove(track.id)
             return
         }
+        val acctGen = accountGen.get()
         bridge.toggleCache(track)
             .onSuccess { cached ->
+                if (accountGen.get() != acctGen) {
+                    lastProgressSample.remove(track.id)
+                    return@onSuccess
+                }
                 if (cached) {
                     _ui.update { s ->
                         s.copy(
@@ -3066,12 +3089,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             savedPath,
                             track,
                         )
-                        if (!exported.isNullOrBlank() && exported != savedPath) {
+                        if (accountGen.get() == acctGen && !exported.isNullOrBlank() && exported != savedPath) {
                             bridge.updateCachedTrackPath(track.id, exported)
                         }
                     }
                 }
                 lastProgressSample.remove(track.id)
+                if (accountGen.get() != acctGen) return@onSuccess
                 refreshOffline()
                 _ui.update { s ->
                     s.copy(
@@ -3082,6 +3106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             .onFailure { err ->
                 lastProgressSample.remove(track.id)
+                if (accountGen.get() != acctGen) return@onFailure
                 _ui.update { s ->
                     val exists = s.offlineDownloads.any { it.track.id == track.id }
                     val nextTasks = if (exists) {
