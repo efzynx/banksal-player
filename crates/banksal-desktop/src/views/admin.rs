@@ -1718,38 +1718,7 @@ fn render_admin_storage(
         );
     }
 
-    let selected_count = {
-        let query = app.admin_storage_query.trim().to_lowercase();
-        if query.is_empty() {
-            app.admin_storage_selected.len()
-        } else {
-            data.objects
-                .iter()
-                .filter(|obj| {
-                    app.admin_storage_selected.contains(&obj.key)
-                        && (obj.name.to_lowercase().contains(&query)
-                            || obj
-                                .title
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&query)
-                            || obj
-                                .artist
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&query)
-                            || obj
-                                .album
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&query))
-                })
-                .count()
-        }
-    };
+    let selected_count = app.admin_storage_visible_selected().len();
     let job_running = app
         .admin_storage_job
         .as_ref()
@@ -3893,7 +3862,7 @@ fn render_admin_modal_overlay(
         )
     } else if !app.admin_storage_confirm.is_empty() {
         let kind = app.admin_storage_confirm.as_str();
-        let selected = app.admin_storage_selected.len();
+        let selected = app.admin_storage_visible_selected().len();
         let (title, body, action): (String, String, &str) = match kind {
             "delete" => (
                 if en {

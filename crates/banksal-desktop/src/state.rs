@@ -3369,18 +3369,8 @@ impl BanksalApp {
         });
     }
 
-    /// Aksi konfirmasi penyimpanan: delete (objek terpilih), organize,
-    /// index_belum (indeks yang belum terindeks), index_selected.
-    pub fn admin_submit_storage_confirm(&mut self) {
-        if self.admin_mutating {
-            return;
-        }
-        let en = self.is_english();
-        let Some(cli) = self.admin_client() else {
-            return;
-        };
-        let kind = self.admin_storage_confirm.clone();
-        let prefix = self.admin_storage_prefix.clone();
+    /// Mengembalikan daftar key objek penyimpanan terpilih yang cocok dengan pencarian aktif.
+    pub fn admin_storage_visible_selected(&self) -> Vec<String> {
         let query = self.admin_storage_query.trim().to_lowercase();
         let mut selected: Vec<String> = self
             .admin_storage_selected
@@ -3420,6 +3410,22 @@ impl BanksalApp {
             .cloned()
             .collect();
         selected.sort();
+        selected
+    }
+
+    /// Aksi konfirmasi penyimpanan: delete (objek terpilih), organize,
+    /// index_belum (indeks yang belum terindeks), index_selected.
+    pub fn admin_submit_storage_confirm(&mut self) {
+        if self.admin_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.admin_client() else {
+            return;
+        };
+        let kind = self.admin_storage_confirm.clone();
+        let prefix = self.admin_storage_prefix.clone();
+        let selected = self.admin_storage_visible_selected();
         if (kind == "delete" || kind == "index_selected") && selected.is_empty() {
             return;
         }
