@@ -787,7 +787,9 @@ pub struct BanksalApp {
     pub admin_key_edit: Option<AdminApiKey>,
     pub admin_key_edit_name: String,
     pub admin_key_edit_status: String,
+    pub admin_key_edit_original_status: String,
     pub admin_key_edit_days: String,
+    pub admin_key_edit_original_days: String,
     pub admin_key_edit_tracks: String,
     pub admin_key_edit_gb: String,
     pub admin_key_edit_slots: String,
@@ -804,6 +806,7 @@ pub struct BanksalApp {
     pub admin_storage_query: String,
     pub admin_storage_selected: HashSet<String>,
     pub admin_storage_job: Option<AdminIndexJob>,
+    pub admin_storage_job_loading: bool,
     pub admin_storage_organize: Option<AdminOrganizePreviewResponse>,
     pub admin_storage_upload_path: String,
     pub admin_storage_auto_organize: bool,
@@ -821,6 +824,7 @@ pub struct BanksalApp {
     pub admin_keys_req_id: u64,
     pub admin_storage_req_id: u64,
     pub admin_storage_job_req_id: u64,
+    pub admin_storage_upload_req_id: u64,
     pub admin_unlock_handles: Vec<tokio::task::JoinHandle<()>>,
     pub admin_gen: Arc<AtomicU64>,
     pub quitting: Arc<AtomicBool>,
@@ -1252,7 +1256,9 @@ impl BanksalApp {
             admin_key_edit: None,
             admin_key_edit_name: String::new(),
             admin_key_edit_status: "aktif".to_string(),
+            admin_key_edit_original_status: String::new(),
             admin_key_edit_days: String::new(),
+            admin_key_edit_original_days: String::new(),
             admin_key_edit_tracks: String::new(),
             admin_key_edit_gb: String::new(),
             admin_key_edit_slots: String::new(),
@@ -1269,6 +1275,7 @@ impl BanksalApp {
             admin_storage_query: String::new(),
             admin_storage_selected: HashSet::new(),
             admin_storage_job: None,
+            admin_storage_job_loading: false,
             admin_storage_organize: None,
             admin_storage_upload_path: String::new(),
             admin_storage_auto_organize: true,
@@ -1286,6 +1293,7 @@ impl BanksalApp {
             admin_keys_req_id: 0,
             admin_storage_req_id: 0,
             admin_storage_job_req_id: 0,
+            admin_storage_upload_req_id: 0,
             admin_unlock_handles: Vec::new(),
             admin_gen: Arc::new(AtomicU64::new(0)),
             quitting: Arc::new(AtomicBool::new(false)),
@@ -2247,6 +2255,7 @@ impl BanksalApp {
         self.admin_keys_req_id = self.admin_keys_req_id.wrapping_add(1);
         self.admin_storage_req_id = self.admin_storage_req_id.wrapping_add(1);
         self.admin_storage_job_req_id = self.admin_storage_job_req_id.wrapping_add(1);
+        self.admin_storage_upload_req_id = self.admin_storage_upload_req_id.wrapping_add(1);
         self.admin_set_durasi.clear();
         self.admin_set_kuota_ip.clear();
         self.admin_set_kuota_key.clear();
@@ -2293,6 +2302,7 @@ impl BanksalApp {
         self.admin_storage_query.clear();
         self.admin_storage_selected.clear();
         self.admin_storage_job = None;
+        self.admin_storage_job_loading = false;
         self.admin_storage_organize = None;
         self.admin_storage_upload_path.clear();
         self.admin_storage_uploading = false;
@@ -3106,8 +3116,16 @@ impl BanksalApp {
         // Samakan web: field kuota kosong berarti 0 (ikut batas global).
         let input = AdminKeyInput {
             note: Some(name),
-            status: Some(self.admin_key_edit_status.clone()),
-            days,
+            status: if self.admin_key_edit_status == self.admin_key_edit_original_status {
+                None
+            } else {
+                Some(self.admin_key_edit_status.clone())
+            },
+            days: if self.admin_key_edit_days.trim() == self.admin_key_edit_original_days.trim() {
+                None
+            } else {
+                days
+            },
             unlimited: Some(self.admin_key_edit_unlimited),
             daily_tracks: Some(tracks.unwrap_or(0)),
             daily_gb: Some(gb.unwrap_or(0.0)),
@@ -3269,9 +3287,13 @@ impl BanksalApp {
     }
 
     pub fn load_admin_storage_job(&mut self) {
+        if self.admin_storage_job_loading {
+            return;
+        }
         let Some(cli) = self.admin_client() else {
             return;
         };
+        self.admin_storage_job_loading = true;
         let gen = self.admin_gen.load(Ordering::SeqCst);
         self.admin_storage_job_req_id = self.admin_storage_job_req_id.wrapping_add(1);
         let req_id = self.admin_storage_job_req_id;
@@ -3359,7 +3381,44 @@ impl BanksalApp {
         };
         let kind = self.admin_storage_confirm.clone();
         let prefix = self.admin_storage_prefix.clone();
-        let mut selected: Vec<String> = self.admin_storage_selected.iter().cloned().collect();
+        let query = self.admin_storage_query.trim().to_lowercase();
+        let mut selected: Vec<String> = self
+            .admin_storage_selected
+            .iter()
+            .filter(|key| {
+                if query.is_empty() {
+                    return true;
+                }
+                self.admin_storage
+                    .as_ref()
+                    .map(|data| {
+                        data.objects.iter().any(|obj| {
+                            &obj.key == *key
+                                && (obj.name.to_lowercase().contains(&query)
+                                    || obj
+                                        .title
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&query)
+                                    || obj
+                                        .artist
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&query)
+                                    || obj
+                                        .album
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&query))
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
         selected.sort();
         if (kind == "delete" || kind == "index_selected") && selected.is_empty() {
             return;
@@ -3512,8 +3571,8 @@ impl BanksalApp {
         let prefix = self.admin_storage_prefix.clone();
         let auto_organize = self.admin_storage_auto_organize;
         let gen = self.admin_gen.load(Ordering::SeqCst);
-        self.admin_modal_open_seq = self.admin_modal_open_seq.wrapping_add(1);
-        let req_id = self.admin_modal_open_seq;
+        self.admin_storage_upload_req_id = self.admin_storage_upload_req_id.wrapping_add(1);
+        let req_id = self.admin_storage_upload_req_id;
         let tx = self.bg_tx.clone();
         self.admin_storage_uploading = true;
         self.admin_storage_progress.clear();
@@ -6912,6 +6971,15 @@ impl BanksalApp {
                         let _ = self.upload_from_path_input();
                         self.active_input = None;
                     }
+                    ActiveInput::AdminKeySearch => {
+                        self.admin_keys_page = 1;
+                        self.load_admin_keys();
+                        self.active_input = None;
+                    }
+                    ActiveInput::AdminStorageUploadPath => {
+                        self.admin_storage_upload();
+                        self.active_input = None;
+                    }
                     _ => {
                         self.active_input = None;
                     }
@@ -8510,9 +8578,8 @@ impl BanksalApp {
                 name,
                 plain,
             } => {
-                if self.admin_gen.load(Ordering::SeqCst) != gen
-                    || req_id != self.admin_modal_open_seq
-                {
+                let _ = req_id;
+                if self.admin_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
                 self.admin_key_issued = Some((name, plain));
@@ -8543,7 +8610,8 @@ impl BanksalApp {
                     .as_ref()
                     .map(|j| j.status == "running")
                     .unwrap_or(false);
-                let finished = job.as_ref().map(|j| j.status != "running").unwrap_or(false);
+                self.admin_storage_job_loading = false;
+                let finished = job.as_ref().map(|j| j.status != "running").unwrap_or(true);
                 self.admin_storage_job = job;
                 if was_running && finished {
                     self.admin_storage_after.clear();
@@ -8569,7 +8637,7 @@ impl BanksalApp {
                 total,
             } => {
                 if self.admin_gen.load(Ordering::SeqCst) != gen
-                    || req_id != self.admin_modal_open_seq
+                    || req_id != self.admin_storage_upload_req_id
                 {
                     return;
                 }
@@ -8596,7 +8664,9 @@ impl BanksalApp {
                 if self.admin_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                self.admin_mutating = false;
+                if close_modal != "storage_upload" {
+                    self.admin_mutating = false;
+                }
                 match close_modal {
                     "create" if req_id == self.admin_modal_open_seq => {
                         self.admin_create_open = false;
@@ -8677,7 +8747,7 @@ impl BanksalApp {
                         self.admin_storage_selected.clear();
                         self.admin_storage_organize = None;
                     }
-                    "storage_upload" if req_id == self.admin_modal_open_seq => {
+                    "storage_upload" if req_id == self.admin_storage_upload_req_id => {
                         self.admin_storage_uploading = false;
                         self.admin_storage_progress.clear();
                         self.admin_storage_upload_path.clear();
@@ -8721,9 +8791,11 @@ impl BanksalApp {
                     target,
                     "stats" | "users" | "settings_load" | "keys_load" | "storage_load"
                 );
-                if is_load {
+                if target == "storage_job_load" {
+                    self.admin_storage_job_loading = false;
+                } else if is_load {
                     self.admin_loading_count = self.admin_loading_count.saturating_sub(1);
-                } else {
+                } else if target != "storage_upload" {
                     self.admin_mutating = false;
                 }
                 if lock_if_unauth {
@@ -8799,9 +8871,13 @@ impl BanksalApp {
                     {
                         self.admin_key_confirm_error = error;
                     }
-                    "storage" | "storage_confirm" | "storage_upload"
-                        if req_id == self.admin_modal_open_seq =>
-                    {
+                    "storage_job_load" if req_id == self.admin_storage_job_req_id => {
+                        self.admin_storage_error = error;
+                    }
+                    "storage" | "storage_confirm" if req_id == self.admin_modal_open_seq => {
+                        self.admin_storage_error = error;
+                    }
+                    "storage_upload" if req_id == self.admin_storage_upload_req_id => {
                         if target == "storage_upload" {
                             self.admin_storage_uploading = false;
                             self.admin_storage_progress.clear();

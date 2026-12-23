@@ -1250,8 +1250,8 @@ fn render_admin_keys(
                 .px(px(10.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.admin_key_edit_name = k_edit.name.clone();
-                    this.admin_key_edit_status =
-                        if k_edit.revoked { "dicabut" } else { "aktif" }.to_string();
+                    this.admin_key_edit_status = k_edit.status.clone();
+                    this.admin_key_edit_original_status = k_edit.status.clone();
                     let max_days = this
                         .admin_keys
                         .as_ref()
@@ -1263,6 +1263,7 @@ fn render_admin_keys(
                     } else {
                         max_days.to_string()
                     };
+                    this.admin_key_edit_original_days = this.admin_key_edit_days.clone();
                     this.admin_key_edit_tracks = k_edit
                         .daily_tracks
                         .map(|n| n.to_string())
@@ -1717,7 +1718,38 @@ fn render_admin_storage(
         );
     }
 
-    let selected_count = app.admin_storage_selected.len();
+    let selected_count = {
+        let query = app.admin_storage_query.trim().to_lowercase();
+        if query.is_empty() {
+            app.admin_storage_selected.len()
+        } else {
+            data.objects
+                .iter()
+                .filter(|obj| {
+                    app.admin_storage_selected.contains(&obj.key)
+                        && (obj.name.to_lowercase().contains(&query)
+                            || obj
+                                .title
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&query)
+                            || obj
+                                .artist
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&query)
+                            || obj
+                                .album
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&query))
+                })
+                .count()
+        }
+    };
     let job_running = app
         .admin_storage_job
         .as_ref()
