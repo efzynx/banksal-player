@@ -1984,6 +1984,26 @@ impl BanksalClient {
         Ok(env.user)
     }
 
+    pub async fn admin_patch_user_tier(
+        &self,
+        user_id: i64,
+        tier: &str,
+    ) -> Result<AdminUserDetail, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            tier: &'a str,
+        }
+        let url = self.endpoint(&format!("/api/v1/users/{user_id}/quota"))?;
+        let env: AdminUserEnvelope = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body { tier: tier.trim() }),
+            )
+            .await?;
+        Ok(env.user)
+    }
+
     pub async fn admin_disable_user(&self, user_id: i64) -> Result<AdminUserDetail, ApiError> {
         #[derive(Serialize)]
         struct Body {

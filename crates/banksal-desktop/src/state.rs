@@ -2680,39 +2680,27 @@ impl BanksalApp {
         let Some(target) = self.admin_quota_user.clone() else {
             return;
         };
-        let gb_val: f64 = match self.admin_quota_gb.trim().replace(',', ".").parse() {
-            Ok(v) if v >= 0.0 && v <= 1024.0 => v,
-            _ => {
-                self.admin_quota_error = if en {
-                    "Quota must be between 0 and 1024 GB."
-                } else {
-                    "Kuota harus antara 0 hingga 1024 GB."
-                }
-                .into();
-                return;
-            }
-        };
+        if target.role.eq_ignore_ascii_case("owner") {
+            self.admin_quota_user = None;
+            return;
+        }
         let tier = self.admin_quota_tier.clone();
-        let byo = self.admin_quota_byo;
         let gen = self.admin_gen.load(Ordering::SeqCst);
         let req_id = self.admin_modal_open_seq;
         let tx = self.bg_tx.clone();
         self.admin_mutating = true;
         self.admin_quota_error.clear();
         self.rt.spawn(async move {
-            match cli
-                .admin_patch_user_quota(target.id, &tier, gb_val, byo)
-                .await
-            {
+            match cli.admin_patch_user_tier(target.id, &tier).await {
                 Ok(_) => {
                     let _ = tx.send(BgEvent::AdminActionDone {
                         gen,
                         req_id,
                         target_user_id: target.id,
                         toast: if en {
-                            "Quota and BYO R2 updated."
+                            "User tier updated from template."
                         } else {
-                            "Kuota Vault & status BYO R2 diperbarui."
+                            "Tier pengguna diperbarui mengikuti template."
                         }
                         .into(),
                         reload_users: true,
@@ -2998,6 +2986,15 @@ impl BanksalApp {
         let tab = self.admin_tpl_tab.clone();
         let tpl = self.admin_tpl_mut(&tab);
         tpl.unlimited = !tpl.unlimited;
+        self.admin_settings_dirty = true;
+        self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
+        self.admin_settings_confirm_discard = false;
+    }
+
+    pub fn admin_toggle_tpl_byo(&mut self) {
+        let tab = self.admin_tpl_tab.clone();
+        let tpl = self.admin_tpl_mut(&tab);
+        tpl.byo_enabled = !tpl.byo_enabled;
         self.admin_settings_dirty = true;
         self.admin_settings_save_req_id = self.admin_settings_save_req_id.wrapping_add(1);
         self.admin_settings_confirm_discard = false;

@@ -1152,6 +1152,8 @@ pub struct AdminTierTemplate {
     pub unlimited: bool,
     #[serde(default)]
     pub vault_quota_gb: i32,
+    #[serde(default)]
+    pub byo_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
