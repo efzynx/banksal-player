@@ -187,6 +187,7 @@ pub enum ActiveInput {
     ResetNewPassword,
     ResetConfirmPassword,
     AdminUnlockPassword,
+    AccountUnlockPassword,
     AdminCreateUsername,
     AdminCreateDisplay,
     AdminCreatePassword,
@@ -399,6 +400,20 @@ pub enum BgEvent {
     AdminUnlockFailed {
         gen: u64,
         error: String,
+    },
+    AccountUnlocked {
+        gen: u64,
+        server_url: String,
+        token: String,
+        toast: String,
+    },
+    AccountUnlockFailed {
+        gen: u64,
+        error: String,
+    },
+    AccountEditRelock {
+        gen: u64,
+        message: String,
     },
     AdminStatsLoaded {
         gen: u64,
@@ -738,6 +753,13 @@ pub struct BanksalApp {
     pub last_active_input: Option<ActiveInput>,
     // Admin / Owner State (token admin disimpan hanya di memori, dicabut saat lock/logout/quit)
     pub admin_token: Option<String>,
+    // Account-editing step-up token (scope "account", hanya di memori, TTL 1 jam)
+    pub account_token: Option<String>,
+    pub account_unlock_password: String,
+    pub account_unlock_error: String,
+    pub account_mutating: bool,
+    pub account_unlock_handles: Vec<tokio::task::JoinHandle<()>>,
+    pub account_edit_gen: Arc<AtomicU64>,
     pub admin_tab: String, // "overview" | "keys" | "users" | "storage" | "settings"
     pub admin_loading_count: u32,
     pub admin_mutating: bool,
@@ -1207,6 +1229,12 @@ impl BanksalApp {
             revealed_until: HashMap::new(),
             last_active_input: None,
             admin_token: None,
+            account_token: None,
+            account_unlock_password: String::new(),
+            account_unlock_error: String::new(),
+            account_mutating: false,
+            account_unlock_handles: Vec::new(),
+            account_edit_gen: Arc::new(AtomicU64::new(0)),
             admin_tab: "overview".to_string(),
             admin_loading_count: 0,
             admin_mutating: false,
@@ -2100,6 +2128,7 @@ impl BanksalApp {
         self.avatar_busy = false;
         self.user_can_download = true;
         self.clear_revealed_passwords();
+        self.revoke_account_token_async();
         self.revoke_admin_token_async();
     }
 
@@ -2123,6 +2152,7 @@ impl BanksalApp {
                 | ActiveInput::ResetNewPassword
                 | ActiveInput::ResetConfirmPassword
                 | ActiveInput::AdminUnlockPassword
+                | ActiveInput::AccountUnlockPassword
                 | ActiveInput::AdminCreatePassword
                 | ActiveInput::AdminResetPassword
         )
@@ -2181,6 +2211,134 @@ impl BanksalApp {
         }
     }
 
+    pub fn revoke_account_token_async(&mut self) {
+        self.account_edit_gen.fetch_add(1, Ordering::SeqCst);
+        self.account_unlock_handles.retain(|h| !h.is_finished());
+        if let Some(tok) = self.account_token.take() {
+            let server = self.server_url.clone();
+            self.revoke_token_async(&server, tok);
+        }
+        self.account_mutating = false;
+        self.account_unlock_password.clear();
+        self.account_unlock_error.clear();
+        self.revealed_inputs
+            .remove(&ActiveInput::AccountUnlockPassword);
+        self.revealed_until
+            .remove(&ActiveInput::AccountUnlockPassword);
+    }
+
+    pub fn account_client(&self) -> Option<BanksalClient> {
+        let tok = self.account_token.as_ref()?.trim().to_string();
+        if tok.is_empty() || self.server_url.trim().is_empty() {
+            return None;
+        }
+        BanksalClient::new(&self.server_url, Some(tok)).ok()
+    }
+
+    fn require_account_client(&mut self) -> Option<BanksalClient> {
+        if let Some(cli) = self.account_client() {
+            return Some(cli);
+        }
+        let en = self.is_english();
+        let msg = if en {
+            "Unlock account editing with your password first."
+        } else {
+            "Buka kunci edit akun dengan kata sandi Anda terlebih dahulu."
+        };
+        self.account_unlock_error = msg.into();
+        self.show_toast(msg);
+        None
+    }
+
+    pub fn unlock_account(&mut self) {
+        if self.account_mutating {
+            return;
+        }
+        let en = self.is_english();
+        let Some(cli) = self.client.clone() else {
+            self.account_unlock_error = if en {
+                "Sign in first to unlock account editing."
+            } else {
+                "Masuk terlebih dahulu untuk membuka edit akun."
+            }
+            .into();
+            return;
+        };
+        let pw = self.account_unlock_password.clone();
+        if pw.is_empty() {
+            self.account_unlock_error = if en {
+                "Enter your current password."
+            } else {
+                "Masukkan kata sandi saat ini."
+            }
+            .into();
+            return;
+        }
+        self.account_unlock_handles.retain(|h| !h.is_finished());
+        let gen = self.account_edit_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_arc = self.account_edit_gen.clone();
+        let quitting = self.quitting.clone();
+        let orig_server = self.server_url.clone();
+        let tx = self.bg_tx.clone();
+        self.account_mutating = true;
+        self.account_unlock_error.clear();
+        let jh = self.rt.spawn(async move {
+            match cli
+                .mint_account_token("BANKSAL Desktop (Account)", &pw)
+                .await
+            {
+                Ok(res) if !res.plain.trim().is_empty() => {
+                    if gen_arc.load(Ordering::SeqCst) != gen || quitting.load(Ordering::SeqCst) {
+                        if let Ok(rcli) = BanksalClient::new(&orig_server, Some(res.plain)) {
+                            let _ = tokio::time::timeout(Duration::from_secs(10), rcli.logout())
+                                .await;
+                        }
+                        return;
+                    }
+                    let _ = tx.send(BgEvent::AccountUnlocked {
+                        gen,
+                        server_url: orig_server,
+                        token: res.plain,
+                        toast: if en {
+                            "Account editing unlocked for 1 hour."
+                        } else {
+                            "Edit akun dibuka selama 1 jam."
+                        }
+                        .into(),
+                    });
+                }
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::AccountUnlockFailed {
+                        gen,
+                        error: if en {
+                            "Server did not return an account token."
+                        } else {
+                            "Server tidak mengembalikan token akun."
+                        }
+                        .into(),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::AccountUnlockFailed {
+                        gen,
+                        error: e.user_message(en),
+                    });
+                }
+            }
+        });
+        self.account_unlock_handles.push(jh);
+    }
+
+    pub fn lock_account(&mut self) {
+        let en = self.is_english();
+        self.revoke_account_token_async();
+        self.show_toast(if en {
+            "Account editing locked locally. Revoking token on server…"
+        } else {
+            "Edit akun dikunci lokal. Mencabut token di server…"
+        });
+    }
+
     pub fn revoke_admin_token_async(&mut self) {
         self.admin_gen.fetch_add(1, Ordering::SeqCst);
         self.admin_unlock_handles.retain(|h| !h.is_finished());
@@ -2194,7 +2352,9 @@ impl BanksalApp {
     pub fn revoke_admin_token_sync_for_quit(&mut self) {
         self.quitting.store(true, Ordering::SeqCst);
         self.admin_gen.fetch_add(1, Ordering::SeqCst);
-        let handles = std::mem::take(&mut self.admin_unlock_handles);
+        self.account_edit_gen.fetch_add(1, Ordering::SeqCst);
+        let mut handles = std::mem::take(&mut self.admin_unlock_handles);
+        handles.extend(std::mem::take(&mut self.account_unlock_handles));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         if !handles.is_empty() {
             let _ = self.rt.block_on(tokio::time::timeout_at(deadline, async {
@@ -2208,22 +2368,30 @@ impl BanksalApp {
             rx.try_iter().collect()
         };
         for ev in queued {
-            if let BgEvent::AdminUnlocked {
-                server_url, token, ..
-            } = ev
-            {
-                if !token.trim().is_empty() && !server_url.trim().is_empty() {
-                    if let Ok(cli) = BanksalClient::new(&server_url, Some(token)) {
-                        let per_deadline =
-                            deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
-                        let _ = self
-                            .rt
-                            .block_on(tokio::time::timeout_at(per_deadline, cli.logout()));
+            match ev {
+                BgEvent::AdminUnlocked {
+                    server_url, token, ..
+                }
+                | BgEvent::AccountUnlocked {
+                    server_url, token, ..
+                } => {
+                    if !token.trim().is_empty() && !server_url.trim().is_empty() {
+                        if let Ok(cli) = BanksalClient::new(&server_url, Some(token)) {
+                            let per_deadline =
+                                deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+                            let _ = self
+                                .rt
+                                .block_on(tokio::time::timeout_at(per_deadline, cli.logout()));
+                        }
                     }
                 }
+                _ => {}
             }
         }
-        if let Some(tok) = self.admin_token.take() {
+        for tok in [self.admin_token.take(), self.account_token.take()]
+            .into_iter()
+            .flatten()
+        {
             if let Ok(cli) = BanksalClient::new(&self.server_url, Some(tok)) {
                 let per_deadline =
                     deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
@@ -2233,6 +2401,9 @@ impl BanksalApp {
             }
         }
         self.clear_admin_ui_state();
+        self.account_mutating = false;
+        self.account_unlock_password.clear();
+        self.account_unlock_error.clear();
     }
 
     fn clear_admin_ui_state(&mut self) {
@@ -5295,7 +5466,7 @@ impl BanksalApp {
     }
 
     pub fn upload_vault_files(&mut self, paths: Vec<PathBuf>) {
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         if paths.is_empty() {
@@ -5457,7 +5628,7 @@ impl BanksalApp {
     }
 
     pub fn set_vault_visibility(&mut self, ids: Vec<String>, visibility: &str) {
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         if ids.is_empty() {
@@ -5485,7 +5656,7 @@ impl BanksalApp {
         if ids.is_empty() {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         self.vault_selected.clear();
@@ -5608,6 +5779,10 @@ impl BanksalApp {
                 return;
             }
             let tid = ids[0].clone();
+            if self.account_client().is_none() {
+                self.require_account_client();
+                return;
+            }
             if let Some(trk) = self.vault_tracks.iter().find(|t| t.id == tid).cloned() {
                 let next_title = if title.is_empty() {
                     trk.title.clone()
@@ -5641,7 +5816,7 @@ impl BanksalApp {
                     }
                 }
                 let store = self.store.clone();
-                let cli = self.client.clone();
+                let cli = self.account_client();
                 let tx = self.bg_tx.clone();
                 self.rt.spawn(async move {
                     let server_ok = match cli {
@@ -5723,7 +5898,10 @@ impl BanksalApp {
             }
         }
         let store = self.store.clone();
-        let cli = self.client.clone();
+        let cli = self.require_account_client();
+        if cli.is_none() {
+            return;
+        }
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             let mut local_count = 0usize;
@@ -5867,7 +6045,7 @@ impl BanksalApp {
     }
 
     pub fn save_profile_edit(&mut self) {
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -5954,7 +6132,7 @@ impl BanksalApp {
         if self.email_otp_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6004,7 +6182,7 @@ impl BanksalApp {
         if self.email_otp_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6053,7 +6231,7 @@ impl BanksalApp {
         if self.email_otp_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6093,7 +6271,7 @@ impl BanksalApp {
         if self.password_code_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6126,7 +6304,7 @@ impl BanksalApp {
     }
 
     pub fn submit_password_change(&mut self) {
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6174,11 +6352,16 @@ impl BanksalApp {
             {
                 Ok(()) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast(if en {
-                            "Password updated successfully.".into()
-                        } else {
-                            "Kata sandi berhasil diganti.".into()
-                        }));
+                        let _ = tx.send(BgEvent::AccountEditRelock {
+                            gen,
+                            message: if en {
+                                "Password updated successfully. Please unlock again if you need more changes."
+                                    .into()
+                            } else {
+                                "Kata sandi berhasil diganti. Buka kunci kembali bila perlu perubahan lain."
+                                    .into()
+                            },
+                        });
                     }
                 }
                 Err(e) => {
@@ -6213,7 +6396,7 @@ impl BanksalApp {
             self.username_check_status = "unchanged".into();
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.account_client() else {
             return;
         };
         let en = self.is_english();
@@ -6312,7 +6495,7 @@ impl BanksalApp {
             });
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         let pw = self.profile_username_password_input.clone();
@@ -6558,7 +6741,7 @@ impl BanksalApp {
         if self.avatar_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         self.avatar_busy = true;
@@ -6626,7 +6809,7 @@ impl BanksalApp {
         if self.avatar_busy {
             return;
         }
-        let Some(cli) = self.client.clone() else {
+        let Some(cli) = self.require_account_client() else {
             return;
         };
         self.avatar_busy = true;
@@ -6928,6 +7111,9 @@ impl BanksalApp {
                     | ActiveInput::LoginToken => {
                         self.submit_login();
                     }
+                    ActiveInput::AccountUnlockPassword => {
+                        self.unlock_account();
+                    }
                     ActiveInput::TurntableScaleInput => {
                         if let Ok(v) = self.turntable_scale_str.trim().parse::<u32>() {
                             self.set_turntable_scale(v);
@@ -7045,6 +7231,7 @@ impl BanksalApp {
             ActiveInput::ResetNewPassword => &self.reset_new_password_input,
             ActiveInput::ResetConfirmPassword => &self.reset_confirm_password_input,
             ActiveInput::AdminUnlockPassword => &self.admin_unlock_password,
+            ActiveInput::AccountUnlockPassword => &self.account_unlock_password,
             ActiveInput::AdminCreateUsername => &self.admin_create_username,
             ActiveInput::AdminCreateDisplay => &self.admin_create_display,
             ActiveInput::AdminCreatePassword => &self.admin_create_password,
@@ -7124,6 +7311,7 @@ impl BanksalApp {
             ActiveInput::ResetNewPassword => &mut self.reset_new_password_input,
             ActiveInput::ResetConfirmPassword => &mut self.reset_confirm_password_input,
             ActiveInput::AdminUnlockPassword => &mut self.admin_unlock_password,
+            ActiveInput::AccountUnlockPassword => &mut self.account_unlock_password,
             ActiveInput::AdminCreateUsername => &mut self.admin_create_username,
             ActiveInput::AdminCreateDisplay => &mut self.admin_create_display,
             ActiveInput::AdminCreatePassword => &mut self.admin_create_password,
@@ -8484,6 +8672,53 @@ impl BanksalApp {
                     }
                     self.show_toast(info);
                 }
+            }
+            BgEvent::AccountUnlocked {
+                gen,
+                server_url,
+                token,
+                toast,
+            } => {
+                self.account_unlock_handles.retain(|h| !h.is_finished());
+                if self.account_edit_gen.load(Ordering::SeqCst) != gen {
+                    self.revoke_token_async(&server_url, token);
+                    return;
+                }
+                self.account_mutating = false;
+                self.account_unlock_error.clear();
+                self.account_unlock_password.clear();
+                self.revealed_inputs
+                    .remove(&ActiveInput::AccountUnlockPassword);
+                self.revealed_until
+                    .remove(&ActiveInput::AccountUnlockPassword);
+                self.account_token = Some(token);
+                self.show_toast(toast);
+            }
+            BgEvent::AccountUnlockFailed { gen, error } => {
+                self.account_unlock_handles.retain(|h| !h.is_finished());
+                if self.account_edit_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.account_mutating = false;
+                self.account_unlock_error = error;
+            }
+            BgEvent::AccountEditRelock { gen, message } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.account_edit_gen.fetch_add(1, Ordering::SeqCst);
+                self.account_token = None;
+                self.account_mutating = false;
+                self.account_unlock_password.clear();
+                self.account_unlock_error.clear();
+                self.revealed_inputs
+                    .remove(&ActiveInput::AccountUnlockPassword);
+                self.revealed_until
+                    .remove(&ActiveInput::AccountUnlockPassword);
+                self.admin_gen.fetch_add(1, Ordering::SeqCst);
+                self.admin_token = None;
+                self.clear_admin_ui_state();
+                self.show_toast(message);
             }
             BgEvent::AdminUnlocked {
                 gen,

@@ -1116,6 +1116,8 @@ private fun BanksalRootApp(
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
                 onSaveProfile = vm::saveProfile,
+                onUnlockAccount = vm::unlockAccount,
+                onLockAccount = vm::lockAccount,
                 onUsernameDraftChanged = vm::onUsernameDraftChanged,
                 onChangeUsername = vm::changeUsername,
                 onSendEmailVerification = vm::sendEmailVerification,
@@ -1155,7 +1157,7 @@ private fun BanksalRootApp(
         // ── Track Metadata Inspector Modal ──────────────────────────────────
         val inspected = state.inspectedTrack
         if (inspected != null) {
-            val isOwnVault = state.vaultTracks.any { it.id == inspected.id }
+            val isOwnVault = state.isOwnVaultTrack(inspected)
             val ownUsername = state.profileUser?.username?.takeIf { it.isNotBlank() }
                 ?: state.account?.username.orEmpty()
             TrackMetadataDialog(

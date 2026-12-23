@@ -369,6 +369,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            accountUnlocked = false,
+                            accountUnlockBusy = false,
+                            accountUnlockError = "",
                             usernameBusy = false,
                             usernameCheckState = "",
                             usernameCheckReason = "",
@@ -434,6 +437,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            accountUnlocked = false,
+                            accountUnlockBusy = false,
+                            accountUnlockError = "",
                             usernameBusy = false,
                             usernameCheckState = "",
                             usernameCheckReason = "",
@@ -487,6 +493,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     profileUser = null,
                     profileAvatarPath = null,
                     profileBusy = false,
+                    accountUnlocked = false,
+                    accountUnlockBusy = false,
+                    accountUnlockError = "",
                     usernameBusy = false,
                     usernameCheckState = "",
                     usernameCheckReason = "",
@@ -1077,6 +1086,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val stats = bridge.getProfileStats().getOrNull()
             val profile = bridge.getProfile().getOrNull()
             val vaultLib = bridge.loadLibrary("personal", "").getOrNull()
+            val unlocked = bridge.isAccountUnlocked().getOrDefault(false)
             if (accountGen.get() != gen) return@launch
             val avatarPath = profile?.let { resolveAvatarPath(it) }
             if (accountGen.get() != gen) return@launch
@@ -1090,6 +1100,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     profileAvatarPath = if (profile != null) avatarPath else s.profileAvatarPath,
                     vaultTracks = vaultLib?.tracks ?: s.vaultTracks,
                     vaultTracksLoading = false,
+                    accountUnlocked = unlocked,
+                    accountUnlockError = if (unlocked) "" else s.accountUnlockError,
                 )
             }
             if (stats != null && stats.topSongs.isNotEmpty()) {
@@ -1097,6 +1109,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (vaultLib != null && vaultLib.tracks.isNotEmpty()) {
                 prefetchCovers(vaultLib.tracks.map { it.coverHash }.distinct().take(40))
+            }
+        }
+    }
+
+    private fun syncAccountUnlockAfterError(acctGen: Long, message: String?) {
+        val unlocked = bridge.isAccountUnlocked().getOrDefault(false)
+        if (accountGen.get() != acctGen) return
+        _ui.update { s ->
+            s.copy(
+                accountUnlocked = unlocked,
+                accountUnlockError = if (!unlocked && !message.isNullOrBlank()) message else s.accountUnlockError,
+            )
+        }
+    }
+
+    fun unlockAccount(password: String) {
+        if (_ui.value.accountUnlockBusy) return
+        val str = uiStrings()
+        if (password.isEmpty()) {
+            _ui.update {
+                it.copy(
+                    accountUnlockError = str.passwordCurrentRequiredMsg,
+                    statusMessage = str.passwordCurrentRequiredMsg,
+                )
+            }
+            return
+        }
+        val acctGen = accountGen.get()
+        _ui.update { it.copy(accountUnlockBusy = true, accountUnlockError = "") }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.unlockAccount(password)
+                .onSuccess {
+                    if (accountGen.get() != acctGen) return@onSuccess
+                    _ui.update {
+                        it.copy(
+                            accountUnlocked = true,
+                            accountUnlockBusy = false,
+                            accountUnlockError = "",
+                            statusMessage = if (str.isIndonesian) {
+                                "Edit akun dibuka selama 1 jam."
+                            } else {
+                                "Account editing unlocked for 1 hour."
+                            },
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != acctGen) return@onFailure
+                    val msg = err.message ?: if (str.isIndonesian) {
+                        "Gagal membuka edit akun."
+                    } else {
+                        "Failed to unlock account editing."
+                    }
+                    _ui.update {
+                        it.copy(
+                            accountUnlocked = false,
+                            accountUnlockBusy = false,
+                            accountUnlockError = msg,
+                            statusMessage = msg,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun lockAccount() {
+        val str = uiStrings()
+        val acctGen = accountGen.get()
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.lockAccount()
+            if (accountGen.get() != acctGen) return@launch
+            _ui.update {
+                it.copy(
+                    accountUnlocked = false,
+                    accountUnlockBusy = false,
+                    accountUnlockError = "",
+                    statusMessage = if (str.isIndonesian) {
+                        "Edit akun dikunci lokal."
+                    } else {
+                        "Account editing locked."
+                    },
+                )
             }
         }
     }
@@ -1196,6 +1290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update {
                         it.copy(
                             usernameBusy = false,
@@ -1268,6 +1363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update {
                         it.copy(
                             profileBusy = false,
@@ -1299,6 +1395,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
                 }
         }
@@ -1329,6 +1426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
                 }
         }
@@ -1354,6 +1452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update { it.copy(emailOtpBusy = false, statusMessage = err.message) }
                 }
         }
@@ -1380,6 +1479,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update { it.copy(passwordCodeBusy = false, statusMessage = err.message) }
                 }
         }
@@ -1411,12 +1511,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             passwordBusy = false,
                             passwordOtpSentTo = "",
+                            accountUnlocked = false,
+                            accountUnlockBusy = false,
+                            accountUnlockError = "",
                             statusMessage = str.passwordChangedMsg,
                         )
                     }
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update {
                         it.copy(
                             passwordBusy = false,
@@ -1631,6 +1735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     .onFailure { err ->
                         if (accountGen.get() != acctGen) return@onFailure
+                        syncAccountUnlockAfterError(acctGen, err.message)
                         _ui.update {
                             it.copy(
                                 avatarBusy = false,
@@ -1673,6 +1778,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (accountGen.get() != acctGen) return@onFailure
+                    syncAccountUnlockAfterError(acctGen, err.message)
                     _ui.update {
                         it.copy(
                             avatarBusy = false,
@@ -1707,6 +1813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failure = t
             }
             if (failure != null && deletedIds.isEmpty()) {
+                syncAccountUnlockAfterError(accountGen.get(), failure?.message)
                 _ui.update {
                     it.copy(
                         vaultBulkBusy = false,
@@ -1768,6 +1875,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failure = t
             }
             if (failure != null && updatedTotal == 0) {
+                syncAccountUnlockAfterError(accountGen.get(), failure?.message)
                 _ui.update {
                     it.copy(
                         vaultBulkBusy = false,
@@ -1779,9 +1887,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val idSet = updatedIds
             fun patch(list: List<PlayerTrack>) = list.map { t ->
                 if (t.id in idSet) {
+                    // Pemilik Vault selalu tetap diizinkan mengunduh lagunya sendiri walau visibilitasnya public_stream.
                     t.copy(
                         visibility = vis,
-                        downloadAllowed = vis != "public_stream",
+                        downloadAllowed = true,
+                        downloadDenyReason = "",
                     )
                 } else t
             }
@@ -1798,10 +1908,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     favoriteTracks = patch(s.favoriteTracks),
                     detailSheet = s.detailSheet?.copy(tracks = patch(s.detailSheet.tracks)),
                     offlineEntries = s.offlineEntries.map { e ->
-                        if (e.track.id in idSet) e.copy(track = e.track.copy(visibility = vis, downloadAllowed = vis != "public_stream")) else e
+                        if (e.track.id in idSet) e.copy(track = e.track.copy(visibility = vis, downloadAllowed = true, downloadDenyReason = "")) else e
                     },
                     inspectedTrack = s.inspectedTrack?.let { t ->
-                        if (t.id in idSet) t.copy(visibility = vis, downloadAllowed = vis != "public_stream") else t
+                        if (t.id in idSet) t.copy(visibility = vis, downloadAllowed = true, downloadDenyReason = "") else t
                     },
                     statusMessage = if (updatedTotal > 0) str.vaultVisibilityUpdated(updatedTotal, label) else (failure?.message ?: str.vaultActionFailedMsg),
                 )
@@ -1857,6 +1967,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(statusMessage = "Judul lagu wajib diisi.") }
             return
         }
+        val acctGen = accountGen.get()
         viewModelScope.launch(Dispatchers.IO) {
             bridge.updateVaultTrackMetadata(
                 trackId = track.id,
@@ -1894,6 +2005,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 rebuildVisibleLibrary()
             }.onFailure { err ->
+                syncAccountUnlockAfterError(acctGen, err.message)
                 _ui.update { it.copy(statusMessage = err.message ?: "Gagal memperbarui metadata.") }
             }
         }
@@ -1925,6 +2037,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
+                            accountUnlocked = false,
+                            accountUnlockBusy = false,
+                            accountUnlockError = "",
                             usernameBusy = false,
                             usernameCheckState = "",
                             usernameCheckReason = "",
@@ -1975,6 +2090,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 player = PlayerStatePayload(),
                                 profileUser = null,
                                 profileAvatarPath = null,
+                                accountUnlocked = false,
+                                accountUnlockBusy = false,
+                                accountUnlockError = "",
                                 usernameBusy = false,
                                 usernameCheckState = "",
                                 usernameCheckReason = "",
@@ -2055,6 +2173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadServerLibrary()
                 refreshProfileData()
             }.onFailure { err ->
+                syncAccountUnlockAfterError(accountGen.get(), err.message)
                 _ui.update { s ->
                     s.copy(
                         vaultUploads = s.vaultUploads.map {
@@ -2173,6 +2292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     .onFailure { err ->
+                        syncAccountUnlockAfterError(accountGen.get(), err.message)
                         _ui.update { s ->
                             s.copy(
                                 vaultUploads = s.vaultUploads.map {
@@ -2931,11 +3051,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun canDownloadTrack(track: PlayerTrack): Boolean =
-        track.isDownloadPermitted(_ui.value.userCanDownload)
+        track.isDownloadPermitted(_ui.value.userCanDownload, _ui.value.isOwnVaultTrack(track))
 
     private fun downloadBlockedMessage(track: PlayerTrack): String {
         val str = uiStrings()
-        return when (track.downloadDenial(_ui.value.userCanDownload)) {
+        return when (track.downloadDenial(_ui.value.userCanDownload, _ui.value.isOwnVaultTrack(track))) {
             DownloadDenial.OWNER_STREAM_ONLY -> str.downloadStreamOnlyMsg
             else -> str.downloadNotAllowedMsg
         }

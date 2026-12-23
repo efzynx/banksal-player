@@ -87,6 +87,9 @@ class ModelsTest {
             downloadAllowed = true,
         )
         assertEquals(false, streamOnly.isDownloadPermitted(true))
+        assertEquals(DownloadDenial.OWNER_STREAM_ONLY, streamOnly.downloadDenial(true))
+        assertTrue(streamOnly.isDownloadPermitted(false, isOwnVault = true))
+        assertEquals(DownloadDenial.ALLOWED, streamOnly.downloadDenial(false, isOwnVault = true))
 
         val privateVault = PlayerTrack(
             id = "v2",

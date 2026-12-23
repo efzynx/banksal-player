@@ -1888,10 +1888,11 @@ impl BanksalClient {
 
         Ok(buf)
     }
-    /// Menerbitkan token `admin`-scoped sementara (hanya owner, wajib password step-up).
-    pub async fn mint_admin_token(
+    /// Menerbitkan token sementara berscope tunggal (`account` atau `admin`) dengan password step-up.
+    async fn mint_scoped_token(
         &self,
         device_name: &str,
+        scope: &str,
         password: &str,
     ) -> Result<TokenCreatedResponse, ApiError> {
         #[derive(Serialize)]
@@ -1906,11 +1907,30 @@ impl BanksalClient {
             url,
             Some(&Body {
                 name: device_name,
-                scopes: "admin",
+                scopes: scope,
                 password,
             }),
         )
         .await
+    }
+
+    /// Menerbitkan token `account`-scoped sementara (member & owner, wajib password step-up).
+    pub async fn mint_account_token(
+        &self,
+        device_name: &str,
+        password: &str,
+    ) -> Result<TokenCreatedResponse, ApiError> {
+        self.mint_scoped_token(device_name, "account", password)
+            .await
+    }
+
+    /// Menerbitkan token `admin`-scoped sementara (hanya owner, wajib password step-up).
+    pub async fn mint_admin_token(
+        &self,
+        device_name: &str,
+        password: &str,
+    ) -> Result<TokenCreatedResponse, ApiError> {
+        self.mint_scoped_token(device_name, "admin", password).await
     }
 
     pub async fn admin_stats(&self) -> Result<AdminStatsResponse, ApiError> {

@@ -74,6 +74,7 @@ struct MobileCore {
     store: Arc<LocalStore>,
     audio: Arc<AudioEngine>,
     client: Mutex<Option<BanksalClient>>,
+    account_client: Mutex<Option<BanksalClient>>,
     account: Mutex<Option<SavedAccount>>,
     settings: Mutex<AppSettings>,
     ui_is_english: Mutex<Option<bool>>,
@@ -249,6 +250,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             store,
             audio,
             client: Mutex::new(None),
+            account_client: Mutex::new(None),
             account: Mutex::new(None),
             settings: Mutex::new(settings),
             ui_is_english: Mutex::new(None),
@@ -1110,6 +1112,7 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
     match res {
         Ok((cli, acct)) => {
             // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
+            revoke_account_client(&core);
             reset_playback_for_account_change(&core);
             let reconciled = core
                 .store
@@ -1165,6 +1168,7 @@ pub fn op_login_token(server: &str, token: &str) -> String {
     match res {
         Ok((cli, acct)) => {
             // Isolasi akun penuh: hentikan musik & kosongkan antrean akun sebelumnya
+            revoke_account_client(&core);
             reset_playback_for_account_change(&core);
             let reconciled = core
                 .store
@@ -1185,6 +1189,7 @@ pub fn op_logout() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     core.audio.stop_and_release_sync();
+    revoke_account_client(&core);
     if let Some(cli) = core.client.lock().unwrap().take() {
         core.rt.spawn(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), cli.logout()).await;
@@ -2429,6 +2434,7 @@ pub fn op_switch_account(account_id: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    revoke_account_client(&core);
     reset_playback_for_account_change(&core);
     match core.store.switch_active_account(account_id) {
         Ok(Some(acct)) => {
@@ -2466,6 +2472,7 @@ pub fn op_remove_account(account_id: &str) -> String {
         .unwrap_or(false);
     if is_removing_active {
         core.audio.stop();
+        revoke_account_client(&core);
         *core.client.lock().unwrap() = None;
         *core.account.lock().unwrap() = None;
     }
@@ -2512,20 +2519,137 @@ pub fn op_get_profile() -> String {
     }
 }
 
+fn account_locked_message(en: bool) -> String {
+    if en {
+        "Unlock account editing with your password first."
+    } else {
+        "Buka kunci edit akun dengan kata sandi Anda terlebih dahulu."
+    }
+    .to_string()
+}
+
+fn revoke_account_client(core: &Arc<MobileCore>) {
+    if let Some(cli) = core.account_client.lock().unwrap().take() {
+        core.rt.spawn(async move {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), cli.logout()).await;
+        });
+    }
+}
+
+fn account_client_or_err(core: &Arc<MobileCore>, en: bool) -> Result<BanksalClient, String> {
+    if core.client.lock().unwrap().is_none() {
+        return Err(if en {
+            "Please sign in first."
+        } else {
+            "Silakan masuk terlebih dahulu."
+        }
+        .to_string());
+    }
+    core.account_client
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| account_locked_message(en))
+}
+
+fn handle_account_api_err(
+    core: &Arc<MobileCore>,
+    err: &banksal_core::client::ApiError,
+    en: bool,
+) -> String {
+    if err.is_unauthorized() {
+        *core.account_client.lock().unwrap() = None;
+    }
+    err.user_message(en)
+}
+
+pub fn op_is_account_unlocked() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let unlocked = core.account_client.lock().unwrap().is_some();
+    ok_json(unlocked)
+}
+
+pub fn op_lock_account() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    revoke_account_client(&core);
+    ok_json(true)
+}
+
+pub fn op_unlock_account(password: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let en = core_is_english(&core);
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json(if en {
+            "Please sign in first."
+        } else {
+            "Silakan masuk terlebih dahulu."
+        });
+    };
+    if password.is_empty() {
+        return err_json(if en {
+            "Enter your current password."
+        } else {
+            "Masukkan kata sandi saat ini."
+        });
+    }
+    let server_url = match core.account.lock().unwrap().as_ref() {
+        Some(a) if !a.server_url.trim().is_empty() => a.server_url.clone(),
+        _ => {
+            return err_json(if en {
+                "Server URL is unavailable."
+            } else {
+                "URL server tidak tersedia."
+            });
+        }
+    };
+    match core
+        .rt
+        .block_on(cli.mint_account_token("BANKSAL Android (Account)", password))
+    {
+        Ok(res) if !res.plain.trim().is_empty() => {
+            match BanksalClient::new(&server_url, Some(res.plain)) {
+                Ok(acct_cli) => {
+                    revoke_account_client(&core);
+                    *core.account_client.lock().unwrap() = Some(acct_cli);
+                    ok_json(true)
+                }
+                Err(e) => err_json(e.user_message(en)),
+            }
+        }
+        Ok(_) => err_json(if en {
+            "Server did not return an account token."
+        } else {
+            "Server tidak mengembalikan token akun."
+        }),
+        Err(e) => err_json(e.user_message(en)),
+    }
+}
+
 pub fn op_update_profile(display_name: &str, bio: &str, email: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let display = display_name.trim();
     let bio = bio.trim();
     let email = email.trim();
     match core.rt.block_on(cli.update_me_profile(Some(display), Some(bio), Some(email))) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2552,12 +2676,13 @@ pub fn op_check_username(username: &str) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core.rt.block_on(cli.check_username_availability(username.trim())) {
         Ok(res) => ok_json(res),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2567,8 +2692,9 @@ pub fn op_change_username(username: &str, current_password: &str) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core
         .rt
@@ -2580,7 +2706,7 @@ pub fn op_change_username(username: &str, current_password: &str) -> String {
             }
             ok_json(user)
         }
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2595,8 +2721,9 @@ pub fn op_update_profile_v2(
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let display = display_name.trim();
     let bio = bio.trim();
@@ -2618,7 +2745,7 @@ pub fn op_update_profile_v2(
         .block_on(cli.update_me_profile_with_password(Some(display), Some(bio), Some(email), cur_pw))
     {
         Ok(res) => ok_json(res),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2628,8 +2755,9 @@ pub fn op_request_email_bind(email: &str, current_password: &str) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let em = email.trim();
     let em_opt = if em.is_empty() { None } else { Some(em) };
@@ -2643,7 +2771,7 @@ pub fn op_request_email_bind(email: &str, current_password: &str) -> String {
         .block_on(cli.request_email_bind_with_password(em_opt, pw_opt))
     {
         Ok(res) => ok_json(res),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2653,12 +2781,13 @@ pub fn op_confirm_email_bind(code: &str) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core.rt.block_on(cli.confirm_email_bind(code.trim())) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2668,12 +2797,13 @@ pub fn op_cancel_pending_email() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core.rt.block_on(cli.cancel_pending_email()) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2683,12 +2813,13 @@ pub fn op_request_password_change_code() -> String {
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core.rt.block_on(cli.request_password_change_code()) {
         Ok(res) => ok_json(res),
-        Err(e) => err_json(e.user_message(en)),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2706,8 +2837,9 @@ pub fn op_change_password_with_code(
         Err(e) => return err_json(e.to_string()),
     };
     let en = core_is_english(&core);
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json(if en { "Please sign in first." } else { "Silakan masuk terlebih dahulu." });
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     if new_password.chars().count() < 8 {
         return err_json(if en {
@@ -2728,8 +2860,11 @@ pub fn op_change_password_with_code(
         .rt
         .block_on(cli.change_password_with_code(current_password, new_password, code_opt))
     {
-        Ok(()) => ok_json(true),
-        Err(e) => err_json(e.user_message(en)),
+        Ok(()) => {
+            *core.account_client.lock().unwrap() = None;
+            ok_json(true)
+        }
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2785,8 +2920,10 @@ pub fn op_upload_avatar(file_path: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let path = std::path::Path::new(file_path.trim());
     let bytes = match std::fs::read(path) {
@@ -2801,7 +2938,7 @@ pub fn op_upload_avatar(file_path: &str) -> String {
     }
     match core.rt.block_on(cli.upload_avatar_bytes(&bytes)) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2810,12 +2947,14 @@ pub fn op_delete_avatar() -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     match core.rt.block_on(cli.delete_avatar()) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2877,8 +3016,10 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let ids = match parse_track_ids(track_ids_json) {
         Ok(v) => v,
@@ -2892,7 +3033,7 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
             }
             ok_json(resp)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -2901,8 +3042,10 @@ pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> Str
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let ids = match parse_track_ids(track_ids_json) {
         Ok(v) => v,
@@ -2914,7 +3057,7 @@ pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> Str
     }
     match core.rt.block_on(cli.update_vault_visibility(&ids, &vis)) {
         Ok(resp) => ok_json(resp),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -3045,8 +3188,10 @@ pub fn op_upload_vault_file(local_path: &str, filename: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let path = PathBuf::from(local_path);
     let fname = filename.trim().to_string();
@@ -3083,7 +3228,7 @@ pub fn op_upload_vault_file(local_path: &str, filename: &str) -> String {
     }
     match res {
         Ok(()) => ok_json(true),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -3946,6 +4091,32 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUnlockAccount(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        password: JString<'_>,
+    ) -> jstring {
+        let pw = jstr(&mut env, password);
+        ret_str(&env, op_unlock_account(&pw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeLockAccount(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_lock_account())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeIsAccountUnlocked(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_is_account_unlocked())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateProfile(
         mut env: JNIEnv<'_>,
         _cls: JClass<'_>,
@@ -4423,8 +4594,10 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+    let en = core_is_english(&core);
+    let cli = match account_client_or_err(&core, en) {
+        Ok(c) => c,
+        Err(m) => return err_json(m),
     };
     let id = track_id.trim().to_string();
     if id.is_empty() {
@@ -4436,7 +4609,7 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
             let _ = core.store.delete_track_meta_override(&id);
             ok_json(resp)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json(handle_account_api_err(&core, &e, en)),
     }
 }
 
@@ -4451,6 +4624,7 @@ pub fn op_update_vault_track_metadata(
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let en = core_is_english(&core);
     let id = track_id.trim().to_string();
     let title = title.trim().to_string();
     let artist = artist.trim().to_string();
@@ -4460,10 +4634,14 @@ pub fn op_update_vault_track_metadata(
         return err_json("ID dan judul lagu wajib diisi");
     }
 
-    let synced_to_server = if let Some(cli) = core.client.lock().unwrap().clone() {
+    let synced_to_server = if core.client.lock().unwrap().is_some() {
+        let cli = match account_client_or_err(&core, en) {
+            Ok(c) => c,
+            Err(m) => return err_json(m),
+        };
         match core.rt.block_on(cli.update_vault_track_metadata(&id, &title, &artist, &album, track_no)) {
             Ok(synced) => synced,
-            Err(e) => return err_json(e.to_string()),
+            Err(e) => return err_json(handle_account_api_err(&core, &e, en)),
         }
     } else {
         false

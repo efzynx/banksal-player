@@ -80,7 +80,7 @@ fun OfflineScreen(
     val curCached = state.player.currentCached
     val curCanDownload = curTrack?.let { t ->
         !t.id.startsWith("local::") &&
-            (curCached || t.isDownloadPermitted(state.userCanDownload))
+            (curCached || t.isDownloadPermitted(state.userCanDownload, state.isOwnVaultTrack(t)))
     } == true
     val canCacheCurrent = curTrack != null && !curTrack.id.startsWith("local::") && curCanDownload
     val isIndonesian = str.isIndonesian

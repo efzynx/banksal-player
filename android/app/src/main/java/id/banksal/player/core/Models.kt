@@ -218,6 +218,7 @@ data class PlayerTrack(
     val visibility: String = "",
     @SerialName("download_allowed") val downloadAllowed: Boolean = true,
     @SerialName("download_deny_reason") val downloadDenyReason: String = "",
+    @SerialName("owner_user_id") val ownerUserId: Long = 0L,
     @SerialName("owner_username") val ownerUsername: String = "",
     @SerialName("owner_display") val ownerDisplay: String = "",
     @SerialName("storage_id") val storageId: String? = null,
@@ -269,8 +270,9 @@ data class PlayerTrack(
         }
 
     /** Alasan penolakan unduhan yang membedakan kebijakan pemilik Vault vs batas tier. */
-    fun downloadDenial(userCanDownload: Boolean): DownloadDenial {
+    fun downloadDenial(userCanDownload: Boolean, isOwnVault: Boolean = false): DownloadDenial {
         if (id.startsWith("local::") || scope == "local") return DownloadDenial.LOCAL
+        if (isOwnVault) return DownloadDenial.ALLOWED
         val reason = downloadDenyReason.trim().lowercase()
         if (reason == "owner_stream_only") return DownloadDenial.OWNER_STREAM_ONLY
         if (reason == "tier_upgrade_required") return DownloadDenial.TIER_UPGRADE_REQUIRED
@@ -279,9 +281,9 @@ data class PlayerTrack(
         return DownloadDenial.ALLOWED
     }
 
-    /** Gate unduhan: track lokal selalu boleh; track server butuh izin tier + kebijakan visibilitas. */
-    fun isDownloadPermitted(userCanDownload: Boolean): Boolean {
-        val denial = downloadDenial(userCanDownload)
+    /** Gate unduhan: track lokal dan Vault milik sendiri selalu boleh; track lain butuh izin tier + kebijakan visibilitas. */
+    fun isDownloadPermitted(userCanDownload: Boolean, isOwnVault: Boolean = false): Boolean {
+        val denial = downloadDenial(userCanDownload, isOwnVault)
         return denial == DownloadDenial.ALLOWED || denial == DownloadDenial.LOCAL
     }
 

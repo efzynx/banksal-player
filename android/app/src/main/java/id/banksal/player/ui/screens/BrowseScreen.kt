@@ -383,6 +383,7 @@ fun BrowseScreen(
                 isActivelyPlaying = isActivelyPlaying,
                 cachedIds = state.cachedTrackIds,
                 userCanDownload = state.userCanDownload,
+                isOwnVaultTrack = state::isOwnVaultTrack,
                 bottomPadding = bottomPadding,
                 onBack = onCloseDetail,
                 onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
@@ -546,8 +547,9 @@ fun BrowseScreen(
                             val isActive = curTrack?.id == track.id
                             val isLocal = track.scope == "local" || track.id.startsWith("local::")
                             val isCached = state.cachedTrackIds.contains(track.id)
-                            val denial = track.downloadDenial(state.userCanDownload)
-                            val canDownload = track.isDownloadPermitted(state.userCanDownload)
+                            val isOwn = state.isOwnVaultTrack(track)
+                            val denial = track.downloadDenial(state.userCanDownload, isOwn)
+                            val canDownload = track.isDownloadPermitted(state.userCanDownload, isOwn)
                             SwipeableTrackContainer(
                                 isLocal = isLocal,
                                 isFavorite = track.favorite,
@@ -1153,6 +1155,7 @@ private fun DetailTrackListCard(
     isActivelyPlaying: Boolean,
     cachedIds: Set<String>,
     userCanDownload: Boolean,
+    isOwnVaultTrack: (PlayerTrack) -> Boolean = { false },
     bottomPadding: Dp,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
@@ -1234,7 +1237,7 @@ private fun DetailTrackListCard(
                 }
                 val hasDownloadable = detail.tracks.any {
                     !it.id.startsWith("local::") && !cachedIds.contains(it.id) &&
-                        it.isDownloadPermitted(userCanDownload)
+                        it.isDownloadPermitted(userCanDownload, isOwnVaultTrack(it))
                 }
                 if (hasDownloadable) {
                     RoundIconButton(
@@ -1269,8 +1272,9 @@ private fun DetailTrackListCard(
                         val isActive = curTrackId == track.id
                         val isLocal = track.scope == "local" || track.id.startsWith("local::")
                         val isCached = cachedIds.contains(track.id)
-                        val denial = track.downloadDenial(userCanDownload)
-                        val canDownload = track.isDownloadPermitted(userCanDownload)
+                        val isOwn = isOwnVaultTrack(track)
+                        val denial = track.downloadDenial(userCanDownload, isOwn)
+                        val canDownload = track.isDownloadPermitted(userCanDownload, isOwn)
                         SwipeableTrackContainer(
                             isLocal = isLocal,
                             isFavorite = track.favorite,
