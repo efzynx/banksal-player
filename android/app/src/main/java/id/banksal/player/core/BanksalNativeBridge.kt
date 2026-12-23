@@ -67,7 +67,9 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeClearCache(): String
     @JvmStatic private external fun nativeEnqueueNext(trackJson: String): String
     @JvmStatic private external fun nativeGetCachedTrackPath(trackId: String): String
+    @JvmStatic private external fun nativeGetCachedTrackPathFor(accountId: String, trackId: String): String
     @JvmStatic private external fun nativeUpdateCachedTrackPath(trackId: String, newPath: String): String
+    @JvmStatic private external fun nativeUpdateCachedTrackPathFor(accountId: String, trackId: String, newPath: String): String
     @JvmStatic private external fun nativeGetDownloadProgress(): String
     @JvmStatic private external fun nativeListFavorites(): String
     @JvmStatic private external fun nativeListPlaylists(): String
@@ -255,8 +257,14 @@ object BanksalNativeBridge {
     fun getCachedTrackPath(trackId: String): String? =
         decodeNullableString(nativeGetCachedTrackPath(trackId))
 
+    fun getCachedTrackPathFor(accountId: String, trackId: String): String? =
+        decodeNullableString(nativeGetCachedTrackPathFor(accountId, trackId))
+
     fun updateCachedTrackPath(trackId: String, newPath: String): Result<Boolean> =
         decode(nativeUpdateCachedTrackPath(trackId, newPath))
+
+    fun updateCachedTrackPathFor(accountId: String, trackId: String, newPath: String): Result<Boolean> =
+        decode(nativeUpdateCachedTrackPathFor(accountId, trackId, newPath))
 
     fun getDownloadProgress(): Result<Map<String, DownloadProgressItem>> =
         decode(nativeGetDownloadProgress())

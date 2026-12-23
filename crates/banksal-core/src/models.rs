@@ -1071,6 +1071,8 @@ pub struct AdminUserDetail {
     #[serde(default)]
     pub role_text: String,
     #[serde(default)]
+    pub avatar_url: String,
+    #[serde(default)]
     pub tier: String,
     #[serde(default)]
     pub storage_quota_bytes: i64,
@@ -1137,9 +1139,47 @@ pub struct AdminSettingsValues {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTierTemplate {
+    #[serde(default)]
+    pub key_days: i32,
+    #[serde(default)]
+    pub daily_tracks: i32,
+    #[serde(default)]
+    pub daily_mb: i32,
+    #[serde(default)]
+    pub slots: i32,
+    #[serde(default)]
+    pub unlimited: bool,
+    #[serde(default)]
+    pub vault_quota_gb: i32,
+    #[serde(default)]
+    pub byo_enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct AdminTierTemplates {
+    #[serde(default)]
+    pub free: AdminTierTemplate,
+    #[serde(default)]
+    pub pro: AdminTierTemplate,
+    #[serde(default)]
+    pub premium: AdminTierTemplate,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminSettingsPutRequest {
+    #[serde(flatten)]
+    pub values: AdminSettingsValues,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier_templates: Option<AdminTierTemplates>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct AdminSettingsResponse {
     #[serde(default)]
     pub settings: AdminSettingsValues,
+    #[serde(default)]
+    pub tier_templates: AdminTierTemplates,
     #[serde(default)]
     pub budget_used: i64,
     #[serde(default)]
@@ -1327,6 +1367,8 @@ pub struct AdminRevokeAllResponse {
 pub struct AdminKeyInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
