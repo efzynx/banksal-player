@@ -946,16 +946,22 @@ fn render_listening_chart_card(
     let en = app.is_english();
     let period = app.stats_period.as_str();
     let metric = app.stats_metric.as_str();
-    let (series, from_fallback) = app.effective_chart_series();
+    let chart_loading = app.is_stats_chart_loading();
+    let (series, from_fallback, chart_error) = app.effective_chart_series();
+    let is_partial_sample = from_fallback && app.history_items.len() >= 200;
 
     let total_plays: i64 = series.iter().map(|pt| pt.plays.max(0)).sum();
     let total_listen_ms: i64 = series.iter().map(|pt| pt.listen_ms.max(0)).sum();
     let total_hires: i64 = series.iter().map(|pt| pt.hires_plays.max(0)).sum();
+    let total_hires_ms: i64 = series.iter().map(|pt| pt.hires_listen_ms.max(0)).sum();
     let hires_pct = if total_plays > 0 {
         (total_hires * 100) / total_plays
     } else {
         0
     };
+    let time_split_supported = metric != "time"
+        || total_hires == 0
+        || total_hires_ms > 0;
 
     let values: Vec<f32> = series
         .iter()
@@ -1101,16 +1107,26 @@ fn render_listening_chart_card(
             2.5
         };
 
-        let hires_frac = if pt.plays > 0 {
-            (pt.hires_plays.clamp(0, pt.plays) as f32) / (pt.plays as f32)
+        let hires_frac: Option<f32> = if metric == "time" {
+            if !time_split_supported {
+                None
+            } else if pt.listen_ms > 0 {
+                Some((pt.hires_listen_ms.clamp(0, pt.listen_ms) as f32) / (pt.listen_ms as f32))
+            } else {
+                Some(0.0)
+            }
+        } else if pt.plays > 0 {
+            Some((pt.hires_plays.clamp(0, pt.plays) as f32) / (pt.plays as f32))
         } else {
-            0.0
+            Some(0.0)
         };
-        let hires_h = if has_val { bar_h * hires_frac } else { 0.0 };
-        let other_h = if has_val {
-            (bar_h - hires_h).max(0.0)
-        } else {
-            0.0
+        let (hires_h, other_h) = match (has_val, hires_frac) {
+            (true, Some(frac)) => {
+                let hh = bar_h * frac;
+                (hh, (bar_h - hh).max(0.0))
+            }
+            (true, None) => (bar_h, 0.0),
+            (false, _) => (0.0, 0.0),
         };
 
         let (axis_lbl, _) = format_chart_bucket_display(period, &pt.key, &pt.label, en);
@@ -1252,21 +1268,25 @@ fn render_listening_chart_card(
         div()
     };
 
-    let summary_text = {
+    let summary_text = if chart_error.is_some() {
+        if en {
+            "Unable to load listening statistics from server.".to_string()
+        } else {
+            "Gagal memuat statistik mendengarkan dari server.".to_string()
+        }
+    } else {
         let dur_str = format_listen_duration_short(total_listen_ms, en);
-        let mut s = if en {
+        if is_partial_sample {
+            if en {
+                format!("Partial sample (last 200 plays): {total_plays} plays · {dur_str} · {hires_pct}% Hi-Res")
+            } else {
+                format!("Sampel parsial (200 riwayat terakhir): {total_plays}x putar · {dur_str} · {hires_pct}% Hi-Res")
+            }
+        } else if en {
             format!("{total_plays} plays · {dur_str} · {hires_pct}% Hi-Res")
         } else {
             format!("{total_plays}x putar · {dur_str} · {hires_pct}% Hi-Res")
-        };
-        if from_fallback && app.history_items.len() >= 200 {
-            s.push_str(if en {
-                " · last 200 plays"
-            } else {
-                " · 200 riwayat terakhir"
-            });
         }
-        s
     };
 
     surface_card(p, neu)
@@ -1305,7 +1325,7 @@ fn render_listening_chart_card(
                                             "Grafik Mendengarkan"
                                         }),
                                 )
-                                .when(app.stats_chart_loading, |el| {
+                                .when(chart_loading, |el| {
                                     el.child(
                                         div()
                                             .font_family(font_mono())
@@ -1313,13 +1333,33 @@ fn render_listening_chart_card(
                                             .text_color(p.accent)
                                             .child(if en { "Updating…" } else { "Memuat…" }),
                                     )
+                                })
+                                .when(is_partial_sample && !chart_loading, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.accent_soft)
+                                            .border_1()
+                                            .border_color(p.accent_border)
+                                            .font_family(font_mono())
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child(if en {
+                                                "Partial · 200 plays"
+                                            } else {
+                                                "Sampel · 200 riwayat"
+                                            }),
+                                    )
                                 }),
                         )
                         .child(
                             div()
                                 .font_family(font_mono())
                                 .text_size(px(11.5))
-                                .text_color(p.soft)
+                                .text_color(if chart_error.is_some() { p.error } else { p.soft })
                                 .child(summary_text),
                         ),
                 )
@@ -1383,7 +1423,61 @@ fn render_listening_chart_card(
                                         .child(div().w_full().h(px(1.0)).bg(p.border_solid.opacity(0.65))),
                                 )
                                 .child(bars_row)
-                                .when(total_plays == 0 && !app.stats_chart_loading, |el| {
+                                .when(chart_error.is_some(), |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .px(px(14.0))
+                                                    .py(px(8.0))
+                                                    .rounded(px(12.0))
+                                                    .bg(p.base.opacity(0.95))
+                                                    .border_1()
+                                                    .border_color(p.error.opacity(0.5))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(10.0))
+                                                    .child(
+                                                        div()
+                                                            .font_family(font_mono())
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.error)
+                                                            .child(if en {
+                                                                "Failed to load chart"
+                                                            } else {
+                                                                "Gagal memuat grafik"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("stats-chart-retry")
+                                                            .px(px(10.0))
+                                                            .py(px(4.0))
+                                                            .rounded(px(8.0))
+                                                            .bg(p.accent_soft)
+                                                            .border_1()
+                                                            .border_color(p.accent_border)
+                                                            .font_family(font_mono())
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(p.accent)
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.opacity(0.85))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.fetch_stats_chart();
+                                                                cx.notify();
+                                                            }))
+                                                            .child(if en { "Retry" } else { "Coba lagi" }),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .when(chart_error.is_none() && total_plays == 0 && !chart_loading, |el| {
                                     el.child(
                                         div()
                                             .absolute()
@@ -1423,7 +1517,7 @@ fn render_listening_chart_card(
                 .flex_wrap()
                 .gap(px(10.0))
                 .child(detail_el)
-                .child(
+                .child(if time_split_supported {
                     div()
                         .flex()
                         .items_center()
@@ -1450,8 +1544,22 @@ fn render_listening_chart_card(
                                 } else {
                                     "Standar / Lossless"
                                 }),
-                        ),
-                ),
+                        )
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .font_family(font_mono())
+                        .text_size(px(10.5))
+                        .text_color(p.soft)
+                        .child(div().size(px(8.0)).rounded(px(2.5)).bg(p.accent))
+                        .child(if en {
+                            "Total listen time"
+                        } else {
+                            "Total waktu dengar"
+                        })
+                }),
         )
 }
 

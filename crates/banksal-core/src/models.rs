@@ -853,6 +853,8 @@ pub struct ListeningChartPoint {
     pub listen_ms: i64,
     #[serde(default)]
     pub hires_plays: i64,
+    #[serde(default)]
+    pub hires_listen_ms: i64,
 }
 
 /// Statistik mendengar sepanjang waktu / per periode dari `GET /api/v1/me/stats`.

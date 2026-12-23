@@ -836,16 +836,21 @@ impl LocalStore {
         if !target.is_file() {
             let tmp = self.cache_cover_dir.join(format!(".{file_name}.part"));
             fs::write(&tmp, bytes)?;
-            fs::rename(&tmp, &target)?;
+            if let Err(err) = fs::rename(&tmp, &target) {
+                let _ = fs::remove_file(&tmp);
+                return Err(err.into());
+            }
         }
 
-        // Hapus berkas avatar versi lama milik akun yang sama (termasuk nama legacy).
+        // Hapus berkas avatar versi lama milik akun yang sama (termasuk nama legacy & sisa .part).
+        let dot_prefix = format!(".{prefix}");
         let legacy_name = legacy_avatar_filename(account_id);
         if let Ok(entries) = fs::read_dir(&self.cache_cover_dir) {
             for ent in entries.flatten() {
                 let name = ent.file_name();
                 let name_str = name.to_string_lossy();
                 if (name_str.starts_with(&prefix) && name_str != file_name)
+                    || (name_str.starts_with(&dot_prefix) && name_str.ends_with(".part"))
                     || (!legacy_name.is_empty() && name_str == legacy_name)
                 {
                     let _ = fs::remove_file(ent.path());
@@ -895,12 +900,14 @@ impl LocalStore {
     /// Menghapus seluruh berkas avatar tersimpan milik akun dari cache lokal.
     pub fn delete_account_avatar(&self, account_id: &str) -> Result<()> {
         let prefix = account_avatar_prefix(account_id);
+        let dot_prefix = format!(".{prefix}");
         let legacy_name = legacy_avatar_filename(account_id);
         if let Ok(entries) = fs::read_dir(&self.cache_cover_dir) {
             for ent in entries.flatten() {
                 let name = ent.file_name();
                 let name_str = name.to_string_lossy();
                 if name_str.starts_with(&prefix)
+                    || (name_str.starts_with(&dot_prefix) && name_str.ends_with(".part"))
                     || (!legacy_name.is_empty() && name_str == legacy_name)
                 {
                     let _ = fs::remove_file(ent.path());
@@ -1446,18 +1453,29 @@ mod tests {
         assert!(p1.is_file());
         assert_eq!(store.read_account_avatar("srv::alice"), Some(p1.clone()));
 
+        // Sisa berkas sementara .part yang terputus harus dibersihkan saat write maupun delete.
+        let cover_dir = p1.parent().unwrap();
+        let orphan_write = cover_dir
+            .join(format!(".{}deadbeef.png.part", account_avatar_prefix("srv::alice")));
+        fs::write(&orphan_write, b"partial").unwrap();
+
         // Foto baru harus menghasilkan path unik agar cache tekstur UI langsung diperbarui.
         let p2 = store.write_account_avatar("srv::alice", b"img-v2-updated").unwrap();
         assert_ne!(p1, p2);
         assert!(!p1.exists(), "berkas avatar lama harus dibersihkan");
+        assert!(!orphan_write.exists(), "berkas .part sisa harus dibersihkan saat tulis");
         assert!(p2.is_file());
         assert_eq!(store.read_account_avatar("srv::alice"), Some(p2.clone()));
 
-        // Akun lain tetap terisolasi.
+        // Akun lain tetap terisolasi, dan .part sisa juga dibersihkan saat delete.
+        let orphan_del = cover_dir
+            .join(format!(".{}cafebabe.png.part", account_avatar_prefix("srv::alice")));
+        fs::write(&orphan_del, b"partial-del").unwrap();
         let pb = store.write_account_avatar("srv::bob", b"bob-img").unwrap();
         store.delete_account_avatar("srv::alice").unwrap();
         assert!(store.read_account_avatar("srv::alice").is_none());
         assert!(!p2.exists());
+        assert!(!orphan_del.exists(), "berkas .part sisa harus dibersihkan saat hapus");
         assert_eq!(store.read_account_avatar("srv::bob"), Some(pb));
 
         let _ = fs::remove_dir_all(&dir);

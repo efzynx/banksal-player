@@ -165,12 +165,22 @@ pub struct UploadProgress {
     pub pct: u8,
 }
 
+#[derive(Debug, Clone)]
+pub enum StatsChartState {
+    Loading,
+    Ready(ProfileStatsResponse),
+    UnsupportedFallback,
+    Error(String),
+}
+
 pub enum BgEvent {
     AccountSynced {
         gen: u64,
         account_id: String,
         profile: Option<UserInfo>,
+        avatar_gen: u64,
         avatar_path: Option<PathBuf>,
+        avatar_cleared: bool,
         albums: Vec<AlbumSummary>,
         library_tracks: Vec<PlayerTrack>,
         favorite_tracks: Vec<PlayerTrack>,
@@ -178,8 +188,9 @@ pub enum BgEvent {
         history_items: Vec<HistoryItem>,
         stats: Option<ProfileStatsResponse>,
         stats_fallback: bool,
+        chart_gen: u64,
         chart_period: String,
-        chart_stats: Option<ProfileStatsResponse>,
+        chart_state: StatsChartState,
         vault_quota: VaultQuota,
         vault_tracks: Vec<PlayerTrack>,
         restored_session: Option<PlaybackSessionSnapshot>,
@@ -189,11 +200,11 @@ pub enum BgEvent {
         gen: u64,
         account_gen: u64,
         period: String,
-        stats: Option<ProfileStatsResponse>,
+        state: StatsChartState,
     },
     AccountAvatarsLoaded {
         gen: u64,
-        avatars: HashMap<String, Option<PathBuf>>,
+        avatars: HashMap<String, (u64, Option<PathBuf>)>,
     },
     LocalScanDone {
         gen: u64,
@@ -251,6 +262,7 @@ pub enum BgEvent {
         user: UserInfo,
         /// `None` = avatar tidak diubah; `Some(Some(p))` = avatar baru; `Some(None)` = avatar dihapus.
         avatar_change: Option<Option<PathBuf>>,
+        from_avatar_action: bool,
         toast: String,
     },
     AvatarActionFailed {
@@ -274,6 +286,7 @@ pub struct BanksalApp {
     pub user_can_download: bool,
     pub avatar_path: Option<PathBuf>,
     pub avatar_busy: bool,
+    pub avatar_mutation_gens: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     pub account_avatar_paths: HashMap<String, PathBuf>,
 
     // Navigation & Shell UI
@@ -319,8 +332,7 @@ pub struct BanksalApp {
     pub stats_capped: bool,
     pub stats_period: String, // "day" | "week" | "month" | "year"
     pub stats_metric: String, // "plays" | "time"
-    pub stats_chart_stats: Option<ProfileStatsResponse>,
-    pub stats_chart_loading: bool,
+    pub stats_chart_state: StatsChartState,
     pub stats_chart_selected_idx: Option<usize>,
     pub stats_chart_gen: Arc<AtomicU64>,
     pub top_song_tracks: Vec<PlayerTrack>,
@@ -641,6 +653,7 @@ impl BanksalApp {
             user_can_download: true,
             avatar_path,
             avatar_busy: false,
+            avatar_mutation_gens: Arc::new(std::sync::Mutex::new(HashMap::new())),
             account_avatar_paths,
             route: initial_route,
             player_return_route: Route::Home,
@@ -682,8 +695,7 @@ impl BanksalApp {
             stats_capped: false,
             stats_period: "week".to_string(),
             stats_metric: "plays".to_string(),
-            stats_chart_stats: None,
-            stats_chart_loading: false,
+            stats_chart_state: StatsChartState::Loading,
             stats_chart_selected_idx: None,
             stats_chart_gen: Arc::new(AtomicU64::new(0)),
             top_song_tracks: Vec::new(),
@@ -1343,10 +1355,13 @@ impl BanksalApp {
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
         let rt = self.rt.clone();
+        let avatar_gens = self.avatar_mutation_gens.clone();
+        let sync_av_gen = current_avatar_gen(&avatar_gens, &acct.id);
+        let chart_gen = self.stats_chart_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let chart_period = self.stats_period.clone();
         let tz_offset = local_tz_offset_minutes();
         let tz_iana = local_iana_timezone();
-        self.stats_chart_loading = true;
+        self.stats_chart_state = StatsChartState::Loading;
         rt.spawn(async move {
             let (
                 prof_res,
@@ -1373,25 +1388,41 @@ impl BanksalApp {
             );
 
             let mut avatar_path = None;
+            let mut avatar_cleared = false;
             match prof_res {
                 Ok(ref user) => {
                     if user.avatar_url.trim().is_empty() {
-                        let _ = store.delete_account_avatar(&acct.id);
-                    } else if let Ok(bytes) =
-                        cli.fetch_user_avatar_bytes(user.id, &user.avatar_url).await
-                    {
-                        if !bytes.is_empty() {
-                            let thumb = downscale_square_avatar(&bytes, 256);
-                            if let Ok(p) = store.write_account_avatar(&acct.id, &thumb) {
-                                avatar_path = Some(p);
+                        if let Ok(guard) = avatar_gens.lock() {
+                            if guard.get(&acct.id).copied().unwrap_or(0) == sync_av_gen {
+                                let _ = store.delete_account_avatar(&acct.id);
+                                avatar_cleared = true;
                             }
                         }
                     } else {
-                        avatar_path = store.read_account_avatar(&acct.id);
+                        let thumb_opt = match cli.fetch_user_avatar_bytes(user.id, &user.avatar_url).await {
+                            Ok(bytes) if !bytes.is_empty() => Some(downscale_square_avatar(&bytes, 256)),
+                            _ => None,
+                        };
+                        if let Ok(guard) = avatar_gens.lock() {
+                            if guard.get(&acct.id).copied().unwrap_or(0) == sync_av_gen {
+                                if let Some(thumb) = thumb_opt {
+                                    avatar_path = store
+                                        .write_account_avatar(&acct.id, &thumb)
+                                        .ok()
+                                        .or_else(|| store.read_account_avatar(&acct.id));
+                                } else {
+                                    avatar_path = store.read_account_avatar(&acct.id);
+                                }
+                            }
+                        }
                     }
                 }
                 Err(_) => {
-                    avatar_path = store.read_account_avatar(&acct.id);
+                    if let Ok(guard) = avatar_gens.lock() {
+                        if guard.get(&acct.id).copied().unwrap_or(0) == sync_av_gen {
+                            avatar_path = store.read_account_avatar(&acct.id);
+                        }
+                    }
                 }
             }
 
@@ -1407,7 +1438,11 @@ impl BanksalApp {
                 Ok(None) => (None, true),
                 Err(_) => (None, false),
             };
-            let chart_stats = chart_res.ok().flatten().filter(|s| !s.series.is_empty());
+            let chart_state = match chart_res {
+                Ok(Some(s)) if !s.series.is_empty() => StatsChartState::Ready(s),
+                Ok(_) => StatsChartState::UnsupportedFallback,
+                Err(e) => StatsChartState::Error(e.to_string()),
+            };
 
             let restored_session = store.load_playback_session(&acct.id).ok().flatten();
             let accounts = store.list_accounts().unwrap_or_default();
@@ -1416,7 +1451,9 @@ impl BanksalApp {
                 gen,
                 account_id: acct.id.clone(),
                 profile: prof_res.ok(),
+                avatar_gen: sync_av_gen,
                 avatar_path,
+                avatar_cleared,
                 albums: albums_res.map(|p| p.albums).unwrap_or_default(),
                 library_tracks: lib_tracks,
                 favorite_tracks: fav_tracks,
@@ -1424,8 +1461,9 @@ impl BanksalApp {
                 history_items: hist_res.map(|p| p.history).unwrap_or_default(),
                 stats,
                 stats_fallback,
+                chart_gen,
                 chart_period,
-                chart_stats,
+                chart_state,
                 vault_quota: quota_res.unwrap_or_default(),
                 vault_tracks: v_tracks,
                 restored_session,
@@ -1433,20 +1471,41 @@ impl BanksalApp {
             });
 
             // Ambil avatar akun lain untuk Account Switcher popover
-            let mut other_map: HashMap<String, Option<PathBuf>> = HashMap::new();
+            let mut other_map: HashMap<String, (u64, Option<PathBuf>)> = HashMap::new();
             for oa in accounts.into_iter().filter(|a| a.id != acct.id && !a.token.trim().is_empty()) {
+                let oa_av_gen = current_avatar_gen(&avatar_gens, &oa.id);
                 if let Ok(oc) = BanksalClient::new(&oa.server_url, Some(oa.token.clone())) {
                     if let Ok(u) = oc.get_me_profile().await {
                         if u.avatar_url.trim().is_empty() {
-                            let _ = store.delete_account_avatar(&oa.id);
-                            other_map.insert(oa.id.clone(), None);
+                            if let Ok(guard) = avatar_gens.lock() {
+                                let still_saved = store
+                                    .list_accounts()
+                                    .map(|v| v.iter().any(|a| a.id == oa.id))
+                                    .unwrap_or(false);
+                                if still_saved
+                                    && guard.get(&oa.id).copied().unwrap_or(0) == oa_av_gen
+                                {
+                                    let _ = store.delete_account_avatar(&oa.id);
+                                    other_map.insert(oa.id.clone(), (oa_av_gen, None));
+                                }
+                            }
                         } else if let Ok(bytes) =
                             oc.fetch_user_avatar_bytes(u.id, &u.avatar_url).await
                         {
                             if !bytes.is_empty() {
                                 let thumb = downscale_square_avatar(&bytes, 192);
-                                if let Ok(p) = store.write_account_avatar(&oa.id, &thumb) {
-                                    other_map.insert(oa.id.clone(), Some(p));
+                                if let Ok(guard) = avatar_gens.lock() {
+                                    let still_saved = store
+                                        .list_accounts()
+                                        .map(|v| v.iter().any(|a| a.id == oa.id))
+                                        .unwrap_or(false);
+                                    if still_saved
+                                        && guard.get(&oa.id).copied().unwrap_or(0) == oa_av_gen
+                                    {
+                                        if let Ok(p) = store.write_account_avatar(&oa.id, &thumb) {
+                                            other_map.insert(oa.id.clone(), (oa_av_gen, Some(p)));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1562,8 +1621,7 @@ impl BanksalApp {
         self.profile_stats = None;
         self.stats_from_history_fallback = false;
         self.stats_capped = false;
-        self.stats_chart_stats = None;
-        self.stats_chart_loading = false;
+        self.stats_chart_state = StatsChartState::Loading;
         self.stats_chart_selected_idx = None;
         self.stats_chart_gen.fetch_add(1, Ordering::SeqCst);
         self.top_song_tracks.clear();
@@ -1600,7 +1658,13 @@ impl BanksalApp {
             self.reset_playback_and_account_state(cx);
             let _ = self.store.clear_all_playback_state(id);
         }
-        let _ = self.store.delete_account_avatar(id);
+        if let Ok(mut guard) = self.avatar_mutation_gens.lock() {
+            let e = guard.entry(id.to_string()).or_insert(0);
+            *e = e.wrapping_add(1);
+            let _ = self.store.delete_account_avatar(id);
+        } else {
+            let _ = self.store.delete_account_avatar(id);
+        }
         self.account_avatar_paths.remove(id);
         let _ = self.store.remove_account(id);
         self.accounts = self.store.list_accounts().unwrap_or_default();
@@ -3575,19 +3639,19 @@ impl BanksalApp {
             "day" | "week" | "month" | "year" => period,
             _ => "week",
         };
-        if self.stats_period == norm && self.stats_chart_stats.is_some() {
+        if self.stats_period == norm && matches!(self.stats_chart_state, StatsChartState::Ready(_)) {
             return;
         }
         self.stats_period = norm.to_string();
         self.stats_chart_selected_idx = None;
-        self.stats_chart_stats = None;
+        self.stats_chart_state = StatsChartState::Loading;
         self.fetch_stats_chart();
     }
 
     pub fn fetch_stats_chart(&mut self) {
         let gen = self.stats_chart_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(cli) = self.client.clone() else {
-            self.stats_chart_loading = false;
+            self.stats_chart_state = StatsChartState::Error("Tidak terhubung ke server.".into());
             return;
         };
         let account_gen = self.account_gen.load(Ordering::SeqCst);
@@ -3595,42 +3659,60 @@ impl BanksalApp {
         let tz_offset = local_tz_offset_minutes();
         let tz_iana = local_iana_timezone();
         let tx = self.bg_tx.clone();
-        self.stats_chart_loading = true;
+        self.stats_chart_state = StatsChartState::Loading;
         self.rt.spawn(async move {
-            let stats = cli
+            let state = match cli
                 .get_me_stats_for_period(5, &period, tz_offset, tz_iana.as_deref())
                 .await
-                .ok()
-                .flatten()
-                .filter(|s| !s.series.is_empty());
+            {
+                Ok(Some(s)) if !s.series.is_empty() => StatsChartState::Ready(s),
+                Ok(_) => StatsChartState::UnsupportedFallback,
+                Err(e) => StatsChartState::Error(e.to_string()),
+            };
             let _ = tx.send(BgEvent::StatsChartLoaded {
                 gen,
                 account_gen,
                 period,
-                stats,
+                state,
             });
         });
     }
 
-    pub fn effective_chart_series(&self) -> (Vec<ListeningChartPoint>, bool) {
-        if let Some(ref st) = self.stats_chart_stats {
-            if !st.series.is_empty() {
-                return (st.series.clone(), false);
-            }
-        }
+    pub fn is_stats_chart_loading(&self) -> bool {
+        matches!(self.stats_chart_state, StatsChartState::Loading)
+    }
+
+    /// Mengembalikan `(series, from_history_fallback, error_msg)`.
+    /// Fallback riwayat lokal HANYA aktif ketika endpoint server tidak mendukung `series` (404/405/server lama);
+    /// error jaringan atau 5xx dikembalikan sebagai `error_msg` agar tidak menyamarkan kegagalan.
+    pub fn effective_chart_series(&self) -> (Vec<ListeningChartPoint>, bool, Option<&str>) {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        (
-            compute_chart_series_from_history(
-                &self.history_items,
-                &self.stats_period,
-                local_tz_offset_minutes(),
-                now_secs,
+        match &self.stats_chart_state {
+            StatsChartState::Ready(st) => (st.series.clone(), false, None),
+            StatsChartState::UnsupportedFallback => (
+                compute_chart_series_from_history(
+                    &self.history_items,
+                    &self.stats_period,
+                    local_tz_offset_minutes(),
+                    now_secs,
+                ),
+                true,
+                None,
             ),
-            true,
-        )
+            StatsChartState::Loading => (
+                empty_chart_series(&self.stats_period, local_tz_offset_minutes(), now_secs),
+                false,
+                None,
+            ),
+            StatsChartState::Error(err) => (
+                empty_chart_series(&self.stats_period, local_tz_offset_minutes(), now_secs),
+                false,
+                Some(err.as_str()),
+            ),
+        }
     }
 
     pub fn save_profile_edit(&mut self) {
@@ -3651,6 +3733,7 @@ impl BanksalApp {
                         account_id: acct_id,
                         user,
                         avatar_change: None,
+                        from_avatar_action: false,
                         toast: if en {
                             "Profile updated.".into()
                         } else {
@@ -3714,8 +3797,10 @@ impl BanksalApp {
         };
         self.avatar_busy = true;
         let store = self.store.clone();
+        let avatar_gens = self.avatar_mutation_gens.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let acct_id = self.account_id.clone();
+        let av_gen = bump_avatar_gen(&avatar_gens, &acct_id);
         let en = self.is_english();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
@@ -3736,15 +3821,24 @@ impl BanksalApp {
             match cli.upload_avatar_bytes(&bytes).await {
                 Ok(user) => {
                     let thumb = downscale_square_avatar(&bytes, 256);
-                    let avatar_change = match store.write_account_avatar(&acct_id, &thumb) {
-                        Ok(p) => Some(Some(p)),
-                        Err(_) => None,
+                    let avatar_change = if let Ok(guard) = avatar_gens.lock() {
+                        if guard.get(&acct_id).copied().unwrap_or(0) == av_gen {
+                            match store.write_account_avatar(&acct_id, &thumb) {
+                                Ok(p) => Some(Some(p)),
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
                     };
                     let _ = tx.send(BgEvent::ProfileUpdated {
                         gen,
                         account_id: acct_id,
                         user,
                         avatar_change,
+                        from_avatar_action: true,
                         toast: if en {
                             "Profile photo updated.".into()
                         } else {
@@ -3775,19 +3869,26 @@ impl BanksalApp {
         };
         self.avatar_busy = true;
         let store = self.store.clone();
+        let avatar_gens = self.avatar_mutation_gens.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let acct_id = self.account_id.clone();
+        let av_gen = bump_avatar_gen(&avatar_gens, &acct_id);
         let en = self.is_english();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             match cli.delete_avatar().await {
                 Ok(user) => {
-                    let _ = store.delete_account_avatar(&acct_id);
+                    if let Ok(guard) = avatar_gens.lock() {
+                        if guard.get(&acct_id).copied().unwrap_or(0) == av_gen {
+                            let _ = store.delete_account_avatar(&acct_id);
+                        }
+                    }
                     let _ = tx.send(BgEvent::ProfileUpdated {
                         gen,
                         account_id: acct_id,
                         user,
                         avatar_change: Some(None),
+                        from_avatar_action: true,
                         toast: if en {
                             "Profile photo removed.".into()
                         } else {
@@ -4916,7 +5017,9 @@ impl BanksalApp {
                 gen,
                 account_id,
                 profile,
+                avatar_gen,
                 avatar_path,
+                avatar_cleared,
                 albums,
                 library_tracks,
                 favorite_tracks,
@@ -4924,8 +5027,9 @@ impl BanksalApp {
                 history_items,
                 stats,
                 stats_fallback,
+                chart_gen,
                 chart_period,
-                chart_stats,
+                chart_state,
                 vault_quota,
                 vault_tracks,
                 restored_session,
@@ -4935,19 +5039,20 @@ impl BanksalApp {
                     return;
                 }
                 self.accounts = accounts;
-                let profile_loaded = profile.is_some();
                 if let Some(user) = profile {
                     self.user_can_download = user.can_download;
                     self.profile_display_input = user.display.clone();
                     self.profile_bio_input = user.bio.clone();
                     self.profile = Some(user);
                 }
-                if let Some(p) = avatar_path {
-                    self.avatar_path = Some(p.clone());
-                    self.account_avatar_paths.insert(account_id.clone(), p);
-                } else if profile_loaded {
-                    self.avatar_path = None;
-                    self.account_avatar_paths.remove(&account_id);
+                if current_avatar_gen(&self.avatar_mutation_gens, &account_id) == avatar_gen {
+                    if let Some(p) = avatar_path {
+                        self.avatar_path = Some(p.clone());
+                        self.account_avatar_paths.insert(account_id.clone(), p);
+                    } else if avatar_cleared {
+                        self.avatar_path = None;
+                        self.account_avatar_paths.remove(&account_id);
+                    }
                 }
                 self.albums = albums;
                 self.library_tracks = library_tracks;
@@ -4974,9 +5079,10 @@ impl BanksalApp {
                     self.top_song_counts = cnts;
                 }
 
-                if self.stats_period == chart_period {
-                    self.stats_chart_loading = false;
-                    self.stats_chart_stats = chart_stats;
+                if self.stats_chart_gen.load(Ordering::SeqCst) == chart_gen
+                    && self.stats_period == chart_period
+                {
+                    self.stats_chart_state = chart_state;
                     self.stats_chart_selected_idx = None;
                 }
 
@@ -5019,7 +5125,7 @@ impl BanksalApp {
                 gen,
                 account_gen,
                 period,
-                stats,
+                state,
             } => {
                 if self.account_gen.load(Ordering::SeqCst) != account_gen
                     || self.stats_chart_gen.load(Ordering::SeqCst) != gen
@@ -5027,15 +5133,19 @@ impl BanksalApp {
                 {
                     return;
                 }
-                self.stats_chart_loading = false;
-                self.stats_chart_stats = stats;
+                self.stats_chart_state = state;
                 self.stats_chart_selected_idx = None;
             }
             BgEvent::AccountAvatarsLoaded { gen, avatars } => {
                 if self.account_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                for (id, p) in avatars {
+                for (id, (ev_gen, p)) in avatars {
+                    if !self.accounts.iter().any(|a| a.id == id)
+                        || current_avatar_gen(&self.avatar_mutation_gens, &id) != ev_gen
+                    {
+                        continue;
+                    }
                     match p {
                         Some(path) => {
                             self.account_avatar_paths.insert(id, path);
@@ -5185,12 +5295,15 @@ impl BanksalApp {
                 account_id,
                 user,
                 avatar_change,
+                from_avatar_action,
                 toast,
             } => {
                 if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
                     return;
                 }
-                self.avatar_busy = false;
+                if from_avatar_action {
+                    self.avatar_busy = false;
+                }
                 self.profile_display_input = user.display.clone();
                 self.profile_bio_input = user.bio.clone();
                 self.profile = Some(user);
@@ -5517,25 +5630,180 @@ pub fn weekday_from_days(days_since_epoch: i64) -> usize {
     (days_since_epoch + 4).rem_euclid(7) as usize
 }
 
+fn current_avatar_gen(
+    gens: &std::sync::Mutex<HashMap<String, u64>>,
+    account_id: &str,
+) -> u64 {
+    gens.lock()
+        .ok()
+        .and_then(|m| m.get(account_id).copied())
+        .unwrap_or(0)
+}
+
+fn bump_avatar_gen(
+    gens: &std::sync::Mutex<HashMap<String, u64>>,
+    account_id: &str,
+) -> u64 {
+    if let Ok(mut m) = gens.lock() {
+        let e = m.entry(account_id.to_string()).or_insert(0);
+        *e = e.wrapping_add(1);
+        *e
+    } else {
+        0
+    }
+}
+
+/// Konversi satu timestamp Unix (detik) menjadi `(year, month, day, hour)` lokal
+/// menggunakan aturan DST historis OS pada waktu tersebut.
+#[cfg(unix)]
+pub fn local_calendar_parts(unix_secs: i64) -> Option<(i64, u32, u32, u32)> {
+    unsafe {
+        let ts = unix_secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&ts, &mut tm).is_null() {
+            return None;
+        }
+        Some((
+            (tm.tm_year as i64) + 1900,
+            (tm.tm_mon as u32) + 1,
+            tm.tm_mday as u32,
+            tm.tm_hour as u32,
+        ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn local_calendar_parts(unix_secs: i64) -> Option<(i64, u32, u32, u32)> {
+    #[repr(C)]
+    struct SystemTimeWin {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTimeWin,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTimeWin,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTimeZoneInformationForYear(
+            w_year: u16,
+            pdtzi: *const std::ffi::c_void,
+            ptzi: *mut TimeZoneInformation,
+        ) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            lp_time_zone_information: *const TimeZoneInformation,
+            lp_universal_time: *const SystemTimeWin,
+            lp_local_time: *mut SystemTimeWin,
+        ) -> i32;
+    }
+    let days = unix_secs.div_euclid(86_400);
+    let rem = unix_secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    if !(1601..=30827).contains(&y) {
+        return None;
+    }
+    let utc_st = SystemTimeWin {
+        w_year: y as u16,
+        w_month: m as u16,
+        w_day_of_week: weekday_from_days(days) as u16,
+        w_day: d as u16,
+        w_hour: (rem / 3600) as u16,
+        w_minute: ((rem % 3600) / 60) as u16,
+        w_second: (rem % 60) as u16,
+        w_milliseconds: 0,
+    };
+    let mut tzi: TimeZoneInformation = unsafe { std::mem::zeroed() };
+    let tzi_ptr = if unsafe { GetTimeZoneInformationForYear(y as u16, std::ptr::null(), &mut tzi) }
+        != 0
+    {
+        &tzi as *const TimeZoneInformation
+    } else {
+        std::ptr::null()
+    };
+    let mut local_st: SystemTimeWin = unsafe { std::mem::zeroed() };
+    if unsafe { SystemTimeToTzSpecificLocalTime(tzi_ptr, &utc_st, &mut local_st) } == 0 {
+        return None;
+    }
+    Some((
+        local_st.w_year as i64,
+        local_st.w_month as u32,
+        local_st.w_day as u32,
+        local_st.w_hour as u32,
+    ))
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn local_calendar_parts(_unix_secs: i64) -> Option<(i64, u32, u32, u32)> {
+    None
+}
+
+fn fixed_offset_calendar_parts(unix_secs: i64, tz_offset_min: i32) -> (i64, u32, u32, u32) {
+    let tz_sec = (tz_offset_min.clamp(-720, 840) as i64) * 60;
+    let local = unix_secs + tz_sec;
+    let days = local.div_euclid(86_400);
+    let hour = local.rem_euclid(86_400).div_euclid(3600) as u32;
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, hour)
+}
+
+/// Membuat deret bucket kosong (zero-filled) untuk periode day/week/month/year.
+pub fn empty_chart_series(
+    period: &str,
+    tz_offset_min: i32,
+    now_unix_secs: i64,
+) -> Vec<ListeningChartPoint> {
+    let to_local = |ts: i64| {
+        local_calendar_parts(ts).unwrap_or_else(|| fixed_offset_calendar_parts(ts, tz_offset_min))
+    };
+    compute_chart_series_from_history_with(&[], period, now_unix_secs, to_local)
+}
+
 /// Menghitung seri grafik harian/mingguan/bulanan/tahunan langsung dari riwayat pemutaran
 /// sebagai fallback saat server belum menyediakan `series` pada `/api/v1/me/stats`.
+/// Memakai aturan zona waktu/DST OS pada tiap timestamp historis (jatuh ke `tz_offset_min`
+/// bila API OS tidak tersedia).
 pub fn compute_chart_series_from_history(
     items: &[HistoryItem],
     period: &str,
     tz_offset_min: i32,
     now_unix_secs: i64,
 ) -> Vec<ListeningChartPoint> {
-    let tz_sec = (tz_offset_min.clamp(-720, 840) as i64) * 60;
-    let local_now = now_unix_secs + tz_sec;
+    let to_local = |ts: i64| {
+        local_calendar_parts(ts).unwrap_or_else(|| fixed_offset_calendar_parts(ts, tz_offset_min))
+    };
+    compute_chart_series_from_history_with(items, period, now_unix_secs, to_local)
+}
+
+pub fn compute_chart_series_from_history_with<F>(
+    items: &[HistoryItem],
+    period: &str,
+    now_unix_secs: i64,
+    to_local: F,
+) -> Vec<ListeningChartPoint>
+where
+    F: Fn(i64) -> (i64, u32, u32, u32),
+{
+    let (now_y, now_m, now_d, _) = to_local(now_unix_secs);
+    let today = days_from_civil(now_y, now_m, now_d);
     let mut series: Vec<ListeningChartPoint> = Vec::new();
     let mut index_by_key: HashMap<String, usize> = HashMap::new();
 
     match period {
         "day" => {
-            let today = local_now.div_euclid(86_400);
-            let (y, m, d) = civil_from_days(today);
             for hour in 0..24_u32 {
-                let key = format!("{y:04}-{m:02}-{d:02}T{hour:02}");
+                let key = format!("{now_y:04}-{now_m:02}-{now_d:02}T{hour:02}");
                 let label = format!("{hour:02}");
                 index_by_key.insert(key.clone(), series.len());
                 series.push(ListeningChartPoint {
@@ -5544,15 +5812,14 @@ pub fn compute_chart_series_from_history(
                     plays: 0,
                     listen_ms: 0,
                     hires_plays: 0,
+                    hires_listen_ms: 0,
                 });
             }
             for h in items {
-                let lh = (h.played_at + tz_sec).div_euclid(3600);
-                let day = lh.div_euclid(24);
-                if day != today {
+                let (y, m, d, hour) = to_local(h.played_at);
+                if y != now_y || m != now_m || d != now_d {
                     continue;
                 }
-                let hour = lh.rem_euclid(24) as u32;
                 let key = format!("{y:04}-{m:02}-{d:02}T{hour:02}");
                 if let Some(&idx) = index_by_key.get(&key) {
                     let dur = if h.duration_played_ms > 0 {
@@ -5564,12 +5831,12 @@ pub fn compute_chart_series_from_history(
                     series[idx].listen_ms += dur;
                     if h.track.is_hi_res() {
                         series[idx].hires_plays += 1;
+                        series[idx].hires_listen_ms += dur;
                     }
                 }
             }
         }
         "month" => {
-            let today = local_now.div_euclid(86_400);
             for i in 0..30_i64 {
                 let day = today - 29 + i;
                 let (y, m, d) = civil_from_days(day);
@@ -5582,11 +5849,11 @@ pub fn compute_chart_series_from_history(
                     plays: 0,
                     listen_ms: 0,
                     hires_plays: 0,
+                    hires_listen_ms: 0,
                 });
             }
             for h in items {
-                let day = (h.played_at + tz_sec).div_euclid(86_400);
-                let (y, m, d) = civil_from_days(day);
+                let (y, m, d, _) = to_local(h.played_at);
                 let key = format!("{y:04}-{m:02}-{d:02}");
                 if let Some(&idx) = index_by_key.get(&key) {
                     let dur = if h.duration_played_ms > 0 {
@@ -5598,14 +5865,13 @@ pub fn compute_chart_series_from_history(
                     series[idx].listen_ms += dur;
                     if h.track.is_hi_res() {
                         series[idx].hires_plays += 1;
+                        series[idx].hires_listen_ms += dur;
                     }
                 }
             }
         }
         "year" => {
-            let today = local_now.div_euclid(86_400);
-            let (cur_y, cur_m, _) = civil_from_days(today);
-            let cur_abs_month = cur_y * 12 + (cur_m as i64 - 1);
+            let cur_abs_month = now_y * 12 + (now_m as i64 - 1);
             for i in 0..12_i64 {
                 let abs_m = cur_abs_month - 11 + i;
                 let y = abs_m.div_euclid(12);
@@ -5619,11 +5885,11 @@ pub fn compute_chart_series_from_history(
                     plays: 0,
                     listen_ms: 0,
                     hires_plays: 0,
+                    hires_listen_ms: 0,
                 });
             }
             for h in items {
-                let day = (h.played_at + tz_sec).div_euclid(86_400);
-                let (y, m, _) = civil_from_days(day);
+                let (y, m, _, _) = to_local(h.played_at);
                 let key = format!("{y:04}-{m:02}");
                 if let Some(&idx) = index_by_key.get(&key) {
                     let dur = if h.duration_played_ms > 0 {
@@ -5635,12 +5901,12 @@ pub fn compute_chart_series_from_history(
                     series[idx].listen_ms += dur;
                     if h.track.is_hi_res() {
                         series[idx].hires_plays += 1;
+                        series[idx].hires_listen_ms += dur;
                     }
                 }
             }
         }
         _ => {
-            let today = local_now.div_euclid(86_400);
             for i in 0..7_i64 {
                 let day = today - 6 + i;
                 let (y, m, d) = civil_from_days(day);
@@ -5653,11 +5919,11 @@ pub fn compute_chart_series_from_history(
                     plays: 0,
                     listen_ms: 0,
                     hires_plays: 0,
+                    hires_listen_ms: 0,
                 });
             }
             for h in items {
-                let day = (h.played_at + tz_sec).div_euclid(86_400);
-                let (y, m, d) = civil_from_days(day);
+                let (y, m, d, _) = to_local(h.played_at);
                 let key = format!("{y:04}-{m:02}-{d:02}");
                 if let Some(&idx) = index_by_key.get(&key) {
                     let dur = if h.duration_played_ms > 0 {
@@ -5669,6 +5935,7 @@ pub fn compute_chart_series_from_history(
                     series[idx].listen_ms += dur;
                     if h.track.is_hi_res() {
                         series[idx].hires_plays += 1;
+                        series[idx].hires_listen_ms += dur;
                     }
                 }
             }
@@ -6179,6 +6446,7 @@ mod stats_chart_tests {
     fn chart_series_fallback_bucketing_periods() {
         // 2026-12-23 10:30:00 WIB (+07:00) == 2026-12-23 03:30:00 UTC
         let tz = 420;
+        let to_wib = |ts: i64| fixed_offset_calendar_parts(ts, tz);
         let now_utc = days_from_civil(2026, 12, 23) * 86_400 + 3 * 3600 + 30 * 60;
         let items = vec![
             // Same hour: Hi-Res FLAC
@@ -6191,33 +6459,37 @@ mod stats_chart_tests {
             mk_history(now_utc - 60 * 86_400, 240_000, "alac", 24, 48_000),
         ];
 
-        let day = compute_chart_series_from_history(&items, "day", tz, now_utc);
+        let day = compute_chart_series_from_history_with(&items, "day", now_utc, to_wib);
         assert_eq!(day.len(), 24);
         assert_eq!(day.iter().map(|p| p.plays).sum::<i64>(), 1);
         assert_eq!(day[10].key, "2026-12-23T10");
         assert_eq!(day[10].plays, 1);
         assert_eq!(day[10].hires_plays, 1);
         assert_eq!(day[10].listen_ms, 180_000);
+        assert_eq!(day[10].hires_listen_ms, 180_000);
 
         let (axis_d, detail_d) = format_chart_bucket_display("day", "2026-12-23T10", "10", false);
         assert_eq!(axis_d, "10");
         assert_eq!(detail_d, "23 Des 2026 · 10:00");
 
-        let week = compute_chart_series_from_history(&items, "week", tz, now_utc);
+        let week = compute_chart_series_from_history_with(&items, "week", now_utc, to_wib);
         assert_eq!(week.len(), 7);
         assert_eq!(week.iter().map(|p| p.plays).sum::<i64>(), 2);
         assert_eq!(week.iter().map(|p| p.hires_plays).sum::<i64>(), 1);
+        assert_eq!(week.iter().map(|p| p.hires_listen_ms).sum::<i64>(), 180_000);
 
-        let month = compute_chart_series_from_history(&items, "month", tz, now_utc);
+        let month = compute_chart_series_from_history_with(&items, "month", now_utc, to_wib);
         assert_eq!(month.len(), 30);
         assert_eq!(month.iter().map(|p| p.plays).sum::<i64>(), 3);
         // 10 days ago item had duration_played_ms=0 so fallback to track.duration_ms=200_000
         assert_eq!(month.iter().map(|p| p.listen_ms).sum::<i64>(), 500_000);
+        assert_eq!(month.iter().map(|p| p.hires_listen_ms).sum::<i64>(), 180_000);
 
-        let year = compute_chart_series_from_history(&items, "year", tz, now_utc);
+        let year = compute_chart_series_from_history_with(&items, "year", now_utc, to_wib);
         assert_eq!(year.len(), 12);
         assert_eq!(year.iter().map(|p| p.plays).sum::<i64>(), 4);
         assert_eq!(year.iter().map(|p| p.hires_plays).sum::<i64>(), 2);
+        assert_eq!(year.iter().map(|p| p.hires_listen_ms).sum::<i64>(), 420_000);
 
         let (axis_w, detail_w) = format_chart_bucket_display("week", "2026-12-23", "23/12", false);
         assert_eq!(axis_w, "Rab");
@@ -6226,5 +6498,39 @@ mod stats_chart_tests {
         let (axis_y, detail_y) = format_chart_bucket_display("year", "2026-05", "05/26", true);
         assert_eq!(axis_y, "May");
         assert_eq!(detail_y, "May 2026");
+    }
+
+    #[test]
+    fn chart_series_fallback_handles_dst_transitions() {
+        // Simulasi aturan America/New_York pada 2026:
+        // EDT (UTC-4 = -240m) dari 2026-03-08 07:00Z s/d 2026-11-01 06:00Z, selebihnya EST (-300m).
+        let edt_start = days_from_civil(2026, 3, 8) * 86_400 + 7 * 3600;
+        let edt_end = days_from_civil(2026, 11, 1) * 86_400 + 6 * 3600;
+        let to_ny = |ts: i64| {
+            let off = if ts >= edt_start && ts < edt_end { -240 } else { -300 };
+            fixed_offset_calendar_parts(ts, off)
+        };
+
+        // Sekarang Desember 2026 (EST -300m)
+        let now_utc = days_from_civil(2026, 12, 23) * 86_400 + 17 * 3600;
+        // 1. 2026-07-01 04:30Z -> 2026-07-01 00:30 EDT (harus masuk 2026-07, bukan 2026-06!)
+        let july_play = days_from_civil(2026, 7, 1) * 86_400 + 4 * 3600 + 30 * 60;
+        // 2. 2026-12-01 04:30Z -> 2026-11-30 23:30 EST (harus masuk 2026-11, bukan 2026-12!)
+        let nov_play = days_from_civil(2026, 12, 1) * 86_400 + 4 * 3600 + 30 * 60;
+
+        let items = vec![
+            mk_history(july_play, 60_000, "flac", 24, 96_000),
+            mk_history(nov_play, 3_540_000, "aac", 16, 44_100),
+        ];
+
+        let year = compute_chart_series_from_history_with(&items, "year", now_utc, to_ny);
+        let find = |k: &str| year.iter().find(|p| p.key == k).unwrap();
+        assert_eq!(find("2026-06").plays, 0);
+        assert_eq!(find("2026-07").plays, 1);
+        assert_eq!(find("2026-07").hires_listen_ms, 60_000);
+        assert_eq!(find("2026-11").plays, 1);
+        assert_eq!(find("2026-11").listen_ms, 3_540_000);
+        assert_eq!(find("2026-11").hires_listen_ms, 0);
+        assert_eq!(find("2026-12").plays, 0);
     }
 }
