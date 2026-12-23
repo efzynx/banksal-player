@@ -126,14 +126,30 @@ pub enum ActiveInput {
     LoginToken,
     ProfileDisplay,
     ProfileBio,
+    ProfileEmail,
+    ProfileEmailPassword,
+    ProfileEmailOtp,
     PasswordCurrent,
     PasswordNew,
     PasswordConfirm,
+    PasswordOtp,
+    ResetEmail,
+    ResetCode,
+    ResetNewPassword,
+    ResetConfirmPassword,
     TurntableScaleInput,
     PlayerTextScaleInput,
     LyricGlowInput,
     LyricBlurInput,
     AutoEqPath,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DownloadDenial {
+    Allowed,
+    Local,
+    OwnerStreamOnly,
+    TierUpgradeRequired,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -268,6 +284,25 @@ pub enum BgEvent {
     AvatarActionFailed {
         gen: u64,
         toast: String,
+    },
+    EmailOtpActionDone {
+        gen: u64,
+        account_id: String,
+        user: Option<UserInfo>,
+        clear_otp: bool,
+        toast: String,
+    },
+    PasswordCodeSent {
+        gen: u64,
+        masked_email: Option<String>,
+        toast: String,
+    },
+    PasswordResetResult {
+        gen: u64,
+        ok: bool,
+        next_mode: &'static str,
+        info: String,
+        error: String,
     },
     Toast(String),
     PlaybackError(String),
@@ -473,10 +508,26 @@ pub struct BanksalApp {
     pub profile_tab: String, // "overview" | "edit"
     pub profile_display_input: String,
     pub profile_bio_input: String,
+    pub profile_email_input: String,
+    pub profile_email_password_input: String,
+    pub profile_email_otp_input: String,
+    pub email_otp_busy: bool,
     pub password_current_input: String,
     pub password_new_input: String,
     pub password_confirm_input: String,
+    pub password_otp_input: String,
+    pub password_otp_sent_to: String,
+    pub password_code_busy: bool,
     pub login_mode: String, // "credentials" | "token"
+    pub login_reset_mode: String, // "" | "request" | "confirm"
+    pub reset_email_input: String,
+    pub reset_code_input: String,
+    pub reset_new_password_input: String,
+    pub reset_confirm_password_input: String,
+    pub reset_busy: bool,
+    pub reset_gen: u64,
+    pub reset_info: String,
+    pub reset_error: String,
     pub login_is_add_account: bool,
     pub login_show_custom_server: bool,
     pub login_server_input: String,
@@ -822,10 +873,26 @@ impl BanksalApp {
             profile_tab: "overview".to_string(),
             profile_display_input: String::new(),
             profile_bio_input: String::new(),
+            profile_email_input: String::new(),
+            profile_email_password_input: String::new(),
+            profile_email_otp_input: String::new(),
+            email_otp_busy: false,
             password_current_input: String::new(),
             password_new_input: String::new(),
             password_confirm_input: String::new(),
+            password_otp_input: String::new(),
+            password_otp_sent_to: String::new(),
+            password_code_busy: false,
             login_mode: "credentials".to_string(),
+            login_reset_mode: String::new(),
+            reset_email_input: String::new(),
+            reset_code_input: String::new(),
+            reset_new_password_input: String::new(),
+            reset_confirm_password_input: String::new(),
+            reset_busy: false,
+            reset_gen: 0,
+            reset_info: String::new(),
+            reset_error: String::new(),
             login_is_add_account: false,
             login_show_custom_server: false,
             login_server_input: "https://api.banksal.my.id".to_string(),
@@ -1618,6 +1685,16 @@ impl BanksalApp {
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
         self.profile = None;
+        self.profile_display_input.clear();
+        self.profile_bio_input.clear();
+        self.profile_email_input.clear();
+        self.profile_email_password_input.clear();
+        self.profile_email_otp_input.clear();
+        self.email_otp_busy = false;
+        self.password_otp_input.clear();
+        self.password_otp_sent_to.clear();
+        self.password_code_busy = false;
+        self.cancel_password_reset();
         self.profile_stats = None;
         self.stats_from_history_fallback = false;
         self.stats_capped = false;
@@ -2688,35 +2765,49 @@ impl BanksalApp {
             .unwrap_or(false)
     }
 
+    pub fn download_denial(&self, track: &PlayerTrack) -> DownloadDenial {
+        classify_download(
+            &track.scope,
+            &track.visibility,
+            &track.download_deny_reason,
+            track.download_allowed,
+            self.is_own_vault_track(track),
+            self.user_can_download,
+        )
+    }
+
+    pub fn download_denial_message(&self, denial: DownloadDenial) -> &'static str {
+        let en = self.is_english();
+        match denial {
+            DownloadDenial::TierUpgradeRequired => crate::i18n::tr("dl_tier_upgrade_required", en),
+            DownloadDenial::OwnerStreamOnly => crate::i18n::tr("dl_owner_stream_only", en),
+            DownloadDenial::Local => {
+                if en {
+                    "This track is already stored locally on your device."
+                } else {
+                    "Lagu ini sudah tersimpan lokal di perangkat Anda."
+                }
+            }
+            DownloadDenial::Allowed => "",
+        }
+    }
+
     pub fn is_download_permitted(&self, track: &PlayerTrack) -> bool {
-        if track.scope == "local" {
-            return false;
-        }
-        // Pemilik Vault selalu boleh mengunduh track miliknya sendiri,
-        // termasuk saat visibilitas diset ke public_stream.
-        if self.is_own_vault_track(track) {
-            return true;
-        }
-        if !self.user_can_download {
-            return false;
-        }
-        if !track.download_allowed {
-            return false;
-        }
-        let vis = track.visibility.trim().to_ascii_lowercase();
-        if vis == "public_stream" {
-            return false;
-        }
-        true
+        self.download_denial(track) == DownloadDenial::Allowed
     }
 
     pub fn enqueue_download(&mut self, track: PlayerTrack) {
         if self.cached_ids.contains(&track.id) {
-            self.show_toast("Lagu sudah tersimpan offline.");
+            self.show_toast(if self.is_english() {
+                "Track is already saved offline."
+            } else {
+                "Lagu sudah tersimpan offline."
+            });
             return;
         }
-        if !self.is_download_permitted(&track) {
-            self.show_toast("Unduhan tidak diizinkan oleh kebijakan akun atau pemilik lagu.");
+        let denial = self.download_denial(&track);
+        if denial != DownloadDenial::Allowed {
+            self.show_toast(self.download_denial_message(denial));
             return;
         }
         if self
@@ -2739,14 +2830,23 @@ impl BanksalApp {
 
     pub fn enqueue_downloads(&mut self, tracks: Vec<PlayerTrack>) {
         let mut added = 0usize;
-        let mut blocked = 0usize;
+        let mut blocked_tier = 0usize;
+        let mut blocked_owner = 0usize;
         for t in tracks {
             if self.cached_ids.contains(&t.id) || t.scope == "local" {
                 continue;
             }
-            if !self.is_download_permitted(&t) {
-                blocked += 1;
-                continue;
+            match self.download_denial(&t) {
+                DownloadDenial::Allowed => {}
+                DownloadDenial::TierUpgradeRequired => {
+                    blocked_tier += 1;
+                    continue;
+                }
+                DownloadDenial::OwnerStreamOnly => {
+                    blocked_owner += 1;
+                    continue;
+                }
+                DownloadDenial::Local => continue,
             }
             if !self.download_jobs.iter().any(|j| {
                 j.track.id == t.id
@@ -2764,10 +2864,26 @@ impl BanksalApp {
             }
         }
         if added > 0 {
-            self.show_toast(format!("{added} lagu ditambahkan ke antrean unduhan."));
+            self.show_toast(if self.is_english() {
+                format!("{added} tracks added to download queue.")
+            } else {
+                format!("{added} lagu ditambahkan ke antrean unduhan.")
+            });
             self.pump_download_queue();
-        } else if blocked > 0 {
-            self.show_toast("Lagu tidak dapat diunduh (hanya streaming / dibatasi).");
+        } else if blocked_owner > 0 && blocked_tier == 0 {
+            self.show_toast(self.download_denial_message(DownloadDenial::OwnerStreamOnly));
+        } else if blocked_tier > 0 && blocked_owner == 0 {
+            self.show_toast(self.download_denial_message(DownloadDenial::TierUpgradeRequired));
+        } else if blocked_owner > 0 || blocked_tier > 0 {
+            self.show_toast(if self.is_english() {
+                format!(
+                    "Cannot download: {blocked_owner} restricted by owner, {blocked_tier} require Pro/Premium."
+                )
+            } else {
+                format!(
+                    "Tidak dapat diunduh: {blocked_owner} dibatasi pemilik lagu, {blocked_tier} butuh langganan Pro/Premium."
+                )
+            });
         }
     }
 
@@ -3721,24 +3837,67 @@ impl BanksalApp {
         };
         let disp = self.profile_display_input.trim().to_string();
         let bio = self.profile_bio_input.trim().to_string();
+        let email = self.profile_email_input.trim().to_string();
+        let en = self.is_english();
+        if !email.is_empty() && !is_valid_email_format(&email) {
+            self.show_toast(crate::i18n::tr("invalid_email", en));
+            return;
+        }
+        let cur_email = self
+            .profile
+            .as_ref()
+            .map(|u| u.email.trim().to_string())
+            .unwrap_or_default();
+        let email_verified = self.profile.as_ref().map_or(false, |u| u.email_verified);
+        let needs_reauth = email_verified && !email.eq_ignore_ascii_case(&cur_email);
+        let cur_pw = self.profile_email_password_input.clone();
+        if needs_reauth && cur_pw.is_empty() {
+            self.show_toast(if en {
+                "Enter your current password to change or remove a verified email."
+            } else {
+                "Masukkan kata sandi saat ini untuk mengubah atau menghapus email terverifikasi."
+            });
+            return;
+        }
+        if needs_reauth {
+            self.profile_email_password_input.clear();
+        }
         let gen = self.account_gen.load(Ordering::SeqCst);
         let acct_id = self.account_id.clone();
-        let en = self.is_english();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
-            match cli.update_me_profile(Some(&disp), Some(&bio), None).await {
-                Ok(user) => {
+            match cli
+                .update_me_profile_with_password(
+                    Some(&disp),
+                    Some(&bio),
+                    Some(&email),
+                    if needs_reauth {
+                        Some(cur_pw.as_str())
+                    } else {
+                        None
+                    },
+                )
+                .await
+            {
+                Ok(res) => {
+                    let toast = if res.verification_sent && !res.pending_email.is_empty() {
+                        if en {
+                            format!("Verification code sent to {}.", res.pending_email)
+                        } else {
+                            format!("Kode verifikasi dikirim ke {}.", res.pending_email)
+                        }
+                    } else if en {
+                        "Profile updated.".into()
+                    } else {
+                        "Profil diperbarui.".into()
+                    };
                     let _ = tx.send(BgEvent::ProfileUpdated {
                         gen,
                         account_id: acct_id,
-                        user,
+                        user: res.user,
                         avatar_change: None,
                         from_avatar_action: false,
-                        toast: if en {
-                            "Profile updated.".into()
-                        } else {
-                            "Profil diperbarui.".into()
-                        },
+                        toast,
                     });
                 }
                 Err(e) => {
@@ -3752,16 +3911,222 @@ impl BanksalApp {
         });
     }
 
+    pub fn send_email_verification(&mut self, email_override: Option<String>) {
+        if self.email_otp_busy {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        let target = email_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref em) = target {
+            if !is_valid_email_format(em) {
+                self.show_toast(crate::i18n::tr("invalid_email", en));
+                return;
+            }
+        }
+        self.email_otp_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.request_email_bind(target.as_deref()).await {
+                Ok(res) => {
+                    let msg = if en {
+                        format!("Verification code sent to {}.", res.pending_email)
+                    } else {
+                        format!("Kode verifikasi dikirim ke {}.", res.pending_email)
+                    };
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: Some(res.user),
+                        clear_otp: false,
+                        toast: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: None,
+                        clear_otp: false,
+                        toast: if en {
+                            format!("Failed to send code: {e}")
+                        } else {
+                            format!("Gagal mengirim kode: {e}")
+                        },
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn confirm_pending_email(&mut self) {
+        if self.email_otp_busy {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        let code = self.profile_email_otp_input.trim().to_string();
+        if code.len() != 6 {
+            self.show_toast(if en {
+                "Enter the 6-digit verification code."
+            } else {
+                "Masukkan kode verifikasi 6 digit."
+            });
+            return;
+        }
+        self.email_otp_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.confirm_email_bind(&code).await {
+                Ok(user) => {
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: Some(user),
+                        clear_otp: true,
+                        toast: if en {
+                            "Email verified successfully.".into()
+                        } else {
+                            "Email berhasil diverifikasi.".into()
+                        },
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: None,
+                        clear_otp: false,
+                        toast: if en {
+                            format!("Verification failed: {e}")
+                        } else {
+                            format!("Verifikasi gagal: {e}")
+                        },
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn cancel_pending_email(&mut self) {
+        if self.email_otp_busy {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        self.email_otp_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.cancel_pending_email().await {
+                Ok(user) => {
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: Some(user),
+                        clear_otp: true,
+                        toast: if en {
+                            "Pending email canceled.".into()
+                        } else {
+                            "Perubahan email dibatalkan.".into()
+                        },
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::EmailOtpActionDone {
+                        gen,
+                        account_id: acct_id,
+                        user: None,
+                        clear_otp: false,
+                        toast: format!("{e}"),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn send_password_change_code(&mut self) {
+        if self.password_code_busy {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        self.password_code_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.request_password_change_code().await {
+                Ok(res) => {
+                    let msg = if en {
+                        format!("Confirmation code sent to {}.", res.email_masked)
+                    } else {
+                        format!("Kode konfirmasi dikirim ke {}.", res.email_masked)
+                    };
+                    let _ = tx.send(BgEvent::PasswordCodeSent {
+                        gen,
+                        masked_email: Some(res.email_masked),
+                        toast: msg,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::PasswordCodeSent {
+                        gen,
+                        masked_email: None,
+                        toast: if en {
+                            format!("Failed to send code: {e}")
+                        } else {
+                            format!("Gagal mengirim kode: {e}")
+                        },
+                    });
+                }
+            }
+        });
+    }
+
     pub fn submit_password_change(&mut self) {
         let Some(cli) = self.client.clone() else {
             return;
         };
-        if self.password_new_input.len() < 6 {
-            self.show_toast("Kata sandi baru minimal 6 karakter.");
+        let en = self.is_english();
+        if self.password_new_input.chars().count() < 8 {
+            self.show_toast(if en {
+                "New password must be at least 8 characters."
+            } else {
+                "Kata sandi baru minimal 8 karakter."
+            });
             return;
         }
         if self.password_new_input != self.password_confirm_input {
-            self.show_toast("Konfirmasi kata sandi tidak cocok.");
+            self.show_toast(if en {
+                "Password confirmation does not match."
+            } else {
+                "Konfirmasi kata sandi tidak cocok."
+            });
+            return;
+        }
+        let needs_otp = self.profile.as_ref().map_or(false, |u| u.email_verified);
+        let otp = self.password_otp_input.trim().to_string();
+        if needs_otp && otp.len() != 6 {
+            self.show_toast(if en {
+                "Enter the 6-digit code sent to your email."
+            } else {
+                "Masukkan kode konfirmasi 6 digit dari email Anda."
+            });
             return;
         }
         let cur = self.password_current_input.clone();
@@ -3769,20 +4134,194 @@ impl BanksalApp {
         self.password_current_input.clear();
         self.password_new_input.clear();
         self.password_confirm_input.clear();
+        self.password_otp_input.clear();
+        self.password_otp_sent_to.clear();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
         let tx = self.bg_tx.clone();
+        let code_opt = if needs_otp { Some(otp) } else { None };
         self.rt.spawn(async move {
-            match cli.change_password(&cur, &next).await {
+            match cli
+                .change_password_with_code(&cur, &next, code_opt.as_deref())
+                .await
+            {
                 Ok(()) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast("Kata sandi berhasil diganti.".into()));
+                        let _ = tx.send(BgEvent::Toast(if en {
+                            "Password updated successfully.".into()
+                        } else {
+                            "Kata sandi berhasil diganti.".into()
+                        }));
                     }
                 }
                 Err(e) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast(format!("Gagal mengganti kata sandi: {e}")));
+                        let _ = tx.send(BgEvent::Toast(if en {
+                            format!("Failed to update password: {e}")
+                        } else {
+                            format!("Gagal mengganti kata sandi: {e}")
+                        }));
                     }
+                }
+            }
+        });
+    }
+
+    pub fn cancel_password_reset(&mut self) {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.reset_busy = false;
+        self.login_reset_mode.clear();
+        self.reset_code_input.clear();
+        self.reset_new_password_input.clear();
+        self.reset_confirm_password_input.clear();
+        self.reset_info.clear();
+        self.reset_error.clear();
+    }
+
+    pub fn restart_password_reset(&mut self) {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.reset_busy = false;
+        self.login_reset_mode = "request".into();
+        self.reset_code_input.clear();
+        self.reset_new_password_input.clear();
+        self.reset_confirm_password_input.clear();
+        self.reset_info.clear();
+        self.reset_error.clear();
+    }
+
+    pub fn submit_password_reset_request(&mut self) {
+        if self.reset_busy {
+            return;
+        }
+        let en = self.is_english();
+        let server = self.login_server_input.trim().to_string();
+        let email = self.reset_email_input.trim().to_string();
+        if server.is_empty() {
+            self.reset_error = if en {
+                "Server URL is required.".into()
+            } else {
+                "Alamat server wajib diisi.".into()
+            };
+            return;
+        }
+        if !is_valid_email_format(&email) {
+            self.reset_error = crate::i18n::tr("invalid_email", en).into();
+            return;
+        }
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        let gen = self.reset_gen;
+        self.reset_busy = true;
+        self.reset_error.clear();
+        self.reset_info.clear();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = async {
+                let cli = BanksalClient::new(&server, None).map_err(|e| format!("{e}"))?;
+                let r = cli.request_password_reset(&email).await.map_err(|e| format!("{e}"))?;
+                Ok::<String, String>(r.message)
+            }
+            .await;
+            match res {
+                Ok(msg) => {
+                    let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
+                        ok: true,
+                        next_mode: "confirm",
+                        info: if msg.is_empty() {
+                            if en {
+                                "If the email is registered and verified, a reset code has been sent.".into()
+                            } else {
+                                "Jika email terdaftar dan terverifikasi, kode reset telah dikirim.".into()
+                            }
+                        } else {
+                            msg
+                        },
+                        error: String::new(),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
+                        ok: false,
+                        next_mode: "request",
+                        info: String::new(),
+                        error: e,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn submit_password_reset_confirm(&mut self) {
+        if self.reset_busy {
+            return;
+        }
+        let en = self.is_english();
+        let server = self.login_server_input.trim().to_string();
+        let email = self.reset_email_input.trim().to_string();
+        let code = self.reset_code_input.trim().to_string();
+        let new_pw = self.reset_new_password_input.clone();
+        let cfm = self.reset_confirm_password_input.clone();
+        if code.len() != 6 {
+            self.reset_error = if en {
+                "Enter the 6-digit reset code.".into()
+            } else {
+                "Masukkan kode reset 6 digit.".into()
+            };
+            return;
+        }
+        if new_pw.chars().count() < 8 {
+            self.reset_error = if en {
+                "New password must be at least 8 characters.".into()
+            } else {
+                "Kata sandi baru minimal 8 karakter.".into()
+            };
+            return;
+        }
+        if new_pw != cfm {
+            self.reset_error = if en {
+                "Password confirmation does not match.".into()
+            } else {
+                "Konfirmasi kata sandi tidak cocok.".into()
+            };
+            return;
+        }
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        let gen = self.reset_gen;
+        self.reset_busy = true;
+        self.reset_error.clear();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let res = async {
+                let cli = BanksalClient::new(&server, None).map_err(|e| format!("{e}"))?;
+                cli.confirm_password_reset(&email, &code, &new_pw)
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                Ok::<(), String>(())
+            }
+            .await;
+            match res {
+                Ok(()) => {
+                    let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
+                        ok: true,
+                        next_mode: "",
+                        info: if en {
+                            "Password reset. Please sign in with your new password.".into()
+                        } else {
+                            "Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.".into()
+                        },
+                        error: String::new(),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
+                        ok: false,
+                        next_mode: "confirm",
+                        info: String::new(),
+                        error: e,
+                    });
                 }
             }
         });
@@ -4029,9 +4568,12 @@ impl BanksalApp {
                 field,
                 ActiveInput::LoginPassword
                     | ActiveInput::LoginToken
+                    | ActiveInput::ProfileEmailPassword
                     | ActiveInput::PasswordCurrent
                     | ActiveInput::PasswordNew
                     | ActiveInput::PasswordConfirm
+                    | ActiveInput::ResetNewPassword
+                    | ActiveInput::ResetConfirmPassword
             );
             let char_len = self.input_value(field).chars().count();
             if self.input_cursor > char_len {
@@ -4250,9 +4792,17 @@ impl BanksalApp {
             ActiveInput::LoginToken => &self.login_token_input,
             ActiveInput::ProfileDisplay => &self.profile_display_input,
             ActiveInput::ProfileBio => &self.profile_bio_input,
+            ActiveInput::ProfileEmail => &self.profile_email_input,
+            ActiveInput::ProfileEmailPassword => &self.profile_email_password_input,
+            ActiveInput::ProfileEmailOtp => &self.profile_email_otp_input,
             ActiveInput::PasswordCurrent => &self.password_current_input,
             ActiveInput::PasswordNew => &self.password_new_input,
             ActiveInput::PasswordConfirm => &self.password_confirm_input,
+            ActiveInput::PasswordOtp => &self.password_otp_input,
+            ActiveInput::ResetEmail => &self.reset_email_input,
+            ActiveInput::ResetCode => &self.reset_code_input,
+            ActiveInput::ResetNewPassword => &self.reset_new_password_input,
+            ActiveInput::ResetConfirmPassword => &self.reset_confirm_password_input,
             ActiveInput::TurntableScaleInput => &self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &self.lyric_glow_str,
@@ -4295,9 +4845,17 @@ impl BanksalApp {
             ActiveInput::LoginToken => &mut self.login_token_input,
             ActiveInput::ProfileDisplay => &mut self.profile_display_input,
             ActiveInput::ProfileBio => &mut self.profile_bio_input,
+            ActiveInput::ProfileEmail => &mut self.profile_email_input,
+            ActiveInput::ProfileEmailPassword => &mut self.profile_email_password_input,
+            ActiveInput::ProfileEmailOtp => &mut self.profile_email_otp_input,
             ActiveInput::PasswordCurrent => &mut self.password_current_input,
             ActiveInput::PasswordNew => &mut self.password_new_input,
             ActiveInput::PasswordConfirm => &mut self.password_confirm_input,
+            ActiveInput::PasswordOtp => &mut self.password_otp_input,
+            ActiveInput::ResetEmail => &mut self.reset_email_input,
+            ActiveInput::ResetCode => &mut self.reset_code_input,
+            ActiveInput::ResetNewPassword => &mut self.reset_new_password_input,
+            ActiveInput::ResetConfirmPassword => &mut self.reset_confirm_password_input,
             ActiveInput::TurntableScaleInput => &mut self.turntable_scale_str,
             ActiveInput::PlayerTextScaleInput => &mut self.player_text_scale_str,
             ActiveInput::LyricGlowInput => &mut self.lyric_glow_str,
@@ -4526,7 +5084,11 @@ impl BanksalApp {
         let prev_status = self.snap.status;
         let prev_pos = self.snap.position_ms;
         self.snap = self.audio.snapshot();
-        if self.snap.status != prev_status || self.snap.position_ms / 250 != prev_pos / 250 {
+        let spinner_visible = self.route != Route::Login && self.current_track().is_some();
+        if self.snap.status != prev_status
+            || (spinner_visible && self.snap.status == PlaybackStatus::Loading)
+            || self.snap.position_ms / 250 != prev_pos / 250
+        {
             dirty = true;
         }
 
@@ -5043,6 +5605,7 @@ impl BanksalApp {
                     self.user_can_download = user.can_download;
                     self.profile_display_input = user.display.clone();
                     self.profile_bio_input = user.bio.clone();
+                    self.profile_email_input = user.email.clone();
                     self.profile = Some(user);
                 }
                 if current_avatar_gen(&self.avatar_mutation_gens, &account_id) == avatar_gen {
@@ -5306,6 +5869,7 @@ impl BanksalApp {
                 }
                 self.profile_display_input = user.display.clone();
                 self.profile_bio_input = user.bio.clone();
+                self.profile_email_input = user.email.clone();
                 self.profile = Some(user);
                 if let Some(change) = avatar_change {
                     match change {
@@ -5325,6 +5889,62 @@ impl BanksalApp {
                 if self.account_gen.load(Ordering::SeqCst) == gen {
                     self.avatar_busy = false;
                     self.show_toast(toast);
+                }
+            }
+            BgEvent::EmailOtpActionDone {
+                gen,
+                account_id,
+                user,
+                clear_otp,
+                toast,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                self.email_otp_busy = false;
+                if clear_otp {
+                    self.profile_email_otp_input.clear();
+                }
+                if let Some(u) = user {
+                    self.profile_email_input = u.email.clone();
+                    self.profile = Some(u);
+                }
+                self.show_toast(toast);
+            }
+            BgEvent::PasswordCodeSent {
+                gen,
+                masked_email,
+                toast,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) == gen {
+                    self.password_code_busy = false;
+                    if let Some(m) = masked_email {
+                        self.password_otp_sent_to = m;
+                    }
+                    self.show_toast(toast);
+                }
+            }
+            BgEvent::PasswordResetResult {
+                gen,
+                ok,
+                next_mode,
+                info,
+                error,
+            } => {
+                if gen != self.reset_gen {
+                    return;
+                }
+                self.reset_busy = false;
+                self.login_reset_mode = next_mode.to_string();
+                self.reset_info = info.clone();
+                self.reset_error = error;
+                if ok && next_mode.is_empty() {
+                    self.reset_code_input.clear();
+                    self.reset_new_password_input.clear();
+                    self.reset_confirm_password_input.clear();
+                    self.login_password_input.clear();
+                    self.login_error.clear();
+                    self.show_toast(info);
                 }
             }
             BgEvent::Toast(msg) => self.show_toast(msg),
@@ -6394,6 +7014,23 @@ fn word_left_idx(s: &str, cursor: usize) -> usize {
     i
 }
 
+fn is_valid_email_format(email: &str) -> bool {
+    if email.len() > 160 || email.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.starts_with('-')
+        && !domain.ends_with('-')
+}
+
 fn word_right_idx(s: &str, cursor: usize) -> usize {
     let chars: Vec<char> = s.chars().collect();
     let mut i = cursor.min(chars.len());
@@ -6404,6 +7041,36 @@ fn word_right_idx(s: &str, cursor: usize) -> usize {
         i += 1;
     }
     i
+}
+
+pub(crate) fn classify_download(
+    scope: &str,
+    visibility: &str,
+    deny_reason: &str,
+    download_allowed: bool,
+    is_own: bool,
+    user_can_download: bool,
+) -> DownloadDenial {
+    if scope == "local" {
+        return DownloadDenial::Local;
+    }
+    if is_own {
+        return DownloadDenial::Allowed;
+    }
+    let reason = deny_reason.trim().to_ascii_lowercase();
+    let vis = visibility.trim().to_ascii_lowercase();
+    // Kebijakan pemilik lagu diprioritaskan di atas tier akun karena upgrade
+    // tier pun tetap tidak membuka unduhan untuk track stream-only milik orang lain.
+    if reason == "owner_stream_only" || vis == "public_stream" {
+        return DownloadDenial::OwnerStreamOnly;
+    }
+    if reason == "tier_upgrade_required" || !user_can_download {
+        return DownloadDenial::TierUpgradeRequired;
+    }
+    if !download_allowed {
+        return DownloadDenial::OwnerStreamOnly;
+    }
+    DownloadDenial::Allowed
 }
 
 #[cfg(test)]
@@ -6532,5 +7199,50 @@ mod stats_chart_tests {
         assert_eq!(find("2026-11").listen_ms, 3_540_000);
         assert_eq!(find("2026-11").hires_listen_ms, 0);
         assert_eq!(find("2026-12").plays, 0);
+    }
+
+    #[test]
+    fn email_format_validation_rules() {
+        assert!(is_valid_email_format("user@banksal.my.id"));
+        assert!(is_valid_email_format("a.b+tag@example.co.id"));
+        assert!(!is_valid_email_format(""));
+        assert!(!is_valid_email_format("user@localhost"));
+        assert!(!is_valid_email_format("user@.example.com"));
+        assert!(!is_valid_email_format("user@example.com."));
+        assert!(!is_valid_email_format("user @example.com"));
+        assert!(!is_valid_email_format("user@a@b.com"));
+        assert!(!is_valid_email_format("user\n@example.com"));
+    }
+
+    #[test]
+    fn download_denial_precedence() {
+        assert_eq!(
+            classify_download("local", "", "", false, false, false),
+            DownloadDenial::Local
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, true, false),
+            DownloadDenial::Allowed
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, false, false),
+            DownloadDenial::OwnerStreamOnly
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, false, true),
+            DownloadDenial::OwnerStreamOnly
+        );
+        assert_eq!(
+            classify_download("global", "", "tier_upgrade_required", false, false, false),
+            DownloadDenial::TierUpgradeRequired
+        );
+        assert_eq!(
+            classify_download("global", "", "", true, false, false),
+            DownloadDenial::TierUpgradeRequired
+        );
+        assert_eq!(
+            classify_download("global", "", "", true, false, true),
+            DownloadDenial::Allowed
+        );
     }
 }

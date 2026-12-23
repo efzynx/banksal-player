@@ -36,6 +36,10 @@ pub struct UserInfo {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
+    pub email_verified: bool,
+    #[serde(default)]
+    pub pending_email: String,
+    #[serde(default)]
     pub avatar_url: String,
     #[serde(default)]
     pub role: String,
@@ -62,6 +66,52 @@ pub struct ProfileResponse {
     pub user: UserInfo,
 }
 
+/// Respons `PATCH /api/v1/me/profile` termasuk penanda verifikasi email tertunda.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ProfileUpdateResponse {
+    #[serde(default)]
+    pub user: UserInfo,
+    #[serde(default)]
+    pub verification_sent: bool,
+    #[serde(default)]
+    pub pending_email: String,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// Respons `POST /api/v1/me/email/request`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct EmailRequestResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub pending_email: String,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub user: UserInfo,
+}
+
+/// Respons `POST /api/v1/me/password/code`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct PasswordCodeResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub email_masked: String,
+}
+
+/// Respons `POST /api/v1/password-reset/request`.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct PasswordResetRequestResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
 /// Hasil pembaruan visibilitas banyak track Vault (`PATCH /api/v1/me/vault/visibility`).
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct VaultVisibilityUpdateResponse {
@@ -81,6 +131,8 @@ pub struct ApiServer {
     pub storage: String,
     #[serde(default)]
     pub dashboard: Option<String>,
+    #[serde(default)]
+    pub email_configured: bool,
 }
 
 /// Respons error standar JSON dari API BANKSAL.
@@ -195,6 +247,8 @@ pub struct PlayerTrack {
     pub visibility: String,
     #[serde(default = "default_true")]
     pub download_allowed: bool,
+    #[serde(default)]
+    pub download_deny_reason: String,
     #[serde(default)]
     pub owner_username: String,
     #[serde(default)]

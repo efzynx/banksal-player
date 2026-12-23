@@ -431,6 +431,49 @@ pub fn equalizer_bars(playing: bool, tick: u64, color: Hsla) -> Div {
         .child(div().w(px(2.5)).h(px(h3)).rounded(px(2.0)).bg(color))
 }
 
+/// Sudut rotasi spinner loading (radians) berbasis jam monotonik agar mulus di semua FPS.
+pub fn spinner_angle_rad() -> f32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f32();
+    (elapsed * std::f32::consts::TAU * 1.15) % std::f32::consts::TAU
+}
+
+/// Indikator loading melingkar berputar halus (GPU path arc) untuk Mini Player & Main Player.
+pub fn loading_spinner(size: f32, stroke: f32, color: Hsla) -> impl IntoElement {
+    let start_angle = spinner_angle_rad();
+    let r_f = (size - stroke) * 0.5;
+    let arc_span = std::f32::consts::PI * 1.48;
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds, _, window, _cx| {
+            let cx_pt = bounds.origin.x + bounds.size.width * 0.5;
+            let cy_pt = bounds.origin.y + bounds.size.height * 0.5;
+            let r = px(r_f);
+            paint_ring_arc(
+                window,
+                cx_pt,
+                cy_pt,
+                r,
+                0.0,
+                std::f32::consts::TAU,
+                px(stroke),
+                color.opacity(0.24),
+            );
+            paint_ring_arc(
+                window,
+                cx_pt,
+                cy_pt,
+                r,
+                start_angle,
+                start_angle + arc_span,
+                px(stroke),
+                color,
+            );
+        },
+    )
+    .size(px(size))
+}
+
 /// Kemajuan animasi kilau slide (sheen) berkala pada lencana TIER (siklus 5.5s, sweep 1.76s).
 pub fn tier_sheen_phase() -> Option<f32> {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -2834,13 +2877,14 @@ pub fn render_capsule_bar(
                         cx.notify();
                     }))
                     .child(if buffering {
-                        icon("refresh", px(19.0), p.on_primary)
+                        loading_spinner(20.0, 2.4, p.on_primary).into_any_element()
                     } else {
                         icon(
                             if playing { "pause" } else { "play" },
                             px(20.0),
                             p.on_primary,
                         )
+                        .into_any_element()
                     }),
             )
             .child(
@@ -3190,7 +3234,9 @@ pub fn render_track_row(
     let tick = app.tick_counter;
     let is_fav = app.favorite_ids.contains(&track.id);
     let is_cached = app.cached_ids.contains(&track.id);
-    let can_dl = app.is_download_permitted(track);
+    let dl_denial = app.download_denial(track);
+    let can_dl = dl_denial == crate::state::DownloadDenial::Allowed;
+    let is_tier_locked = dl_denial == crate::state::DownloadDenial::TierUpgradeRequired;
     let cover = app.request_cover(&track.cover_hash);
 
     let trk_fav = track.clone();
@@ -3326,7 +3372,10 @@ pub fn render_track_row(
                         .justify_center()
                         .cursor_pointer()
                         .when(can_dl || is_cached, |b| b.hover(|s| s.bg(p.highest)))
-                        .when(!can_dl && !is_cached, |b| b.opacity(0.35))
+                        .when(!can_dl && !is_cached, |b| {
+                            b.opacity(if is_tier_locked { 0.72 } else { 0.42 })
+                                .hover(|s| s.bg(p.highest).opacity(1.0))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !is_cached {
                                 this.enqueue_download(trk_dl.clone());
@@ -3338,11 +3387,19 @@ pub fn render_track_row(
                                 "offline_pin"
                             } else if can_dl {
                                 "download"
+                            } else if is_tier_locked {
+                                "crown"
                             } else {
                                 "lock"
                             },
                             px(15.0),
-                            if is_cached { p.vault } else { p.soft },
+                            if is_cached {
+                                p.vault
+                            } else if is_tier_locked {
+                                p.accent
+                            } else {
+                                p.soft
+                            },
                         )),
                 )
             })

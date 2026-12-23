@@ -545,7 +545,9 @@ fn render_browse_track_row(
     let tick = app.tick_counter;
     let is_fav = app.favorite_ids.contains(&track.id);
     let is_cached = app.cached_ids.contains(&track.id);
-    let can_dl = app.is_download_permitted(track);
+    let dl_denial = app.download_denial(track);
+    let can_dl = dl_denial == crate::state::DownloadDenial::Allowed;
+    let is_tier_locked = dl_denial == crate::state::DownloadDenial::TierUpgradeRequired;
     let cover = app.request_cover(&track.cover_hash);
 
     let trk_fav = track.clone();
@@ -687,7 +689,10 @@ fn render_browse_track_row(
                         .justify_center()
                         .cursor_pointer()
                         .when(can_dl || is_cached, |b| b.hover(|s| s.bg(p.highest)))
-                        .when(!can_dl && !is_cached, |b| b.opacity(0.35))
+                        .when(!can_dl && !is_cached, |b| {
+                            b.opacity(if is_tier_locked { 0.72 } else { 0.42 })
+                                .hover(|s| s.bg(p.highest).opacity(1.0))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !is_cached {
                                 this.enqueue_download(trk_dl.clone());
@@ -699,11 +704,19 @@ fn render_browse_track_row(
                                 "offline_pin"
                             } else if can_dl {
                                 "download"
+                            } else if is_tier_locked {
+                                "crown"
                             } else {
                                 "lock"
                             },
                             px(15.0),
-                            if is_cached { p.vault } else { p.soft },
+                            if is_cached {
+                                p.vault
+                            } else if is_tier_locked {
+                                p.accent
+                            } else {
+                                p.soft
+                            },
                         )),
                 )
             })
@@ -759,6 +772,10 @@ pub fn render_album_detail(
         && tracks
             .iter()
             .all(|t| !app.is_download_permitted(t) && !app.cached_ids.contains(&t.id));
+    let blocked_by_tier_only = all_blocked
+        && tracks
+            .iter()
+            .all(|t| app.download_denial(t) == crate::state::DownloadDenial::TierUpgradeRequired);
 
     let mut root = div()
         .id("album-detail-scroll")
@@ -937,7 +954,11 @@ pub fn render_album_detail(
                                     secondary_btn(
                                         "alb-dl-all",
                                         if all_blocked {
-                                            tr("stream_only", en).to_string()
+                                            if blocked_by_tier_only {
+                                                tr("dl_tier_upgrade_short", en).to_string()
+                                            } else {
+                                                tr("stream_only", en).to_string()
+                                            }
                                         } else if downloadable_count > 0 {
                                             format!("Offline ({downloadable_count})")
                                         } else {
@@ -947,8 +968,13 @@ pub fn render_album_detail(
                                         p,
                                         neu,
                                     )
-                                    .when(all_blocked, |b| b.opacity(0.45))
-                                    .when(!all_blocked && downloadable_count > 0, |b| {
+                                    .when(all_blocked, |b| {
+                                        b.opacity(if blocked_by_tier_only { 0.85 } else { 0.60 })
+                                            .when(blocked_by_tier_only, |el| {
+                                                el.border_color(p.accent_border).text_color(p.accent)
+                                            })
+                                    })
+                                    .when(all_blocked || downloadable_count > 0, |b| {
                                         b.on_click(cx.listener(move |this, _, _, cx| {
                                             this.enqueue_downloads(trks_dl.clone());
                                             cx.notify();

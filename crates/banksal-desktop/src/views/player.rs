@@ -111,7 +111,8 @@ pub fn render_player(
     let cover_mini = cover.clone();
     let is_fav = app.favorite_ids.contains(&track.id);
     let is_cached = app.cached_ids.contains(&track.id);
-    let can_dl = app.is_download_permitted(&track);
+    let dl_denial = app.download_denial(&track);
+    let can_dl = dl_denial == crate::state::DownloadDenial::Allowed;
     let cur_num = app
         .queue_index
         .map(|i| format!("{}.", i + 1))
@@ -837,13 +838,15 @@ pub fn render_player(
                             cx.notify();
                         }))
                         .child(if buffering {
-                            icon("refresh", px(23.0), p.on_primary)
+                            crate::components::loading_spinner(24.0, 2.8, p.on_primary)
+                                .into_any_element()
                         } else {
                             icon(
                                 if playing { "pause" } else { "play" },
                                 px(25.0),
                                 p.on_primary,
                             )
+                            .into_any_element()
                         }),
                 )
                 .child(
@@ -1012,6 +1015,27 @@ pub fn render_player(
                     } else {
                         this.enqueue_download(trk_dl2.clone());
                     }
+                    cx.notify();
+                })),
+            );
+        } else if track.scope != "local" {
+            let is_tier = dl_denial == crate::state::DownloadDenial::TierUpgradeRequired;
+            let locked_lbl = if is_tier {
+                tr("dl_tier_upgrade_short", en)
+            } else {
+                tr("dl_owner_stream_only_short", en)
+            };
+            menu = menu.child(
+                action_menu_item(
+                    "pact-dl-locked",
+                    if is_tier { "crown" } else { "lock" },
+                    locked_lbl,
+                    if is_tier { p.accent } else { p.soft },
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.player_actions_open = false;
+                    this.enqueue_download(trk_dl2.clone());
                     cx.notify();
                 })),
             );

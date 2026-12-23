@@ -1779,6 +1779,187 @@ fn render_liner_edit(
                             ),
                             p,
                         ))
+                        .child({
+                            let email_verified =
+                                app.profile.as_ref().map_or(false, |u| u.email_verified);
+                            let cur_email = app
+                                .profile
+                                .as_ref()
+                                .map(|u| u.email.clone())
+                                .unwrap_or_default();
+                            let pending_email = app
+                                .profile
+                                .as_ref()
+                                .map(|u| u.pending_email.clone())
+                                .unwrap_or_default();
+                            let badge = if !pending_email.is_empty() {
+                                Some((tr("email_pending_badge", en), p.accent.opacity(0.16), p.accent))
+                            } else if email_verified {
+                                Some((tr("email_verified_badge", en), p.vault.opacity(0.16), p.vault))
+                            } else if !cur_email.is_empty() {
+                                Some((tr("email_unverified_badge", en), p.accent.opacity(0.16), p.accent))
+                            } else {
+                                None
+                            };
+
+                            let mut col = div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.soft)
+                                                .child(tr("email_label", en)),
+                                        )
+                                        .when_some(badge, |el, (lbl, bg, fg)| {
+                                            el.child(
+                                                div()
+                                                    .px(px(8.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(bg)
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(fg)
+                                                    .child(lbl),
+                                            )
+                                        }),
+                                )
+                                .child(text_input_box(
+                                    app,
+                                    "prof-email-in",
+                                    ActiveInput::ProfileEmail,
+                                    tr("email_placeholder", en),
+                                    false,
+                                    p,
+                                    neu,
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.placeholder)
+                                        .child(tr("email_hint", en)),
+                                );
+
+                            if email_verified
+                                && !app
+                                    .profile_email_input
+                                    .trim()
+                                    .eq_ignore_ascii_case(cur_email.trim())
+                            {
+                                col = col.child(form_field(
+                                    tr("current_password", en),
+                                    text_input_box(
+                                        app,
+                                        "prof-email-pw-in",
+                                        ActiveInput::ProfileEmailPassword,
+                                        tr("current_password", en),
+                                        true,
+                                        p,
+                                        neu,
+                                        cx,
+                                    ),
+                                    p,
+                                ));
+                            }
+
+                            if !pending_email.is_empty() {
+                                let pe_resend = pending_email.clone();
+                                col = col.child(
+                                    recessed_box(p, neu)
+                                        .p(px(12.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(p.soft)
+                                                .child(if en {
+                                                    format!("Enter the 6-digit code sent to {pending_email}:")
+                                                } else {
+                                                    format!("Masukkan kode 6 digit yang dikirim ke {pending_email}:")
+                                                }),
+                                        )
+                                        .child(text_input_box(
+                                            app,
+                                            "prof-email-otp-in",
+                                            ActiveInput::ProfileEmailOtp,
+                                            tr("otp_placeholder", en),
+                                            false,
+                                            p,
+                                            neu,
+                                            cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    primary_btn(
+                                                        "prof-email-otp-confirm",
+                                                        tr("verify_code_btn", en),
+                                                        p,
+                                                        neu,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.confirm_pending_email();
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    secondary_btn_sm(
+                                                        "prof-email-otp-resend",
+                                                        tr("resend_code", en),
+                                                        p,
+                                                        neu,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.send_email_verification(Some(pe_resend.clone()));
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    secondary_btn_sm(
+                                                        "prof-email-otp-cancel",
+                                                        tr("cancel_pending_email", en),
+                                                        p,
+                                                        neu,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cancel_pending_email();
+                                                        cx.notify();
+                                                    })),
+                                                ),
+                                        ),
+                                );
+                            } else if !cur_email.is_empty() && !email_verified {
+                                let ce_verify = cur_email.clone();
+                                col = col.child(
+                                    secondary_btn_sm(
+                                        "prof-email-verify-btn",
+                                        tr("send_verify_code", en),
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.send_email_verification(Some(ce_verify.clone()));
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            col
+                        })
                         .child(
                             primary_btn("prof-save-btn", tr("save_profile", en), p, neu).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1843,6 +2024,67 @@ fn render_liner_edit(
                             ),
                             p,
                         ))
+                        .when(app.profile.as_ref().map_or(false, |u| u.email_verified), |el| {
+                            let sent_to = app.password_otp_sent_to.clone();
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.soft)
+                                                    .child(tr("pw_otp_label", en)),
+                                            )
+                                            .child(
+                                                secondary_btn_sm(
+                                                    "pw-send-code-btn",
+                                                    if app.password_code_busy {
+                                                        "..."
+                                                    } else {
+                                                        tr("send_pw_code", en)
+                                                    },
+                                                    p,
+                                                    neu,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.send_password_change_code();
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                                    .child(text_input_box(
+                                        app,
+                                        "pw-otp-in",
+                                        ActiveInput::PasswordOtp,
+                                        tr("otp_placeholder", en),
+                                        false,
+                                        p,
+                                        neu,
+                                        cx,
+                                    ))
+                                    .when(!sent_to.is_empty(), |el2| {
+                                        el2.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(p.placeholder)
+                                                .child(if en {
+                                                    format!("Code sent to {sent_to} (valid 10 min).")
+                                                } else {
+                                                    format!("Kode terkirim ke {sent_to} (berlaku 10 menit).")
+                                                }),
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             primary_btn("pw-save-btn", tr("update_password", en), p, neu).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1877,6 +2119,31 @@ fn metric_col(val: String, label: &'static str, color: gpui::Hsla, p: &Palette) 
                 .text_color(p.soft)
                 .child(label),
         )
+}
+
+fn secondary_btn_sm(
+    id: &'static str,
+    label: &'static str,
+    p: &Palette,
+    neu: bool,
+) -> gpui::Stateful<Div> {
+    let mut b = div()
+        .id(id)
+        .px(px(11.0))
+        .py(px(6.0))
+        .rounded(px(9.0))
+        .bg(p.base)
+        .border_1()
+        .border_color(p.border)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.high));
+    if neu {
+        b = b.shadow(p.neu_raised(px(3.0)));
+    }
+    b.child(label)
 }
 
 fn form_field(label: &'static str, input: gpui::Stateful<Div>, p: &Palette) -> Div {
