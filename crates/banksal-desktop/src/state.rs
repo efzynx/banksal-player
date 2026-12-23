@@ -127,6 +127,7 @@ pub enum ActiveInput {
     ProfileDisplay,
     ProfileBio,
     ProfileEmail,
+    ProfileEmailPassword,
     ProfileEmailOtp,
     PasswordCurrent,
     PasswordNew,
@@ -297,6 +298,7 @@ pub enum BgEvent {
         toast: String,
     },
     PasswordResetResult {
+        gen: u64,
         ok: bool,
         next_mode: &'static str,
         info: String,
@@ -507,6 +509,7 @@ pub struct BanksalApp {
     pub profile_display_input: String,
     pub profile_bio_input: String,
     pub profile_email_input: String,
+    pub profile_email_password_input: String,
     pub profile_email_otp_input: String,
     pub email_otp_busy: bool,
     pub password_current_input: String,
@@ -522,6 +525,7 @@ pub struct BanksalApp {
     pub reset_new_password_input: String,
     pub reset_confirm_password_input: String,
     pub reset_busy: bool,
+    pub reset_gen: u64,
     pub reset_info: String,
     pub reset_error: String,
     pub login_is_add_account: bool,
@@ -870,6 +874,7 @@ impl BanksalApp {
             profile_display_input: String::new(),
             profile_bio_input: String::new(),
             profile_email_input: String::new(),
+            profile_email_password_input: String::new(),
             profile_email_otp_input: String::new(),
             email_otp_busy: false,
             password_current_input: String::new(),
@@ -885,6 +890,7 @@ impl BanksalApp {
             reset_new_password_input: String::new(),
             reset_confirm_password_input: String::new(),
             reset_busy: false,
+            reset_gen: 0,
             reset_info: String::new(),
             reset_error: String::new(),
             login_is_add_account: false,
@@ -1682,11 +1688,13 @@ impl BanksalApp {
         self.profile_display_input.clear();
         self.profile_bio_input.clear();
         self.profile_email_input.clear();
+        self.profile_email_password_input.clear();
         self.profile_email_otp_input.clear();
         self.email_otp_busy = false;
         self.password_otp_input.clear();
         self.password_otp_sent_to.clear();
         self.password_code_busy = false;
+        self.cancel_password_reset();
         self.profile_stats = None;
         self.stats_from_history_fallback = false;
         self.stats_capped = false;
@@ -2758,28 +2766,14 @@ impl BanksalApp {
     }
 
     pub fn download_denial(&self, track: &PlayerTrack) -> DownloadDenial {
-        if track.scope == "local" {
-            return DownloadDenial::Local;
-        }
-        // Pemilik Vault selalu boleh mengunduh track miliknya sendiri,
-        // termasuk saat visibilitas diset ke public_stream.
-        if self.is_own_vault_track(track) {
-            return DownloadDenial::Allowed;
-        }
-        let reason = track.download_deny_reason.trim().to_ascii_lowercase();
-        let vis = track.visibility.trim().to_ascii_lowercase();
-        // Kebijakan pemilik lagu diprioritaskan di atas tier akun karena upgrade
-        // tier pun tetap tidak membuka unduhan untuk track stream-only milik orang lain.
-        if reason == "owner_stream_only" || vis == "public_stream" {
-            return DownloadDenial::OwnerStreamOnly;
-        }
-        if reason == "tier_upgrade_required" || !self.user_can_download {
-            return DownloadDenial::TierUpgradeRequired;
-        }
-        if !track.download_allowed {
-            return DownloadDenial::OwnerStreamOnly;
-        }
-        DownloadDenial::Allowed
+        classify_download(
+            &track.scope,
+            &track.visibility,
+            &track.download_deny_reason,
+            track.download_allowed,
+            self.is_own_vault_track(track),
+            self.user_can_download,
+        )
     }
 
     pub fn download_denial_message(&self, denial: DownloadDenial) -> &'static str {
@@ -3849,12 +3843,40 @@ impl BanksalApp {
             self.show_toast(crate::i18n::tr("invalid_email", en));
             return;
         }
+        let cur_email = self
+            .profile
+            .as_ref()
+            .map(|u| u.email.trim().to_string())
+            .unwrap_or_default();
+        let email_verified = self.profile.as_ref().map_or(false, |u| u.email_verified);
+        let needs_reauth = email_verified && !email.eq_ignore_ascii_case(&cur_email);
+        let cur_pw = self.profile_email_password_input.clone();
+        if needs_reauth && cur_pw.is_empty() {
+            self.show_toast(if en {
+                "Enter your current password to change or remove a verified email."
+            } else {
+                "Masukkan kata sandi saat ini untuk mengubah atau menghapus email terverifikasi."
+            });
+            return;
+        }
+        if needs_reauth {
+            self.profile_email_password_input.clear();
+        }
         let gen = self.account_gen.load(Ordering::SeqCst);
         let acct_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             match cli
-                .update_me_profile_detailed(Some(&disp), Some(&bio), Some(&email))
+                .update_me_profile_with_password(
+                    Some(&disp),
+                    Some(&bio),
+                    Some(&email),
+                    if needs_reauth {
+                        Some(cur_pw.as_str())
+                    } else {
+                        None
+                    },
+                )
                 .await
             {
                 Ok(res) => {
@@ -4113,6 +4135,7 @@ impl BanksalApp {
         self.password_new_input.clear();
         self.password_confirm_input.clear();
         self.password_otp_input.clear();
+        self.password_otp_sent_to.clear();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
         let tx = self.bg_tx.clone();
@@ -4144,6 +4167,28 @@ impl BanksalApp {
         });
     }
 
+    pub fn cancel_password_reset(&mut self) {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.reset_busy = false;
+        self.login_reset_mode.clear();
+        self.reset_code_input.clear();
+        self.reset_new_password_input.clear();
+        self.reset_confirm_password_input.clear();
+        self.reset_info.clear();
+        self.reset_error.clear();
+    }
+
+    pub fn restart_password_reset(&mut self) {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.reset_busy = false;
+        self.login_reset_mode = "request".into();
+        self.reset_code_input.clear();
+        self.reset_new_password_input.clear();
+        self.reset_confirm_password_input.clear();
+        self.reset_info.clear();
+        self.reset_error.clear();
+    }
+
     pub fn submit_password_reset_request(&mut self) {
         if self.reset_busy {
             return;
@@ -4163,6 +4208,8 @@ impl BanksalApp {
             self.reset_error = crate::i18n::tr("invalid_email", en).into();
             return;
         }
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        let gen = self.reset_gen;
         self.reset_busy = true;
         self.reset_error.clear();
         self.reset_info.clear();
@@ -4177,6 +4224,7 @@ impl BanksalApp {
             match res {
                 Ok(msg) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
                         ok: true,
                         next_mode: "confirm",
                         info: if msg.is_empty() {
@@ -4193,6 +4241,7 @@ impl BanksalApp {
                 }
                 Err(e) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
                         ok: false,
                         next_mode: "request",
                         info: String::new(),
@@ -4237,6 +4286,8 @@ impl BanksalApp {
             };
             return;
         }
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        let gen = self.reset_gen;
         self.reset_busy = true;
         self.reset_error.clear();
         let tx = self.bg_tx.clone();
@@ -4252,6 +4303,7 @@ impl BanksalApp {
             match res {
                 Ok(()) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
                         ok: true,
                         next_mode: "",
                         info: if en {
@@ -4264,6 +4316,7 @@ impl BanksalApp {
                 }
                 Err(e) => {
                     let _ = tx.send(BgEvent::PasswordResetResult {
+                        gen,
                         ok: false,
                         next_mode: "confirm",
                         info: String::new(),
@@ -4515,6 +4568,7 @@ impl BanksalApp {
                 field,
                 ActiveInput::LoginPassword
                     | ActiveInput::LoginToken
+                    | ActiveInput::ProfileEmailPassword
                     | ActiveInput::PasswordCurrent
                     | ActiveInput::PasswordNew
                     | ActiveInput::PasswordConfirm
@@ -4739,6 +4793,7 @@ impl BanksalApp {
             ActiveInput::ProfileDisplay => &self.profile_display_input,
             ActiveInput::ProfileBio => &self.profile_bio_input,
             ActiveInput::ProfileEmail => &self.profile_email_input,
+            ActiveInput::ProfileEmailPassword => &self.profile_email_password_input,
             ActiveInput::ProfileEmailOtp => &self.profile_email_otp_input,
             ActiveInput::PasswordCurrent => &self.password_current_input,
             ActiveInput::PasswordNew => &self.password_new_input,
@@ -4791,6 +4846,7 @@ impl BanksalApp {
             ActiveInput::ProfileDisplay => &mut self.profile_display_input,
             ActiveInput::ProfileBio => &mut self.profile_bio_input,
             ActiveInput::ProfileEmail => &mut self.profile_email_input,
+            ActiveInput::ProfileEmailPassword => &mut self.profile_email_password_input,
             ActiveInput::ProfileEmailOtp => &mut self.profile_email_otp_input,
             ActiveInput::PasswordCurrent => &mut self.password_current_input,
             ActiveInput::PasswordNew => &mut self.password_new_input,
@@ -5028,8 +5084,9 @@ impl BanksalApp {
         let prev_status = self.snap.status;
         let prev_pos = self.snap.position_ms;
         self.snap = self.audio.snapshot();
+        let spinner_visible = self.route != Route::Login && self.current_track().is_some();
         if self.snap.status != prev_status
-            || self.snap.status == PlaybackStatus::Loading
+            || (spinner_visible && self.snap.status == PlaybackStatus::Loading)
             || self.snap.position_ms / 250 != prev_pos / 250
         {
             dirty = true;
@@ -5868,11 +5925,15 @@ impl BanksalApp {
                 }
             }
             BgEvent::PasswordResetResult {
+                gen,
                 ok,
                 next_mode,
                 info,
                 error,
             } => {
+                if gen != self.reset_gen {
+                    return;
+                }
                 self.reset_busy = false;
                 self.login_reset_mode = next_mode.to_string();
                 self.reset_info = info.clone();
@@ -6982,6 +7043,36 @@ fn word_right_idx(s: &str, cursor: usize) -> usize {
     i
 }
 
+pub(crate) fn classify_download(
+    scope: &str,
+    visibility: &str,
+    deny_reason: &str,
+    download_allowed: bool,
+    is_own: bool,
+    user_can_download: bool,
+) -> DownloadDenial {
+    if scope == "local" {
+        return DownloadDenial::Local;
+    }
+    if is_own {
+        return DownloadDenial::Allowed;
+    }
+    let reason = deny_reason.trim().to_ascii_lowercase();
+    let vis = visibility.trim().to_ascii_lowercase();
+    // Kebijakan pemilik lagu diprioritaskan di atas tier akun karena upgrade
+    // tier pun tetap tidak membuka unduhan untuk track stream-only milik orang lain.
+    if reason == "owner_stream_only" || vis == "public_stream" {
+        return DownloadDenial::OwnerStreamOnly;
+    }
+    if reason == "tier_upgrade_required" || !user_can_download {
+        return DownloadDenial::TierUpgradeRequired;
+    }
+    if !download_allowed {
+        return DownloadDenial::OwnerStreamOnly;
+    }
+    DownloadDenial::Allowed
+}
+
 #[cfg(test)]
 mod stats_chart_tests {
     use super::*;
@@ -7125,30 +7216,33 @@ mod stats_chart_tests {
 
     #[test]
     fn download_denial_precedence() {
-        let eval = |scope: &str, vis: &str, deny: &str, dl_ok: bool, is_own: bool, user_can_dl: bool| {
-            if scope == "local" {
-                return DownloadDenial::Local;
-            }
-            if is_own {
-                return DownloadDenial::Allowed;
-            }
-            if deny == "owner_stream_only" || vis == "public_stream" {
-                return DownloadDenial::OwnerStreamOnly;
-            }
-            if deny == "tier_upgrade_required" || !user_can_dl {
-                return DownloadDenial::TierUpgradeRequired;
-            }
-            if !dl_ok {
-                return DownloadDenial::OwnerStreamOnly;
-            }
+        assert_eq!(
+            classify_download("local", "", "", false, false, false),
+            DownloadDenial::Local
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, true, false),
             DownloadDenial::Allowed
-        };
-        assert_eq!(eval("local", "", "", false, false, false), DownloadDenial::Local);
-        assert_eq!(eval("personal", "public_stream", "owner_stream_only", false, true, false), DownloadDenial::Allowed);
-        assert_eq!(eval("personal", "public_stream", "owner_stream_only", false, false, false), DownloadDenial::OwnerStreamOnly);
-        assert_eq!(eval("personal", "public_stream", "owner_stream_only", false, false, true), DownloadDenial::OwnerStreamOnly);
-        assert_eq!(eval("global", "", "tier_upgrade_required", false, false, false), DownloadDenial::TierUpgradeRequired);
-        assert_eq!(eval("global", "", "", true, false, false), DownloadDenial::TierUpgradeRequired);
-        assert_eq!(eval("global", "", "", true, false, true), DownloadDenial::Allowed);
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, false, false),
+            DownloadDenial::OwnerStreamOnly
+        );
+        assert_eq!(
+            classify_download("personal", "public_stream", "owner_stream_only", false, false, true),
+            DownloadDenial::OwnerStreamOnly
+        );
+        assert_eq!(
+            classify_download("global", "", "tier_upgrade_required", false, false, false),
+            DownloadDenial::TierUpgradeRequired
+        );
+        assert_eq!(
+            classify_download("global", "", "", true, false, false),
+            DownloadDenial::TierUpgradeRequired
+        );
+        assert_eq!(
+            classify_download("global", "", "", true, false, true),
+            DownloadDenial::Allowed
+        );
     }
 }

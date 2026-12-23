@@ -148,6 +148,31 @@ pub fn render_login(
                     .child(app.reset_error.clone()),
             );
         }
+        if app.login_show_custom_server {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.soft)
+                            .child(if en { "Server URL" } else { "Alamat Server" }),
+                    )
+                    .child(text_input_box(
+                        app,
+                        "reset-server-in",
+                        ActiveInput::LoginServer,
+                        "https://…",
+                        false,
+                        p,
+                        neu,
+                        cx,
+                    )),
+            );
+        }
         card = card.child(
             div()
                 .flex()
@@ -275,8 +300,7 @@ pub fn render_login(
                     secondary_btn("reset-resend-btn", tr("resend_code", en), false, p, neu)
                         .w_full()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.login_reset_mode = "request".into();
-                            this.reset_error.clear();
+                            this.restart_password_reset();
                             cx.notify();
                         })),
                 )
@@ -285,11 +309,35 @@ pub fn render_login(
                 secondary_btn("reset-back-btn", tr("back_to_login", en), false, p, neu)
                     .w_full()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.login_reset_mode.clear();
-                        this.reset_error.clear();
-                        this.reset_info.clear();
+                        this.cancel_password_reset();
                         cx.notify();
                     })),
+            )
+            .child(
+                div()
+                    .id("reset-toggle-server")
+                    .flex()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.soft)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(p.accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.login_show_custom_server = !this.login_show_custom_server;
+                        cx.notify();
+                    }))
+                    .child(if app.login_show_custom_server {
+                        if en {
+                            "Hide custom server URL"
+                        } else {
+                            "Sembunyikan server kustom"
+                        }
+                    } else if en {
+                        "Use custom self-hosted server"
+                    } else {
+                        "Gunakan server self-hosted kustom"
+                    }),
             );
         return div()
             .w_full()

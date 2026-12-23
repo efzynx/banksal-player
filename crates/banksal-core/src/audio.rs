@@ -2812,7 +2812,11 @@ impl ProgressiveHttpSource {
                         .build()?;
                     let mut req = cli.get(&url);
                     if let Some(tok) = auth_header.as_deref().filter(|t| !t.trim().is_empty()) {
-                        req = req.bearer_auth(tok);
+                        // Sertakan Range agar endpoint /media proxy tetap mengenali
+                        // permintaan ini sebagai streaming bertahap, bukan unduh penuh.
+                        req = req
+                            .bearer_auth(tok)
+                            .header(reqwest::header::RANGE, "bytes=0-");
                     }
                     let mut resp = req.send()?.error_for_status()?;
                     if let Some(len) = resp.content_length() {

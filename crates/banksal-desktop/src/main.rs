@@ -216,6 +216,7 @@ impl Render for BanksalApp {
                                 field,
                                 ActiveInput::LoginPassword
                                     | ActiveInput::LoginToken
+                                    | ActiveInput::ProfileEmailPassword
                                     | ActiveInput::PasswordCurrent
                                     | ActiveInput::PasswordNew
                                     | ActiveInput::PasswordConfirm

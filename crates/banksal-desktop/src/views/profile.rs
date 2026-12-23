@@ -1850,6 +1850,28 @@ fn render_liner_edit(
                                         .child(tr("email_hint", en)),
                                 );
 
+                            if email_verified
+                                && !app
+                                    .profile_email_input
+                                    .trim()
+                                    .eq_ignore_ascii_case(cur_email.trim())
+                            {
+                                col = col.child(form_field(
+                                    tr("current_password", en),
+                                    text_input_box(
+                                        app,
+                                        "prof-email-pw-in",
+                                        ActiveInput::ProfileEmailPassword,
+                                        tr("current_password", en),
+                                        true,
+                                        p,
+                                        neu,
+                                        cx,
+                                    ),
+                                    p,
+                                ));
+                            }
+
                             if !pending_email.is_empty() {
                                 let pe_resend = pending_email.clone();
                                 col = col.child(

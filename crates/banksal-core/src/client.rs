@@ -780,6 +780,19 @@ impl BanksalClient {
         bio: Option<&str>,
         email: Option<&str>,
     ) -> Result<ProfileUpdateResponse, ApiError> {
+        self.update_me_profile_with_password(display_name, bio, email, None)
+            .await
+    }
+
+    /// Memperbarui field profil termasuk `current_password` opsional (wajib saat
+    /// mengganti atau menghapus alamat email yang sudah terverifikasi).
+    pub async fn update_me_profile_with_password(
+        &self,
+        display_name: Option<&str>,
+        bio: Option<&str>,
+        email: Option<&str>,
+        current_password: Option<&str>,
+    ) -> Result<ProfileUpdateResponse, ApiError> {
         #[derive(Serialize)]
         struct Body<'a> {
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -788,6 +801,8 @@ impl BanksalClient {
             bio: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             email: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            current_password: Option<&'a str>,
         }
         let url = self.endpoint("/api/v1/me/profile")?;
         self.send_json(
@@ -797,6 +812,7 @@ impl BanksalClient {
                 display_name,
                 bio,
                 email,
+                current_password: current_password.filter(|s| !s.is_empty()),
             }),
         )
         .await
