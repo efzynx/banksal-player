@@ -364,6 +364,20 @@ fn current_account_id(core: &MobileCore) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
+/// Mengambil pasangan `(client, account_id)` secara konsisten dalam satu urutan kunci
+/// (`client` → `account`) agar perpindahan akun tidak memisahkan klien dari ID cache.
+fn session_snapshot(core: &MobileCore) -> Option<(BanksalClient, String)> {
+    let cli = core.client.lock().unwrap();
+    let acct = core.account.lock().unwrap();
+    let client = cli.clone()?;
+    let acct_id = acct
+        .as_ref()
+        .map(|x| x.id.clone())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "local".to_string());
+    Some((client, acct_id))
+}
+
 /// Codec yang diklasifikasikan lossless oleh API tetapi belum dapat didecode build ini.
 fn unsupported_codec_reason(track: &PlayerTrack) -> Option<&'static str> {
     let codec = track.codec.trim().to_ascii_lowercase();
@@ -2242,7 +2256,11 @@ pub fn op_toggle_cache(track_json: &str) -> String {
     if track.id.starts_with("local::") {
         return ok_json(true);
     }
-    let acct_id = current_account_id(&core);
+    let snapshot = session_snapshot(&core);
+    let acct_id = snapshot
+        .as_ref()
+        .map(|(_, id)| id.clone())
+        .unwrap_or_else(|| current_account_id(&core));
     if core
         .store
         .get_cached_track_path_for(&acct_id, &track.id)
@@ -2253,7 +2271,7 @@ pub fn op_toggle_cache(track_json: &str) -> String {
         let _ = core.store.remove_cached_track_for(&acct_id, &track.id);
         return ok_json(false);
     }
-    let Some(cli) = core.client.lock().unwrap().clone() else {
+    let Some((cli, acct_id)) = snapshot else {
         return err_json("Belum login");
     };
     let tid = track.id.clone();
@@ -2884,7 +2902,7 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
+    let Some((cli, acct_id)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
     let ids = match parse_track_ids(track_ids_json) {
@@ -2893,7 +2911,6 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
     };
     match core.rt.block_on(cli.delete_vault_tracks(&ids, delete_file)) {
         Ok(resp) => {
-            let acct_id = current_account_id(&core);
             for id in &ids {
                 let _ = core.store.remove_cached_track_for(&acct_id, id);
                 let _ = core.store.delete_track_meta_override(id);
@@ -3349,6 +3366,25 @@ pub fn op_get_cached_track_path(track_id: &str) -> String {
     ok_json(p)
 }
 
+pub fn op_get_cached_track_path_for(account_id: &str, track_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let acct = if account_id.trim().is_empty() {
+        current_account_id(&core)
+    } else {
+        account_id.trim().to_string()
+    };
+    let p = core
+        .store
+        .get_cached_track_path_for(&acct, track_id)
+        .ok()
+        .flatten()
+        .map(|pb| pb.display().to_string());
+    ok_json(p)
+}
+
 pub fn op_update_cached_track_path(track_id: &str, new_path: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -3356,6 +3392,22 @@ pub fn op_update_cached_track_path(track_id: &str, new_path: &str) -> String {
     };
     let acct_id = current_account_id(&core);
     match core.store.update_cached_track_path_for(&acct_id, track_id, new_path) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_update_cached_track_path_for(account_id: &str, track_id: &str, new_path: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let acct = if account_id.trim().is_empty() {
+        current_account_id(&core)
+    } else {
+        account_id.trim().to_string()
+    };
+    match core.store.update_cached_track_path_for(&acct, track_id, new_path) {
         Ok(()) => ok_json(true),
         Err(e) => err_json(e.to_string()),
     }
@@ -3401,6 +3453,7 @@ pub fn op_clear_cache() -> String {
     };
     let acct_id = current_account_id(&core);
     let _ = core.store.clear_audio_cache_for(&acct_id);
+    let _ = core.store.clear_unclaimed_legacy_cached_tracks();
     op_list_offline()
 }
 
@@ -3819,6 +3872,18 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetCachedTrackPathFor(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+        track_id: JString<'_>,
+    ) -> jstring {
+        let aid = jstr(&mut env, account_id);
+        let tid = jstr(&mut env, track_id);
+        ret_str(&env, op_get_cached_track_path_for(&aid, &tid))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateCachedTrackPath(
         mut env: JNIEnv<'_>,
         _cls: JClass<'_>,
@@ -3828,6 +3893,20 @@ mod android_jni {
         let tid = jstr(&mut env, track_id);
         let np = jstr(&mut env, new_path);
         ret_str(&env, op_update_cached_track_path(&tid, &np))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdateCachedTrackPathFor(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+        track_id: JString<'_>,
+        new_path: JString<'_>,
+    ) -> jstring {
+        let aid = jstr(&mut env, account_id);
+        let tid = jstr(&mut env, track_id);
+        let np = jstr(&mut env, new_path);
+        ret_str(&env, op_update_cached_track_path_for(&aid, &tid, &np))
     }
 
     #[unsafe(no_mangle)]
@@ -4439,7 +4518,7 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
-    let Some(cli) = core.client.lock().unwrap().clone() else {
+    let Some((cli, acct_id)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
     let id = track_id.trim().to_string();
@@ -4448,7 +4527,6 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
     }
     match core.rt.block_on(cli.delete_vault_tracks(std::slice::from_ref(&id), delete_file)) {
         Ok(resp) => {
-            let acct_id = current_account_id(&core);
             let _ = core.store.remove_cached_track_for(&acct_id, &id);
             let _ = core.store.delete_track_meta_override(&id);
             ok_json(resp)

@@ -729,6 +729,24 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Menghapus baris unduhan legacy yang belum diklaim (`account_id = ''`) beserta berkasnya
+    /// yang tidak lagi dirujuk akun mana pun, agar ruang penyimpanan di perangkat multi-akun tetap bisa dibersihkan.
+    pub fn clear_unclaimed_legacy_cached_tracks(&self) -> Result<usize> {
+        let conn = self.conn.lock().expect("lock store");
+        let paths: Vec<String> = {
+            let mut stmt =
+                conn.prepare("SELECT local_path FROM cached_tracks WHERE account_id = ''")?;
+            let rows: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+        let deleted = conn.execute("DELETE FROM cached_tracks WHERE account_id = ''", [])?;
+        remove_unreferenced_cache_files(&conn, paths);
+        Ok(deleted)
+    }
+
     pub fn cache_total_bytes(&self) -> Result<(usize, i64)> {
         let conn = self.conn.lock().expect("lock store");
         let (cnt, sum): (i64, i64) = conn.query_row(
@@ -1237,7 +1255,7 @@ fn safe_audio_ext(codec: &str) -> &'static str {
     }
 }
 
-fn fnv1a64_hex(data: &[u8]) -> String {
+pub fn fnv1a64_hex(data: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in data {
         hash ^= *b as u64;
@@ -1598,6 +1616,30 @@ mod tests {
 
         store.clear_audio_cache_for("srv::alice").unwrap();
         assert_eq!(store.cache_total_bytes_for("srv::alice").unwrap(), (0, 0));
+        assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));
+        assert!(pb.is_file());
+
+        // Uji pembersihan baris legacy yang belum diklaim tanpa menyentuh milik akun lain.
+        let orphan_file = dir.join("orphan.flac");
+        fs::write(&orphan_file, b"fLaC-orphan").unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            let trk_json = serde_json::to_string(&PlayerTrack {
+                id: "orphan-1".into(),
+                title: "Orphan".into(),
+                codec: "flac".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cached_tracks(account_id, track_id, track_json, local_path, size_bytes, cached_at)
+                 VALUES ('', 'orphan-1', ?1, ?2, 11, 200)",
+                params![trk_json, orphan_file.display().to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(store.clear_unclaimed_legacy_cached_tracks().unwrap(), 1);
+        assert!(!orphan_file.exists());
         assert_eq!(store.cache_total_bytes_for("srv::bob").unwrap(), (1, 16));
         assert!(pb.is_file());
 

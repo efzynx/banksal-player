@@ -2878,8 +2878,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Offline Cache ────────────────────────────────────────────────────────
 
     fun refreshOffline() {
+        val acctGen = accountGen.get()
         viewModelScope.launch(Dispatchers.IO) {
             bridge.listOffline().onSuccess { off ->
+                if (accountGen.get() != acctGen) return@onSuccess
                 _ui.update {
                     it.copy(
                         offlineEntries = off.entries,
@@ -3068,29 +3070,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val acctGen = accountGen.get()
+        val originAcctId = _ui.value.account?.id?.ifBlank { "local" } ?: "local"
         bridge.toggleCache(track)
             .onSuccess { cached ->
-                if (accountGen.get() != acctGen) {
-                    lastProgressSample.remove(track.id)
-                    return@onSuccess
-                }
+                val sameAccount = accountGen.get() == acctGen
                 if (cached) {
-                    _ui.update { s ->
-                        s.copy(
-                            offlineDownloads = s.offlineDownloads.map {
-                                if (it.track.id == track.id) it.copy(stage = DownloadStage.EXPORTING) else it
-                            },
-                        )
+                    if (sameAccount) {
+                        _ui.update { s ->
+                            s.copy(
+                                offlineDownloads = s.offlineDownloads.map {
+                                    if (it.track.id == track.id) it.copy(stage = DownloadStage.EXPORTING) else it
+                                },
+                            )
+                        }
                     }
-                    val savedPath = bridge.getCachedTrackPath(track.id)
+                    val savedPath = bridge.getCachedTrackPathFor(originAcctId, track.id)
                     if (!savedPath.isNullOrBlank()) {
                         val exported = OfflineMusicStorage.exportToPublicMusicBanksal(
                             getApplication(),
                             savedPath,
                             track,
                         )
-                        if (accountGen.get() == acctGen && !exported.isNullOrBlank() && exported != savedPath) {
-                            bridge.updateCachedTrackPath(track.id, exported)
+                        if (!exported.isNullOrBlank() && exported != savedPath) {
+                            bridge.updateCachedTrackPathFor(originAcctId, track.id, exported)
                         }
                     }
                 }

@@ -3243,9 +3243,7 @@ fn render_admin_modal_overlay(
                             "premium" => s.tier_templates.premium.vault_quota_gb,
                             _ => s.tier_templates.free.vault_quota_gb,
                         };
-                        if gb > 0 {
-                            this.admin_quota_gb = gb.to_string();
-                        }
+                        this.admin_quota_gb = gb.to_string();
                     }
                     cx.notify();
                 })),

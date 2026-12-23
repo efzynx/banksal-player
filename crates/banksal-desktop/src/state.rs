@@ -32,6 +32,34 @@ pub const TONEARM_PARK_RAD: f32 = 0.46;
 pub const TONEARM_PLAY_START_RAD: f32 = 0.80;
 pub const TONEARM_PLAY_END_RAD: f32 = 1.24;
 
+struct InflightKeyGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for InflightKeyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.set.lock() {
+            set.remove(&self.key);
+        }
+    }
+}
+
+fn admin_avatar_cache_key(server_url: &str, user_id: i64, avatar_url: &str) -> String {
+    let base = format!(
+        "{}\0{}\0{}",
+        server_url.trim().trim_end_matches('/'),
+        user_id,
+        avatar_url.trim()
+    );
+    let h1 = banksal_core::cache::fnv1a64_hex(base.as_bytes());
+    let mut salted = Vec::with_capacity(base.len() + 1);
+    salted.push(0xA5);
+    salted.extend_from_slice(base.as_bytes());
+    let h2 = banksal_core::cache::fnv1a64_hex(&salted);
+    format!("admav{h1}{h2}")
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsDrag {
     TurntableScale,
@@ -417,7 +445,9 @@ pub enum BgEvent {
     },
     AdminUserAvatarLoaded {
         gen: u64,
+        req_id: u64,
         user_id: i64,
+        avatar_url: String,
         path: PathBuf,
     },
     AdminSettingsLoaded {
@@ -757,6 +787,9 @@ pub struct BanksalApp {
     pub admin_stats: Option<AdminStatsResponse>,
     pub admin_users: Option<AdminUsersResponse>,
     pub admin_user_avatars: HashMap<i64, PathBuf>,
+    pub admin_user_avatar_versions: HashMap<i64, String>,
+    pub admin_user_avatar_inflight: Arc<Mutex<HashSet<String>>>,
+    pub admin_user_avatar_sem: Arc<tokio::sync::Semaphore>,
     pub admin_settings: Option<AdminSettingsResponse>,
     pub admin_settings_draft: AdminSettingsValues,
     pub admin_tier_templates_draft: AdminTierTemplates,
@@ -828,6 +861,7 @@ pub struct BanksalApp {
     pub admin_storage_job_loading: bool,
     pub admin_storage_organize: Option<AdminOrganizePreviewResponse>,
     pub admin_storage_upload_path: String,
+    pub admin_storage_upload_active_path: Option<String>,
     pub admin_storage_auto_organize: bool,
     pub admin_storage_uploading: bool,
     pub admin_storage_progress: String,
@@ -1235,6 +1269,9 @@ impl BanksalApp {
             admin_stats: None,
             admin_users: None,
             admin_user_avatars: HashMap::new(),
+            admin_user_avatar_versions: HashMap::new(),
+            admin_user_avatar_inflight: Arc::new(Mutex::new(HashSet::new())),
+            admin_user_avatar_sem: Arc::new(tokio::sync::Semaphore::new(4)),
             admin_settings: None,
             admin_settings_draft: AdminSettingsValues::default(),
             admin_tier_templates_draft: AdminTierTemplates::default(),
@@ -1306,6 +1343,7 @@ impl BanksalApp {
             admin_storage_job_loading: false,
             admin_storage_organize: None,
             admin_storage_upload_path: String::new(),
+            admin_storage_upload_active_path: None,
             admin_storage_auto_organize: true,
             admin_storage_uploading: false,
             admin_storage_progress: String::new(),
@@ -2272,6 +2310,8 @@ impl BanksalApp {
         self.admin_stats = None;
         self.admin_users = None;
         self.admin_user_avatars.clear();
+        self.admin_user_avatar_versions.clear();
+        self.admin_user_avatar_inflight = Arc::new(Mutex::new(HashSet::new()));
         self.admin_settings = None;
         self.admin_settings_draft = AdminSettingsValues::default();
         self.admin_tier_templates_draft = AdminTierTemplates::default();
@@ -2342,6 +2382,7 @@ impl BanksalApp {
         self.admin_storage_job_loading = false;
         self.admin_storage_organize = None;
         self.admin_storage_upload_path.clear();
+        self.admin_storage_upload_active_path = None;
         self.admin_storage_uploading = false;
         self.admin_storage_progress.clear();
         self.admin_storage_confirm.clear();
@@ -3739,14 +3780,11 @@ impl BanksalApp {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        if !matches!(
-            ext.as_str(),
-            "flac" | "m4a" | "alac" | "mp3" | "wav" | "ogg" | "opus" | "aiff" | "aif" | "aac"
-        ) {
+        if !matches!(ext.as_str(), "flac" | "m4a" | "alac") {
             self.admin_storage_error = if en {
-                "Unsupported file format. Drop an audio file (.flac, .m4a, .alac, .mp3, .wav, .ogg, .opus)."
+                "Unsupported file format. Drop an audio file (.flac, .m4a, .alac)."
             } else {
-                "Format berkas tidak didukung. Seret berkas audio (.flac, .m4a, .alac, .mp3, .wav, .ogg, .opus)."
+                "Format berkas tidak didukung. Seret berkas audio (.flac, .m4a, .alac)."
             }
             .into();
             return;
@@ -3793,6 +3831,7 @@ impl BanksalApp {
         let req_id = self.admin_storage_upload_req_id;
         let tx = self.bg_tx.clone();
         self.admin_storage_uploading = true;
+        self.admin_storage_upload_active_path = Some(raw.clone());
         self.admin_storage_progress.clear();
         self.admin_storage_error.clear();
         self.rt.spawn(async move {
@@ -8788,42 +8827,71 @@ impl BanksalApp {
                 }
                 let live_ids: HashSet<i64> = users.users.iter().map(|u| u.id).collect();
                 self.admin_user_avatars.retain(|id, _| live_ids.contains(id));
+                self.admin_user_avatar_versions
+                    .retain(|id, _| live_ids.contains(id));
                 if let Some(cli) = self.admin_client() {
                     let store = self.store.clone();
                     let tx = self.bg_tx.clone();
+                    let server_url = self.server_url.clone();
+                    let inflight = self.admin_user_avatar_inflight.clone();
+                    let sem = self.admin_user_avatar_sem.clone();
                     for u in &users.users {
-                        if u.avatar_url.trim().is_empty() {
+                        let avatar_url = u.avatar_url.trim().to_string();
+                        if avatar_url.is_empty() {
                             self.admin_user_avatars.remove(&u.id);
+                            self.admin_user_avatar_versions.remove(&u.id);
                             continue;
                         }
-                        let ver = u
-                            .avatar_url
+                        if self
+                            .admin_user_avatar_versions
+                            .get(&u.id)
+                            .map(|prev| prev.as_str())
+                            != Some(avatar_url.as_str())
+                        {
+                            self.admin_user_avatars.remove(&u.id);
+                        }
+                        self.admin_user_avatar_versions
+                            .insert(u.id, avatar_url.clone());
+                        let ver = avatar_url
                             .split("v=")
                             .nth(1)
-                            .unwrap_or(&u.avatar_url)
+                            .unwrap_or(&avatar_url)
                             .trim()
                             .to_string();
-                        let ver_safe: String = ver
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                            .collect();
-                        let cache_key = format!("admav{}_{}", u.id, ver_safe);
+                        let cache_key = admin_avatar_cache_key(&server_url, u.id, &avatar_url);
                         if let Ok(Some(cached)) = store.read_or_write_cover(&cache_key, None) {
                             self.admin_user_avatars.insert(u.id, cached);
                             continue;
+                        }
+                        {
+                            let mut set = inflight.lock().unwrap();
+                            if !set.insert(cache_key.clone()) {
+                                continue;
+                            }
                         }
                         let uid = u.id;
                         let cli_c = cli.clone();
                         let store_c = store.clone();
                         let tx_c = tx.clone();
+                        let inflight_c = inflight.clone();
+                        let sem_c = sem.clone();
                         self.rt.spawn(async move {
+                            let _guard = InflightKeyGuard {
+                                set: inflight_c,
+                                key: cache_key.clone(),
+                            };
+                            let Ok(_permit) = sem_c.acquire().await else {
+                                return;
+                            };
                             if let Ok(bytes) = cli_c.fetch_user_avatar_bytes(uid, &ver).await {
                                 if let Ok(Some(path)) =
                                     store_c.read_or_write_cover(&cache_key, Some(&bytes))
                                 {
                                     let _ = tx_c.send(BgEvent::AdminUserAvatarLoaded {
                                         gen,
+                                        req_id,
                                         user_id: uid,
+                                        avatar_url,
                                         path,
                                     });
                                 }
@@ -8833,8 +8901,24 @@ impl BanksalApp {
                 }
                 self.admin_users = Some(users);
             }
-            BgEvent::AdminUserAvatarLoaded { gen, user_id, path } => {
-                if self.admin_gen.load(Ordering::SeqCst) != gen {
+            BgEvent::AdminUserAvatarLoaded {
+                gen,
+                req_id,
+                user_id,
+                avatar_url,
+                path,
+            } => {
+                if self.admin_gen.load(Ordering::SeqCst) != gen
+                    || req_id != self.admin_users_req_id
+                {
+                    return;
+                }
+                if self
+                    .admin_user_avatar_versions
+                    .get(&user_id)
+                    .map(|v| v.as_str())
+                    != Some(avatar_url.as_str())
+                {
                     return;
                 }
                 self.admin_user_avatars.insert(user_id, path);
@@ -9058,7 +9142,11 @@ impl BanksalApp {
                     "storage_upload" if req_id == self.admin_storage_upload_req_id => {
                         self.admin_storage_uploading = false;
                         self.admin_storage_progress.clear();
-                        self.admin_storage_upload_path.clear();
+                        if let Some(active) = self.admin_storage_upload_active_path.take() {
+                            if self.admin_storage_upload_path.trim().trim_matches('"') == active {
+                                self.admin_storage_upload_path.clear();
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -9188,6 +9276,7 @@ impl BanksalApp {
                     "storage_upload" if req_id == self.admin_storage_upload_req_id => {
                         if target == "storage_upload" {
                             self.admin_storage_uploading = false;
+                            self.admin_storage_upload_active_path = None;
                             self.admin_storage_progress.clear();
                         }
                         self.admin_storage_error = error;
