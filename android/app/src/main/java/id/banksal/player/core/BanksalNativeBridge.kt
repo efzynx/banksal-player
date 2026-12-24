@@ -146,7 +146,11 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeBillingChannels(): String
     @JvmStatic private external fun nativeBillingSubscription(): String
     @JvmStatic private external fun nativeBillingCheckout(reqJson: String): String
+    @JvmStatic private external fun nativeBillingOrders(): String
     @JvmStatic private external fun nativeBillingOrder(orderId: String): String
+    @JvmStatic private external fun nativeBillingConfirm(orderId: String, payerNote: String): String
+    @JvmStatic private external fun nativeBillingCancel(orderId: String): String
+    @JvmStatic private external fun nativeQrMatrix(payload: String): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -397,7 +401,7 @@ object BanksalNativeBridge {
     fun createBillingCheckout(
         kind: String,
         channelCode: String,
-        mobile: String,
+        mobile: String? = null,
         email: String? = null,
         tierSlug: String? = null,
         billingPeriod: String? = null,
@@ -406,9 +410,11 @@ object BanksalNativeBridge {
     ): Result<BillingOrder> {
         val body = buildString {
             append("{")
-            append("\"kind\":\"").append(kind).append("\",")
-            append("\"channel_code\":").append(json.encodeToString(String.serializer(), channelCode)).append(",")
-            append("\"mobile\":").append(json.encodeToString(String.serializer(), mobile))
+            append("\"kind\":").append(json.encodeToString(String.serializer(), kind)).append(",")
+            append("\"channel_code\":").append(json.encodeToString(String.serializer(), channelCode))
+            if (!mobile.isNullOrBlank()) {
+                append(",\"mobile\":").append(json.encodeToString(String.serializer(), mobile))
+            }
             if (!tierSlug.isNullOrBlank()) {
                 append(",\"tier_slug\":").append(json.encodeToString(String.serializer(), tierSlug))
             }
@@ -428,5 +434,12 @@ object BanksalNativeBridge {
         }
         return decode(nativeBillingCheckout(body))
     }
+    fun getBillingOrders(): Result<List<BillingOrder>> = decode(nativeBillingOrders())
     fun getBillingOrder(orderId: String): Result<BillingOrder> = decode(nativeBillingOrder(orderId))
+    fun confirmBillingOrder(orderId: String, payerNote: String): Result<BillingOrder> =
+        decode(nativeBillingConfirm(orderId, payerNote))
+    fun cancelBillingOrder(orderId: String): Result<BillingOrder> =
+        decode(nativeBillingCancel(orderId))
+    fun encodeQrMatrix(payload: String): Result<QrMatrixPayload> =
+        decode(nativeQrMatrix(payload))
 }

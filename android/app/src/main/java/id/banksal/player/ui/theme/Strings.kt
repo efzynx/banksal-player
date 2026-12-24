@@ -281,6 +281,71 @@ interface BanksalStrings {
     val editProfileTitle: String
     val editProfileMenu: String
     val billingPlansMenu: String
+    val billingSubtitle: String
+    val billingMonthly: String
+    val billingYearly: String
+    val billingDisabledMsg: String
+    val billingCurrentTier: String
+    val billingOwnerUnlimited: String
+    val billingAssignedByAdmin: String
+    val billingGraceUntil: String
+    val billingActiveUntil: String
+    val billingActiveOrderBanner: String
+    val billingViewActiveOrder: String
+    val billingChoosePlan: String
+    val billingRenewPlan: String
+    val billingUpgradeTo: String
+    val billingDowngradeBlocked: String
+    val billingDonationTitle: String
+    val billingSendDonation: String
+    val billingPaymentMethod: String
+    val billingNoChannels: String
+    val billingRetry: String
+    val billingPhoneRequired: String
+    val billingPhoneOptional: String
+    val billingBack: String
+    val billingPayNow: String
+    val billingTotalPayExact: String
+    val billingBaseAmount: String
+    val billingUniqueCode: String
+    val billingUniqueCodeHint: String
+    val billingMerchant: String
+    val billingExpiresIn: String
+    val billingStatus: String
+    val billingCopyAmount: String
+    val billingAmountCopied: String
+    val billingQrUnavailable: String
+    val billingSaveQris: String
+    val billingQrisSaved: String
+    val billingQrisSaveFailed: String
+    val billingPayerNoteLabel: String
+    val billingPayerNoteHint: String
+    val billingConfirmPaid: String
+    val billingCancelTx: String
+    val billingCancelConfirmTitle: String
+    val billingCancelConfirmMsg: String
+    val billingCancelConfirmYes: String
+    val billingCancelConfirmNo: String
+    val billingAwaitingTitle: String
+    val billingAwaitingDesc: String
+    val billingCheckStatus: String
+    val billingChangeMethod: String
+    val billingOpenEwallet: String
+    val billingOpenPaymentPage: String
+    val billingDirectUnavailable: String
+    val billingPaidTitle: String
+    val billingPaidHeadline: String
+    val billingPaidSubtitle: String
+    val billingDone: String
+    val billingAmount: String
+    val billingActiveRange: String
+    val billingStatusCreating: String
+    val billingStatusPending: String
+    val billingStatusAwaiting: String
+    val billingStatusPaid: String
+    val billingStatusExpired: String
+    val billingStatusFailed: String
+    val billingStatusCancelled: String
     val listeningStatsTitle: String
     val vaultStorageTitle: String
     val accountsTitle: String
@@ -646,6 +711,71 @@ val IndonesianStrings = object : BanksalStrings {
     override val editProfileTitle: String = "Edit Profil"
     override val editProfileMenu: String = "Edit Profil"
     override val billingPlansMenu: String = "Paket & Donasi"
+    override val billingSubtitle: String = "Langganan berperiode atau donasi sukarela sekali bayar."
+    override val billingMonthly: String = "Bulanan"
+    override val billingYearly: String = "Tahunan"
+    override val billingDisabledMsg: String = "Pembayaran belum diaktifkan pada server ini."
+    override val billingCurrentTier: String = "Tier Saat Ini"
+    override val billingOwnerUnlimited: String = "Owner (tanpa batas)"
+    override val billingAssignedByAdmin: String = "Ditetapkan admin"
+    override val billingGraceUntil: String = "Masa tenggang s/d"
+    override val billingActiveUntil: String = "Aktif s/d"
+    override val billingActiveOrderBanner: String = "Anda masih memiliki transaksi aktif. Selesaikan atau batalkan sebelum membuat pesanan baru."
+    override val billingViewActiveOrder: String = "Lihat Transaksi"
+    override val billingChoosePlan: String = "Pilih Paket"
+    override val billingRenewPlan: String = "Perpanjang"
+    override val billingUpgradeTo: String = "Upgrade ke"
+    override val billingDowngradeBlocked: String = "Hanya Bisa Upgrade"
+    override val billingDonationTitle: String = "Donatur Sukarela (Sekali Bayar)"
+    override val billingSendDonation: String = "Kirim Donasi"
+    override val billingPaymentMethod: String = "Metode Pembayaran"
+    override val billingNoChannels: String = "Belum ada metode pembayaran aktif."
+    override val billingRetry: String = "Coba Lagi"
+    override val billingPhoneRequired: String = "Nomor HP / WhatsApp (wajib)"
+    override val billingPhoneOptional: String = "Nomor HP / WhatsApp (opsional)"
+    override val billingBack: String = "Kembali"
+    override val billingPayNow: String = "Lanjut Bayar"
+    override val billingTotalPayExact: String = "Total Bayar Tepat"
+    override val billingBaseAmount: String = "Nominal Dasar"
+    override val billingUniqueCode: String = "Kode Unik"
+    override val billingUniqueCodeHint: String = "Transfer tepat hingga 3 digit terakhir agar mudah diverifikasi admin."
+    override val billingMerchant: String = "Merchant"
+    override val billingExpiresIn: String = "Batas waktu"
+    override val billingStatus: String = "Status"
+    override val billingCopyAmount: String = "Salin Nominal"
+    override val billingAmountCopied: String = "Nominal disalin"
+    override val billingQrUnavailable: String = "Gambar QRIS tidak tersedia."
+    override val billingSaveQris: String = "Simpan QRIS"
+    override val billingQrisSaved: String = "Gambar QRIS disimpan ke Galeri."
+    override val billingQrisSaveFailed: String = "Gagal menyimpan gambar QRIS."
+    override val billingPayerNoteLabel: String = "Catatan / Nama Pengirim (opsional)"
+    override val billingPayerNoteHint: String = "mis. a/n Budi dari BCA"
+    override val billingConfirmPaid: String = "Saya Sudah Bayar"
+    override val billingCancelTx: String = "Batalkan Transaksi"
+    override val billingCancelConfirmTitle: String = "Batalkan transaksi ini?"
+    override val billingCancelConfirmMsg: String = "Jangan melakukan pembayaran ke kode QR ini setelah transaksi dibatalkan."
+    override val billingCancelConfirmYes: String = "Ya, Batalkan"
+    override val billingCancelConfirmNo: String = "Tetap Lanjutkan"
+    override val billingAwaitingTitle: String = "Menunggu Verifikasi Admin"
+    override val billingAwaitingDesc: String = "Konfirmasi pembayaran sudah kami terima. Halaman ini akan diperbarui otomatis setiap 30 detik."
+    override val billingCheckStatus: String = "Cek Status"
+    override val billingChangeMethod: String = "Ganti Metode"
+    override val billingOpenEwallet: String = "Buka Aplikasi E-Wallet"
+    override val billingOpenPaymentPage: String = "Buka Halaman Pembayaran"
+    override val billingDirectUnavailable: String = "Instrumen langsung tidak tersedia. Gunakan tautan pembayaran di bawah."
+    override val billingPaidTitle: String = "Pembayaran Berhasil"
+    override val billingPaidHeadline: String = "Terima kasih! Pembayaran terverifikasi."
+    override val billingPaidSubtitle: String = "Tier akun, kuota Vault, dan fitur Anda sudah diperbarui otomatis."
+    override val billingDone: String = "Selesai"
+    override val billingAmount: String = "Nominal"
+    override val billingActiveRange: String = "Aktif"
+    override val billingStatusCreating: String = "Membuat"
+    override val billingStatusPending: String = "Menunggu Bayar"
+    override val billingStatusAwaiting: String = "Menunggu Verifikasi"
+    override val billingStatusPaid: String = "Lunas"
+    override val billingStatusExpired: String = "Kedaluwarsa"
+    override val billingStatusFailed: String = "Gagal"
+    override val billingStatusCancelled: String = "Dibatalkan"
     override val listeningStatsTitle: String = "Statistik Mendengar"
     override val vaultStorageTitle: String = "Penyimpanan Vault"
     override val accountsTitle: String = "Kelola Akun"
@@ -1011,6 +1141,71 @@ val EnglishStrings = object : BanksalStrings {
     override val editProfileTitle: String = "Edit Profile"
     override val editProfileMenu: String = "Edit Profile"
     override val billingPlansMenu: String = "Plans & Donation"
+    override val billingSubtitle: String = "Periodic subscriptions or one-time voluntary donation."
+    override val billingMonthly: String = "Monthly"
+    override val billingYearly: String = "Yearly"
+    override val billingDisabledMsg: String = "Payments are not enabled on this server yet."
+    override val billingCurrentTier: String = "Current Tier"
+    override val billingOwnerUnlimited: String = "Owner (unlimited)"
+    override val billingAssignedByAdmin: String = "Assigned by admin"
+    override val billingGraceUntil: String = "Grace period until"
+    override val billingActiveUntil: String = "Active until"
+    override val billingActiveOrderBanner: String = "You already have an active transaction. Complete or cancel it before creating a new order."
+    override val billingViewActiveOrder: String = "View Transaction"
+    override val billingChoosePlan: String = "Choose Plan"
+    override val billingRenewPlan: String = "Renew"
+    override val billingUpgradeTo: String = "Upgrade to"
+    override val billingDowngradeBlocked: String = "Upgrade Only"
+    override val billingDonationTitle: String = "Voluntary Donation (One-Time)"
+    override val billingSendDonation: String = "Send Donation"
+    override val billingPaymentMethod: String = "Payment Method"
+    override val billingNoChannels: String = "No active payment channels available."
+    override val billingRetry: String = "Retry"
+    override val billingPhoneRequired: String = "Phone / WhatsApp (required)"
+    override val billingPhoneOptional: String = "Phone / WhatsApp (optional)"
+    override val billingBack: String = "Back"
+    override val billingPayNow: String = "Pay Now"
+    override val billingTotalPayExact: String = "Exact Payable Total"
+    override val billingBaseAmount: String = "Base Amount"
+    override val billingUniqueCode: String = "Unique Code"
+    override val billingUniqueCodeHint: String = "Transfer the exact amount including the last 3 digits for easier verification."
+    override val billingMerchant: String = "Merchant"
+    override val billingExpiresIn: String = "Expires in"
+    override val billingStatus: String = "Status"
+    override val billingCopyAmount: String = "Copy Amount"
+    override val billingAmountCopied: String = "Amount copied"
+    override val billingQrUnavailable: String = "QRIS image unavailable."
+    override val billingSaveQris: String = "Save QRIS"
+    override val billingQrisSaved: String = "QRIS image saved to Gallery."
+    override val billingQrisSaveFailed: String = "Failed to save QRIS image."
+    override val billingPayerNoteLabel: String = "Sender Note / Name (optional)"
+    override val billingPayerNoteHint: String = "e.g. from Alex via BCA"
+    override val billingConfirmPaid: String = "I Have Paid"
+    override val billingCancelTx: String = "Cancel Transaction"
+    override val billingCancelConfirmTitle: String = "Cancel this transaction?"
+    override val billingCancelConfirmMsg: String = "Do not pay this QR code after cancelling the transaction."
+    override val billingCancelConfirmYes: String = "Yes, Cancel"
+    override val billingCancelConfirmNo: String = "Keep Order"
+    override val billingAwaitingTitle: String = "Awaiting Admin Verification"
+    override val billingAwaitingDesc: String = "We received your payment confirmation. This screen updates automatically every 30 seconds."
+    override val billingCheckStatus: String = "Check Status"
+    override val billingChangeMethod: String = "Change Method"
+    override val billingOpenEwallet: String = "Open E-Wallet App"
+    override val billingOpenPaymentPage: String = "Open Payment Page"
+    override val billingDirectUnavailable: String = "Direct instrument unavailable for this channel. Open the payment link below."
+    override val billingPaidTitle: String = "Payment Successful"
+    override val billingPaidHeadline: String = "Thank you! Payment verified."
+    override val billingPaidSubtitle: String = "Your tier, Vault quota, and features have been refreshed."
+    override val billingDone: String = "Done"
+    override val billingAmount: String = "Amount"
+    override val billingActiveRange: String = "Active"
+    override val billingStatusCreating: String = "Creating"
+    override val billingStatusPending: String = "Pending Payment"
+    override val billingStatusAwaiting: String = "Awaiting Verification"
+    override val billingStatusPaid: String = "Paid"
+    override val billingStatusExpired: String = "Expired"
+    override val billingStatusFailed: String = "Failed"
+    override val billingStatusCancelled: String = "Cancelled"
     override val listeningStatsTitle: String = "Listening Statistics"
     override val vaultStorageTitle: String = "Vault Storage"
     override val accountsTitle: String = "Saved Accounts"

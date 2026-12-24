@@ -11,6 +11,7 @@ pub(crate) mod linux_alsa;
 pub mod local_music;
 pub mod lyrics;
 pub mod models;
+pub mod qr;
 pub mod stream_cache;
 pub(crate) mod uac_descriptors;
 
@@ -19,3 +20,4 @@ pub use cache::LocalStore;
 pub use client::{ApiError, BanksalClient};
 pub use stream_cache::{StreamCacheStats, StreamCacheStatus};
 pub use models::*;
+pub use qr::{encode_qr_matrix, QrMatrix};

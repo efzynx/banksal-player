@@ -4538,6 +4538,14 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingOrders(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_billing_orders())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingOrder(
         mut env: JNIEnv<'_>,
         _cls: JClass<'_>,
@@ -4545,6 +4553,38 @@ mod android_jni {
     ) -> jstring {
         let id = jstr(&mut env, order_id);
         ret_str(&env, op_billing_order(&id))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingConfirm(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        order_id: JString<'_>,
+        payer_note: JString<'_>,
+    ) -> jstring {
+        let id = jstr(&mut env, order_id);
+        let note = jstr(&mut env, payer_note);
+        ret_str(&env, op_billing_confirm(&id, &note))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingCancel(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        order_id: JString<'_>,
+    ) -> jstring {
+        let id = jstr(&mut env, order_id);
+        ret_str(&env, op_billing_cancel(&id))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeQrMatrix(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        payload: JString<'_>,
+    ) -> jstring {
+        let raw = jstr(&mut env, payload);
+        ret_str(&env, op_encode_qr_matrix(&raw))
     }
 }
 
@@ -4608,6 +4648,20 @@ pub fn op_billing_checkout(req_json: &str) -> String {
     }
 }
 
+pub fn op_billing_orders() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_orders()) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
 pub fn op_billing_order(order_id: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -4619,6 +4673,44 @@ pub fn op_billing_order(order_id: &str) -> String {
     match core.rt.block_on(cli.billing_order(order_id.trim())) {
         Ok(v) => ok_json(v),
         Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_confirm(order_id: &str, payer_note: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core
+        .rt
+        .block_on(cli.billing_confirm(order_id.trim(), payer_note))
+    {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_cancel(order_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_cancel(order_id.trim())) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_encode_qr_matrix(payload: &str) -> String {
+    match banksal_core::encode_qr_matrix(payload) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e),
     }
 }
 
