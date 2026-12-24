@@ -8297,13 +8297,18 @@ impl BanksalApp {
         // 4. Snapshot Audio Engine + Deteksi Gapless & Auto-Advance
         if self.route == Route::Billing {
             if let Some(ref ord) = self.billing_order {
-                if ord.status == "pending" || ord.status == "awaiting_verification" {
+                if ord.status == "creating"
+                    || ord.status == "pending"
+                    || ord.status == "awaiting_verification"
+                {
                     let now_sec = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
                     let age = now_sec.saturating_sub(ord.created_at);
-                    let interval = Duration::from_secs(if ord.status == "awaiting_verification" {
+                    let interval = Duration::from_secs(if ord.status == "creating" {
+                        5
+                    } else if ord.status == "awaiting_verification" {
                         30
                     } else if age < 120 {
                         15
@@ -9869,7 +9874,7 @@ impl BanksalApp {
                 if self.billing_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
                     return;
                 }
-                if from_checkout || is_action {
+                if from_checkout {
                     self.billing_submitting = false;
                 } else {
                     if self.billing_poll_seq.load(Ordering::SeqCst) != poll_seq {
@@ -9882,25 +9887,38 @@ impl BanksalApp {
                             return;
                         }
                     }
+                    if is_action {
+                        self.billing_submitting = false;
+                    }
                 }
                 match order {
                     Ok(ord) => {
-                        let cur_is_paid = self
+                        let prev_id = self
                             .billing_order
                             .as_ref()
-                            .map(|o| o.id == ord.id && o.status == "paid")
-                            .unwrap_or(false);
+                            .map(|o| o.id.clone())
+                            .unwrap_or_default();
+                        let prev_status = self
+                            .billing_order
+                            .as_ref()
+                            .map(|o| o.status.clone())
+                            .unwrap_or_default();
+                        let cur_is_paid = prev_id == ord.id && prev_status == "paid";
                         // Jangan pernah menurunkan status terminal paid kembali ke pending.
                         if cur_is_paid && ord.status != "paid" {
                             return;
                         }
                         let became_paid = ord.status == "paid" && !cur_is_paid;
+                        let reset_local_inputs =
+                            from_checkout || is_action || prev_id != ord.id || prev_status != ord.status;
                         self.billing_error.clear();
-                        self.billing_confirm_cancel = false;
+                        if reset_local_inputs {
+                            self.billing_confirm_cancel = false;
+                            self.billing_payer_note_input = ord.payer_note.clone();
+                        }
                         self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
                         self.upsert_billing_order(&ord);
                         self.cache_billing_qr(&ord);
-                        self.billing_payer_note_input = ord.payer_note.clone();
                         self.billing_order = Some(ord);
                         if became_paid {
                             self.show_toast(if self.is_english() {
@@ -9918,8 +9936,10 @@ impl BanksalApp {
                                 self.upsert_billing_order(&active);
                                 self.cache_billing_qr(&active);
                                 self.billing_target = None;
+                                self.billing_confirm_cancel = false;
                                 self.billing_payer_note_input = active.payer_note.clone();
                                 self.billing_order = Some(active);
+                                self.poll_billing_order();
                             }
                         }
                     }
@@ -9957,6 +9977,7 @@ impl BanksalApp {
     pub fn open_existing_billing_order(&mut self, ord: banksal_core::BillingOrder) {
         self.billing_error.clear();
         self.billing_target = None;
+        self.billing_submitting = false;
         self.billing_confirm_cancel = false;
         self.billing_payer_note_input = ord.payer_note.clone();
         self.billing_last_poll_at = Some(Instant::now());
@@ -9990,8 +10011,9 @@ impl BanksalApp {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let active_paid = (sub.status == "active" || sub.status == "grace")
-            && sub.grace_until > now_sec;
+        let active_paid = (sub.status == "active"
+            && (sub.current_period_end > now_sec || sub.grace_until > now_sec))
+            || (sub.status == "grace" && sub.grace_until > now_sec);
         if !active_paid {
             return "new";
         }

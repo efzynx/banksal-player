@@ -317,6 +317,7 @@ interface BanksalStrings {
     val billingQrUnavailable: String
     val billingSaveQris: String
     val billingQrisSaved: String
+    val billingQrisSavedAppFolder: (String) -> String
     val billingQrisSaveFailed: String
     val billingPayerNoteLabel: String
     val billingPayerNoteHint: String
@@ -747,6 +748,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val billingQrUnavailable: String = "Gambar QRIS tidak tersedia."
     override val billingSaveQris: String = "Simpan QRIS"
     override val billingQrisSaved: String = "Gambar QRIS disimpan ke Galeri."
+    override val billingQrisSavedAppFolder: (String) -> String = { path -> "Gambar QRIS disimpan di folder aplikasi: $path" }
     override val billingQrisSaveFailed: String = "Gagal menyimpan gambar QRIS."
     override val billingPayerNoteLabel: String = "Catatan / Nama Pengirim (opsional)"
     override val billingPayerNoteHint: String = "mis. a/n Budi dari BCA"
@@ -1177,6 +1179,7 @@ val EnglishStrings = object : BanksalStrings {
     override val billingQrUnavailable: String = "QRIS image unavailable."
     override val billingSaveQris: String = "Save QRIS"
     override val billingQrisSaved: String = "QRIS image saved to Gallery."
+    override val billingQrisSavedAppFolder: (String) -> String = { path -> "QRIS image saved in app folder: $path" }
     override val billingQrisSaveFailed: String = "Failed to save QRIS image."
     override val billingPayerNoteLabel: String = "Sender Note / Name (optional)"
     override val billingPayerNoteHint: String = "e.g. from Alex via BCA"

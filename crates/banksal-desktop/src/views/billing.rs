@@ -332,7 +332,7 @@ pub fn render_billing(
             );
         }
 
-        if is_qris_manual && (ord.status == "cancelled" || ord.status == "expired") && !ord.last_error.is_empty() {
+        if is_qris_manual && (ord.status == "cancelled" || ord.status == "expired" || ord.status == "failed") && !ord.last_error.is_empty() {
             card = card.child(
                 recessed_box(p, neu)
                     .rounded(px(10.0))
@@ -702,15 +702,9 @@ pub fn render_billing(
                 neu_pill(
                     "billing-new-order",
                     if en {
-                        if ord.status == "cancelled" || ord.status == "expired" || ord.status == "failed" {
-                            "Back to Plans"
-                        } else {
-                            "Change Method"
-                        }
-                    } else if ord.status == "cancelled" || ord.status == "expired" || ord.status == "failed" {
-                        "Kembali ke Paket"
+                        "Back to Plans"
                     } else {
-                        "Ganti Metode"
+                        "Kembali ke Paket"
                     },
                     false,
                     p,
@@ -719,6 +713,7 @@ pub fn render_billing(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.billing_poll_seq
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    this.billing_submitting = false;
                     this.billing_order = None;
                     this.billing_qr_cache = None;
                     this.billing_confirm_cancel = false;

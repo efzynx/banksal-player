@@ -110,7 +110,8 @@ private fun planRelation(
     if (sub == null || sub.isOwner || sub.subscription == null) return "new"
     val s = sub.subscription
     val nowSec = System.currentTimeMillis() / 1000L
-    val activePaid = (s.status == "active" || s.status == "grace") && s.graceUntil > nowSec
+    val activePaid = (s.status == "active" && (s.currentPeriodEnd > nowSec || s.graceUntil > nowSec)) ||
+        (s.status == "grace" && s.graceUntil > nowSec)
     if (!activePaid) return "new"
     val curSlug = s.tierSlug.lowercase(Locale.ROOT)
     if (plan.slug.lowercase(Locale.ROOT) == curSlug) return "renew"
@@ -153,12 +154,18 @@ private fun renderQrBitmap(mat: QrMatrixPayload, targetPx: Int): Bitmap? {
     return bmp
 }
 
+private sealed class SaveQrisResult {
+    data object SavedGallery : SaveQrisResult()
+    data class SavedAppFolder(val path: String) : SaveQrisResult()
+    data object Failed : SaveQrisResult()
+}
+
 private fun saveQrisCardToDevice(
     context: Context,
     ord: BillingOrder,
     qrBmp: Bitmap,
     str: BanksalStrings,
-): Boolean {
+): SaveQrisResult {
     val w = 720
     val h = 960
     val card = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -227,34 +234,57 @@ private fun saveQrisCardToDevice(
 
     val safeId = ord.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
     val fileName = "banksal-qris-$safeId.png"
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        var insertedUri: Uri? = null
+        try {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/BANKSAL")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
+                ?: return SaveQrisResult.Failed
+            insertedUri = uri
+            val compressed = resolver.openOutputStream(uri)?.use { out ->
                 card.compress(Bitmap.CompressFormat.PNG, 100, out)
-            } ?: return@runCatching false
+            } ?: false
+            if (!compressed) {
+                resolver.delete(uri, null, null)
+                return SaveQrisResult.Failed
+            }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
-        } else {
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return@runCatching false
-            if (!dir.exists()) dir.mkdirs()
+            val updatedRows = resolver.update(uri, values, null, null)
+            if (updatedRows <= 0) {
+                resolver.delete(uri, null, null)
+                return SaveQrisResult.Failed
+            }
+            SaveQrisResult.SavedGallery
+        } catch (_: Throwable) {
+            insertedUri?.let { runCatching { resolver.delete(it, null, null) } }
+            SaveQrisResult.Failed
+        }
+    } else {
+        try {
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                ?: return SaveQrisResult.Failed
+            if (!dir.exists() && !dir.mkdirs()) return SaveQrisResult.Failed
             val outFile = File(dir, fileName)
-            FileOutputStream(outFile).use { out ->
+            val compressed = FileOutputStream(outFile).use { out ->
                 card.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            true
+            if (!compressed) {
+                runCatching { outFile.delete() }
+                SaveQrisResult.Failed
+            } else {
+                SaveQrisResult.SavedAppFolder(outFile.absolutePath)
+            }
+        } catch (_: Throwable) {
+            SaveQrisResult.Failed
         }
-    }.getOrDefault(false)
+    }
 }
 
 private data class MobileCheckoutTarget(
@@ -306,14 +336,15 @@ fun BillingDialog(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var qrPayloadCached by remember { mutableStateOf("") }
     var pollSeq by remember { mutableLongStateOf(0L) }
+    var accountGen by remember { mutableLongStateOf(0L) }
     var settledOrderIds by remember { mutableStateOf(setOf<String>()) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    fun savePendingOrderId(id: String?) {
+    fun savePendingOrderId(id: String?, key: String = pendingKey) {
         if (id.isNullOrBlank()) {
-            prefs.edit().remove(pendingKey).apply()
+            prefs.edit().remove(key).apply()
         } else {
-            prefs.edit().putString(pendingKey, id).apply()
+            prefs.edit().putString(key, id).apply()
         }
     }
 
@@ -327,34 +358,42 @@ fun BillingDialog(
 
     fun applyOrderUpdate(
         updated: BillingOrder,
+        expectedAccountGen: Long? = null,
         expectedOrderId: String? = null,
         expectedSeq: Long? = null,
+        fromAction: Boolean = false,
+        targetPendingKey: String = pendingKey,
     ) {
+        if (expectedAccountGen != null && expectedAccountGen != accountGen) return
         if (expectedSeq != null && expectedSeq != pollSeq) return
         val cur = activeOrder
         if (expectedOrderId != null && cur?.id != expectedOrderId) return
         if (cur != null && cur.id == updated.id && cur.status == "paid" && updated.status != "paid") {
             return
         }
+        val orderChanged = cur?.id != updated.id
+        val statusChanged = cur?.status != updated.status
         pollSeq += 1L
         activeOrder = updated
-        payerNote = updated.payerNote
-        showCancelConfirm = false
+        if (fromAction || orderChanged || statusChanged) {
+            payerNote = updated.payerNote
+            showCancelConfirm = false
+        }
         upsertOrder(updated)
         when (updated.status) {
-            "creating", "pending", "awaiting_verification" -> savePendingOrderId(updated.id)
+            "creating", "pending", "awaiting_verification" -> savePendingOrderId(updated.id, targetPendingKey)
             "paid" -> {
-                savePendingOrderId(null)
+                savePendingOrderId(null, targetPendingKey)
                 if (updated.id !in settledOrderIds) {
                     settledOrderIds = settledOrderIds + updated.id
                     onSettled()
                 }
             }
-            "expired", "failed", "cancelled" -> savePendingOrderId(null)
+            "expired", "failed", "cancelled" -> savePendingOrderId(null, targetPendingKey)
         }
     }
 
-    fun loadData() {
+    fun loadData(opGen: Long = accountGen, opPendingKey: String = pendingKey) {
         loading = true
         errorMsg = null
         infoMsg = null
@@ -364,6 +403,7 @@ fun BillingDialog(
             val chRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingChannels() }
             val subRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingSubscription() }
             val ordListRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrders() }
+            if (opGen != accountGen) return@launch
             plansRes.onSuccess { plansPayload = it }.onFailure { errorMsg = it.message }
             chRes.onSuccess { payload ->
                 channels = payload.channels
@@ -380,24 +420,49 @@ fun BillingDialog(
             ordListRes.onSuccess { orders = it }
 
             // Pulihkan order pending / awaiting_verification tersimpan untuk akun ini bila ada.
-            val savedOrderId = prefs.getString(pendingKey, null)
+            val savedOrderId = prefs.getString(opPendingKey, null)
             if (!savedOrderId.isNullOrBlank() && activeOrder == null) {
                 val ordRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(savedOrderId) }
+                if (opGen != accountGen) return@launch
                 ordRes.onSuccess { restored ->
                     if (isOrderActive(restored) || restored.status == "paid") {
-                        applyOrderUpdate(restored)
+                        applyOrderUpdate(restored, expectedAccountGen = opGen, targetPendingKey = opPendingKey)
                     } else {
-                        savePendingOrderId(null)
+                        savePendingOrderId(null, opPendingKey)
                     }
                 }.onFailure {
-                    savePendingOrderId(null)
+                    savePendingOrderId(null, opPendingKey)
                 }
             }
             loading = false
         }
     }
 
-    LaunchedEffect(accountId) { loadData() }
+    LaunchedEffect(accountId) {
+        accountGen += 1L
+        pollSeq += 1L
+        val opGen = accountGen
+        plansPayload = BillingPlansPayload()
+        channels = emptyList()
+        subPayload = null
+        orders = emptyList()
+        target = null
+        selectedChannel = ""
+        mobile = ""
+        email = initialEmail
+        cashtag = ""
+        payerNote = ""
+        submitting = false
+        showCancelConfirm = false
+        activeOrder = null
+        qrBitmap = null
+        qrPayloadCached = ""
+        settledOrderIds = emptySet()
+        errorMsg = null
+        infoMsg = null
+        channelsError = null
+        loadData(opGen = opGen, opPendingKey = pendingKey)
+    }
 
     // Generate QR bitmap off the main thread whenever the active order's qrString changes.
     val activeQrString = activeOrder?.instrument?.takeIf { it.kind == "qris" }?.qrString.orEmpty()
@@ -417,30 +482,37 @@ fun BillingDialog(
         qrBitmap = bmp
     }
 
-    // Countdown + polling hemat rate-limit (pending: 15s 2 menit pertama lalu 60s; awaiting_verification: 30s).
-    LaunchedEffect(activeOrder?.id, activeOrder?.status) {
+    // Countdown + polling hemat rate-limit (creating: 5s; pending: 15s 2 menit pertama lalu 60s; awaiting_verification: 30s).
+    LaunchedEffect(accountId, activeOrder?.id, activeOrder?.status) {
         val ord = activeOrder ?: return@LaunchedEffect
-        if (ord.status != "pending" && ord.status != "awaiting_verification") return@LaunchedEffect
+        if (!isOrderActive(ord)) return@LaunchedEffect
+        val opGen = accountGen
+        val opPendingKey = pendingKey
         val createdMs = ord.createdAt * 1000L
         var elapsedTicks = 0
-        while (activeOrder?.id == ord.id && (activeOrder?.status == "pending" || activeOrder?.status == "awaiting_verification")) {
+        while (opGen == accountGen && activeOrder?.id == ord.id && activeOrder?.let { isOrderActive(it) } == true) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
             elapsedTicks++
             val ageSec = (nowMs - createdMs) / 1000L
-            val interval = if (activeOrder?.status == "awaiting_verification") {
-                30
-            } else if (ageSec < 120L) {
-                15
-            } else {
-                60
+            val interval = when (activeOrder?.status) {
+                "creating" -> 5
+                "awaiting_verification" -> 30
+                else -> if (ageSec < 120L) 15 else 60
             }
             if (elapsedTicks >= interval) {
                 elapsedTicks = 0
                 val seq = ++pollSeq
                 val res = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(ord.id) }
                 res.onSuccess { updated ->
-                    applyOrderUpdate(updated, expectedOrderId = ord.id, expectedSeq = seq)
+                    applyOrderUpdate(
+                        updated,
+                        expectedAccountGen = opGen,
+                        expectedOrderId = ord.id,
+                        expectedSeq = seq,
+                        fromAction = false,
+                        targetPendingKey = opPendingKey,
+                    )
                 }
             }
         }
@@ -461,14 +533,27 @@ fun BillingDialog(
                     ),
                     onClick = {
                         val orderId = ord?.id ?: return@Button
+                        val opGen = accountGen
+                        val opPendingKey = pendingKey
+                        val opSeq = ++pollSeq
                         submitting = true
                         errorMsg = null
                         scope.launch {
                             val res = withContext(Dispatchers.IO) { BanksalNativeBridge.cancelBillingOrder(orderId) }
-                            res.onSuccess { applyOrderUpdate(it) }
-                                .onFailure { errorMsg = it.message }
-                            submitting = false
-                            showCancelConfirm = false
+                            if (opGen == accountGen && opSeq == pollSeq) {
+                                res.onSuccess {
+                                    applyOrderUpdate(
+                                        it,
+                                        expectedAccountGen = opGen,
+                                        expectedOrderId = orderId,
+                                        expectedSeq = opSeq,
+                                        fromAction = true,
+                                        targetPendingKey = opPendingKey,
+                                    )
+                                }.onFailure { errorMsg = it.message }
+                                submitting = false
+                                showCancelConfirm = false
+                            }
                         }
                     },
                 ) {
@@ -629,7 +714,7 @@ fun BillingDialog(
                             )
                         }
 
-                        if (isQrisManual && (ord.status == "cancelled" || ord.status == "expired") && ord.lastError.isNotBlank()) {
+                        if (isQrisManual && (ord.status == "cancelled" || ord.status == "expired" || ord.status == "failed") && ord.lastError.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.errorContainer,
@@ -718,14 +803,22 @@ fun BillingDialog(
                                             }
                                             OutlinedButton(
                                                 onClick = {
+                                                    val opGen = accountGen
                                                     scope.launch {
                                                         val saved = withContext(Dispatchers.IO) {
                                                             saveQrisCardToDevice(context, ord, bmp, str)
                                                         }
-                                                        if (saved) {
-                                                            infoMsg = str.billingQrisSaved
-                                                        } else {
-                                                            errorMsg = str.billingQrisSaveFailed
+                                                        if (opGen != accountGen) return@launch
+                                                        when (saved) {
+                                                            is SaveQrisResult.SavedGallery -> {
+                                                                infoMsg = str.billingQrisSaved
+                                                            }
+                                                            is SaveQrisResult.SavedAppFolder -> {
+                                                                infoMsg = str.billingQrisSavedAppFolder(saved.path)
+                                                            }
+                                                            is SaveQrisResult.Failed -> {
+                                                                errorMsg = str.billingQrisSaveFailed
+                                                            }
                                                         }
                                                     }
                                                 },
@@ -764,6 +857,9 @@ fun BillingDialog(
                             Button(
                                 enabled = !submitting,
                                 onClick = {
+                                    val opGen = accountGen
+                                    val opPendingKey = pendingKey
+                                    val opSeq = ++pollSeq
                                     submitting = true
                                     errorMsg = null
                                     infoMsg = null
@@ -771,9 +867,19 @@ fun BillingDialog(
                                         val res = withContext(Dispatchers.IO) {
                                             BanksalNativeBridge.confirmBillingOrder(ord.id, payerNote.trim())
                                         }
-                                        res.onSuccess { applyOrderUpdate(it) }
-                                            .onFailure { errorMsg = it.message }
-                                        submitting = false
+                                        if (opGen == accountGen && opSeq == pollSeq) {
+                                            res.onSuccess {
+                                                applyOrderUpdate(
+                                                    it,
+                                                    expectedAccountGen = opGen,
+                                                    expectedOrderId = ord.id,
+                                                    expectedSeq = opSeq,
+                                                    fromAction = true,
+                                                    targetPendingKey = opPendingKey,
+                                                )
+                                            }.onFailure { errorMsg = it.message }
+                                            submitting = false
+                                        }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onPrimary),
@@ -807,6 +913,7 @@ fun BillingDialog(
                                 OutlinedButton(
                                     onClick = {
                                         pollSeq += 1L
+                                        submitting = false
                                         if (!isOrderActive(ord)) {
                                             savePendingOrderId(null)
                                         }
@@ -814,23 +921,30 @@ fun BillingDialog(
                                     },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text(
-                                        if (ord.status == "cancelled" || ord.status == "expired" || ord.status == "failed") {
-                                            str.billingBack
-                                        } else {
-                                            str.billingChangeMethod
-                                        },
-                                    )
+                                    Text(str.billingBack)
                                 }
                             }
                             Button(
                                 onClick = {
+                                    val opGen = accountGen
+                                    val opPendingKey = pendingKey
                                     scope.launch {
                                         val seq = ++pollSeq
                                         val res = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(ord.id) }
                                         res.onSuccess {
-                                            applyOrderUpdate(it, expectedOrderId = ord.id, expectedSeq = seq)
-                                        }.onFailure { errorMsg = it.message }
+                                            applyOrderUpdate(
+                                                it,
+                                                expectedAccountGen = opGen,
+                                                expectedOrderId = ord.id,
+                                                expectedSeq = seq,
+                                                fromAction = false,
+                                                targetPendingKey = opPendingKey,
+                                            )
+                                        }.onFailure {
+                                            if (opGen == accountGen && seq == pollSeq) {
+                                                errorMsg = it.message
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
@@ -906,6 +1020,9 @@ fun BillingDialog(
                             Button(
                                 enabled = !submitting && selectedChannel.isNotBlank() && (isQrisManualSelected || mobile.isNotBlank()),
                                 onClick = {
+                                    val opGen = accountGen
+                                    val opPendingKey = pendingKey
+                                    val opSeq = ++pollSeq
                                     submitting = true
                                     errorMsg = null
                                     scope.launch {
@@ -921,23 +1038,40 @@ fun BillingDialog(
                                                 cashtag = if (selectedChannel == "ewallet/jenius") cashtag.trim() else null,
                                             )
                                         }
-                                        res.onSuccess { applyOrderUpdate(it) }
-                                            .onFailure { err ->
+                                        if (opGen != accountGen) return@launch
+                                        res.onSuccess {
+                                            applyOrderUpdate(
+                                                it,
+                                                expectedAccountGen = opGen,
+                                                fromAction = true,
+                                                targetPendingKey = opPendingKey,
+                                            )
+                                        }.onFailure { err ->
+                                            if (opSeq == pollSeq) {
                                                 errorMsg = err.message
-                                                // Bila server menolak karena masih ada order aktif, tarik ulang daftar order.
-                                                val listRes = withContext(Dispatchers.IO) {
-                                                    BanksalNativeBridge.getBillingOrders()
-                                                }
-                                                listRes.onSuccess { list ->
-                                                    orders = list
-                                                    val existing = list.firstOrNull { isOrderActive(it) }
-                                                    if (existing != null && (err.message?.contains("aktif", ignoreCase = true) == true || err.message?.contains("active order", ignoreCase = true) == true)) {
-                                                        target = null
-                                                        applyOrderUpdate(existing)
-                                                    }
+                                            }
+                                            // Bila server menolak karena masih ada order aktif, tarik ulang daftar order.
+                                            val listRes = withContext(Dispatchers.IO) {
+                                                BanksalNativeBridge.getBillingOrders()
+                                            }
+                                            if (opGen != accountGen) return@onFailure
+                                            listRes.onSuccess { list ->
+                                                orders = list
+                                                val existing = list.firstOrNull { isOrderActive(it) }
+                                                if (existing != null && (err.message?.contains("aktif", ignoreCase = true) == true || err.message?.contains("active order", ignoreCase = true) == true)) {
+                                                    target = null
+                                                    applyOrderUpdate(
+                                                        existing,
+                                                        expectedAccountGen = opGen,
+                                                        fromAction = true,
+                                                        targetPendingKey = opPendingKey,
+                                                    )
                                                 }
                                             }
-                                        submitting = false
+                                        }
+                                        if (opGen == accountGen) {
+                                            submitting = false
+                                        }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onPrimary),
