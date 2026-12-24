@@ -528,12 +528,16 @@ pub enum BgEvent {
     StreamCacheStats(banksal_core::StreamCacheStats),
     BillingLoaded {
         gen: u64,
+        account_id: String,
         plans: Result<banksal_core::BillingPlansResponse, String>,
-        channels: Vec<banksal_core::BillingChannel>,
+        channels: Result<Vec<banksal_core::BillingChannel>, String>,
         subscription: Option<banksal_core::BillingSubscriptionResponse>,
     },
     BillingOrderUpdated {
         gen: u64,
+        account_id: String,
+        expected_order_id: Option<String>,
+        poll_seq: u64,
         order: Result<banksal_core::BillingOrder, String>,
         from_checkout: bool,
     },
@@ -746,6 +750,7 @@ pub struct BanksalApp {
     pub billing_error: String,
     pub billing_plans: banksal_core::BillingPlansResponse,
     pub billing_channels: Vec<banksal_core::BillingChannel>,
+    pub billing_channels_error: String,
     pub billing_sub: Option<banksal_core::BillingSubscriptionResponse>,
     pub billing_yearly: bool,
     pub billing_donation_input: String,
@@ -757,6 +762,7 @@ pub struct BanksalApp {
     pub billing_order: Option<banksal_core::BillingOrder>,
     pub billing_last_poll_at: Option<Instant>,
     pub billing_gen: Arc<AtomicU64>,
+    pub billing_poll_seq: Arc<AtomicU64>,
     pub dac_devices: Vec<DacDeviceInfo>,
     pub audio_devices: Vec<String>,
     pub stream_cache_mb: f64,
@@ -1267,6 +1273,7 @@ impl BanksalApp {
             billing_error: String::new(),
             billing_plans: banksal_core::BillingPlansResponse::default(),
             billing_channels: Vec::new(),
+            billing_channels_error: String::new(),
             billing_sub: None,
             billing_yearly: false,
             billing_donation_input: "50000".to_string(),
@@ -1278,6 +1285,7 @@ impl BanksalApp {
             billing_order: None,
             billing_last_poll_at: None,
             billing_gen: Arc::new(AtomicU64::new(0)),
+            billing_poll_seq: Arc::new(AtomicU64::new(0)),
             dac_devices,
             audio_devices,
             stream_cache_mb: 0.0,
@@ -2175,7 +2183,21 @@ impl BanksalApp {
             self.audio.stop_and_release_sync();
         }
 
-        // Batalkan semua unduhan dan unggahan Vault akun lama
+        // Batalkan semua unduhan, unggahan Vault, dan state billing akun lama
+        self.billing_gen.fetch_add(1, Ordering::SeqCst);
+        self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
+        self.billing_loading = false;
+        self.billing_submitting = false;
+        self.billing_error.clear();
+        self.billing_channels_error.clear();
+        self.billing_channels.clear();
+        self.billing_selected_channel.clear();
+        self.billing_plans = banksal_core::BillingPlansResponse::default();
+        self.billing_sub = None;
+        self.billing_target = None;
+        self.billing_order = None;
+        self.billing_last_poll_at = None;
+        self.billing_email_input.clear();
         self.cancel_all_downloads();
         self.download_jobs.clear();
         self.cancel_all_uploads_silent();
@@ -9754,11 +9776,12 @@ impl BanksalApp {
             }
             BgEvent::BillingLoaded {
                 gen,
+                account_id,
                 plans,
                 channels,
                 subscription,
             } => {
-                if self.billing_gen.load(Ordering::SeqCst) != gen {
+                if self.billing_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
                     return;
                 }
                 self.billing_loading = false;
@@ -9769,29 +9792,66 @@ impl BanksalApp {
                     }
                     Err(e) => self.billing_error = e,
                 }
-                if !channels.is_empty() && self.billing_selected_channel.is_empty() {
-                    self.billing_selected_channel = channels[0].code.clone();
+                match channels {
+                    Ok(list) => {
+                        self.billing_channels_error.clear();
+                        let still_valid = !self.billing_selected_channel.is_empty()
+                            && list.iter().any(|c| c.code == self.billing_selected_channel);
+                        if !still_valid {
+                            self.billing_selected_channel = list
+                                .first()
+                                .map(|c| c.code.clone())
+                                .unwrap_or_default();
+                        }
+                        self.billing_channels = list;
+                    }
+                    Err(e) => {
+                        self.billing_channels.clear();
+                        self.billing_selected_channel.clear();
+                        self.billing_channels_error = e;
+                    }
                 }
-                self.billing_channels = channels;
                 self.billing_sub = subscription;
             }
             BgEvent::BillingOrderUpdated {
                 gen,
+                account_id,
+                expected_order_id,
+                poll_seq,
                 order,
                 from_checkout,
             } => {
-                if self.billing_gen.load(Ordering::SeqCst) != gen {
+                if self.billing_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
                     return;
                 }
                 if from_checkout {
                     self.billing_submitting = false;
+                } else {
+                    if self.billing_poll_seq.load(Ordering::SeqCst) != poll_seq {
+                        return;
+                    }
+                    if let Some(ref want_id) = expected_order_id {
+                        if self.billing_order.as_ref().map(|o| o.id.as_str())
+                            != Some(want_id.as_str())
+                        {
+                            return;
+                        }
+                    }
                 }
                 match order {
                     Ok(ord) => {
-                        let became_paid = ord.status == "paid"
-                            && self.billing_order.as_ref().map(|o| o.status.as_str())
-                                != Some("paid");
+                        let cur_is_paid = self
+                            .billing_order
+                            .as_ref()
+                            .map(|o| o.id == ord.id && o.status == "paid")
+                            .unwrap_or(false);
+                        // Jangan pernah menurunkan status terminal paid kembali ke pending.
+                        if cur_is_paid && ord.status != "paid" {
+                            return;
+                        }
+                        let became_paid = ord.status == "paid" && !cur_is_paid;
                         self.billing_error.clear();
+                        self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
                         self.billing_order = Some(ord);
                         if became_paid {
                             self.show_toast(if self.is_english() {
@@ -9816,7 +9876,10 @@ impl BanksalApp {
         self.route = Route::Billing;
         self.billing_target = None;
         self.billing_order = None;
+        self.billing_submitting = false;
+        self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
         self.billing_error.clear();
+        self.billing_channels_error.clear();
         if self.billing_email_input.is_empty() {
             if let Some(ref u) = self.profile {
                 self.billing_email_input = u.email.clone();
@@ -9830,20 +9893,25 @@ impl BanksalApp {
             return;
         };
         let gen = self.billing_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
+        self.billing_submitting = false;
+        let account_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         let en = self.is_english();
         self.billing_loading = true;
         self.billing_error.clear();
+        self.billing_channels_error.clear();
         self.rt.spawn(async move {
             let plans = cli.billing_plans().await.map_err(|e| e.user_message(en));
             let channels = cli
                 .billing_channels()
                 .await
                 .map(|r| r.channels)
-                .unwrap_or_default();
+                .map_err(|e| e.user_message(en));
             let subscription = cli.billing_subscription().await.ok();
             let _ = tx.send(BgEvent::BillingLoaded {
                 gen,
+                account_id,
                 plans,
                 channels,
                 subscription,
@@ -9866,16 +9934,20 @@ impl BanksalApp {
         let email = self.billing_email_input.trim().to_string();
         let cashtag = self.billing_cashtag_input.trim().to_string();
         let en = self.is_english();
-        if channel.is_empty() || mobile.is_empty() {
+        let channel_valid = !channel.is_empty()
+            && self.billing_channels.iter().any(|c| c.code == channel);
+        if !channel_valid || mobile.is_empty() {
             self.billing_error = if en {
-                "Select a payment method and enter your phone number."
+                "Select an available payment method and enter your phone number."
             } else {
-                "Pilih metode pembayaran dan masukkan nomor telepon."
+                "Pilih metode pembayaran yang aktif dan masukkan nomor telepon."
             }
             .into();
             return;
         }
         let gen = self.billing_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let poll_seq = self.billing_poll_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let tx = self.bg_tx.clone();
         self.billing_submitting = true;
         self.billing_error.clear();
@@ -9901,6 +9973,9 @@ impl BanksalApp {
                 .map_err(|e| e.user_message(en));
             let _ = tx.send(BgEvent::BillingOrderUpdated {
                 gen,
+                account_id,
+                expected_order_id: None,
+                poll_seq,
                 order: res,
                 from_checkout: true,
             });
@@ -9915,16 +9990,22 @@ impl BanksalApp {
             return;
         };
         let gen = self.billing_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let order_id = ord.id.clone();
+        let poll_seq = self.billing_poll_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let tx = self.bg_tx.clone();
         let en = self.is_english();
         self.billing_last_poll_at = Some(Instant::now());
         self.rt.spawn(async move {
             let res = cli
-                .billing_order(&ord.id)
+                .billing_order(&order_id)
                 .await
                 .map_err(|e| e.user_message(en));
             let _ = tx.send(BgEvent::BillingOrderUpdated {
                 gen,
+                account_id,
+                expected_order_id: Some(order_id),
+                poll_seq,
                 order: res,
                 from_checkout: false,
             });

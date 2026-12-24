@@ -868,6 +868,7 @@ fun ProfileScreen(
     }
     if (showBillingDialog) {
         BillingDialog(
+            accountId = acct?.id.orEmpty().ifBlank { profile?.id?.toString().orEmpty() },
             initialEmail = profile?.email.orEmpty(),
             onDismiss = { showBillingDialog = false },
             onSettled = { onRefresh() },

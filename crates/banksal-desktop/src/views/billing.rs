@@ -371,6 +371,8 @@ pub fn render_billing(
                         neu,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.billing_poll_seq
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         this.billing_order = None;
                         cx.notify();
                     })),
@@ -383,27 +385,53 @@ pub fn render_billing(
 
     if let Some(target) = app.billing_target.clone() {
         let mut channels_row = div().flex().flex_wrap().gap(px(8.0));
-        for ch in &app.billing_channels {
-            let code = ch.code.clone();
-            let active = app.billing_selected_channel == ch.code;
-            let label = if ch.name.is_empty() {
-                ch.code.clone()
+        if app.billing_channels.is_empty() {
+            let err_txt = if !app.billing_channels_error.is_empty() {
+                app.billing_channels_error.clone()
+            } else if en {
+                "No active payment channels available.".to_string()
             } else {
-                ch.name.clone()
+                "Belum ada metode pembayaran aktif.".to_string()
             };
-            channels_row = channels_row.child(
-                neu_pill(
-                    SharedString::from(format!("bch-{code}")),
-                    label,
-                    active,
-                    p,
-                    neu,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.billing_selected_channel = code.clone();
-                    cx.notify();
-                })),
-            );
+            channels_row = channels_row
+                .items_center()
+                .child(div().text_size(px(12.5)).text_color(p.error).child(err_txt))
+                .child(
+                    neu_pill(
+                        "billing-retry-channels",
+                        if en { "Retry" } else { "Coba Lagi" },
+                        false,
+                        p,
+                        neu,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load_billing_data();
+                        cx.notify();
+                    })),
+                );
+        } else {
+            for ch in &app.billing_channels {
+                let code = ch.code.clone();
+                let active = app.billing_selected_channel == ch.code;
+                let label = if ch.name.is_empty() {
+                    ch.code.clone()
+                } else {
+                    ch.name.clone()
+                };
+                channels_row = channels_row.child(
+                    neu_pill(
+                        SharedString::from(format!("bch-{code}")),
+                        label,
+                        active,
+                        p,
+                        neu,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.billing_selected_channel = code.clone();
+                        cx.notify();
+                    })),
+                );
+            }
         }
 
         let mut form = surface_card(p, neu)
@@ -456,6 +484,11 @@ pub fn render_billing(
                 cx,
             ));
         }
+        let has_valid_channel = !app.billing_channels.is_empty()
+            && app
+                .billing_channels
+                .iter()
+                .any(|c| c.code == app.billing_selected_channel);
         form = form.child(
             div()
                 .flex()
@@ -486,7 +519,10 @@ pub fn render_billing(
                         p,
                         neu,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !has_valid_channel || this.billing_submitting {
+                            return;
+                        }
                         this.submit_billing_checkout();
                         cx.notify();
                     })),
@@ -674,8 +710,16 @@ pub fn render_billing(
                         .trim()
                         .parse::<i64>()
                         .unwrap_or(0);
-                    let min_a = this.billing_plans.donation_min_idr.max(10_000);
-                    let max_a = this.billing_plans.donation_max_idr.max(10_000_000);
+                    let min_a = if this.billing_plans.donation_min_idr > 0 {
+                        this.billing_plans.donation_min_idr
+                    } else {
+                        10_000
+                    };
+                    let max_a = if this.billing_plans.donation_max_idr > 0 {
+                        this.billing_plans.donation_max_idr
+                    } else {
+                        10_000_000
+                    };
                     if amt < min_a || amt > max_a {
                         this.billing_error = format!("{} - {}", fmt_idr(min_a), fmt_idr(max_a));
                         cx.notify();

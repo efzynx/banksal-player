@@ -1,5 +1,6 @@
 package id.banksal.player.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -71,6 +72,7 @@ private data class MobileCheckoutTarget(
 
 @Composable
 fun BillingDialog(
+    accountId: String,
     initialEmail: String,
     onDismiss: () -> Unit,
     onSettled: () -> Unit,
@@ -81,9 +83,14 @@ fun BillingDialog(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("banksal_billing_pending", Context.MODE_PRIVATE)
+    }
+    val pendingKey = remember(accountId) { "pending_order_${accountId.ifBlank { "default" }}" }
 
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var channelsError by remember { mutableStateOf<String?>(null) }
     var plansPayload by remember { mutableStateOf(BillingPlansPayload()) }
     var channels by remember { mutableStateOf<List<BillingChannel>>(emptyList()) }
     var subPayload by remember { mutableStateOf<BillingSubscriptionPayload?>(null) }
@@ -97,28 +104,81 @@ fun BillingDialog(
     var cashtag by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var activeOrder by remember { mutableStateOf<BillingOrder?>(null) }
+    var pollSeq by remember { mutableLongStateOf(0L) }
+    var settledOrderIds by remember { mutableStateOf(setOf<String>()) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    fun savePendingOrderId(id: String?) {
+        if (id.isNullOrBlank()) {
+            prefs.edit().remove(pendingKey).apply()
+        } else {
+            prefs.edit().putString(pendingKey, id).apply()
+        }
+    }
+
+    fun applyOrderUpdate(
+        updated: BillingOrder,
+        expectedOrderId: String? = null,
+        expectedSeq: Long? = null,
+    ) {
+        if (expectedSeq != null && expectedSeq != pollSeq) return
+        val cur = activeOrder
+        if (expectedOrderId != null && cur?.id != expectedOrderId) return
+        if (cur != null && cur.id == updated.id && cur.status == "paid" && updated.status != "paid") {
+            return
+        }
+        pollSeq += 1L
+        activeOrder = updated
+        when (updated.status) {
+            "pending" -> savePendingOrderId(updated.id)
+            "paid" -> {
+                savePendingOrderId(null)
+                if (updated.id !in settledOrderIds) {
+                    settledOrderIds = settledOrderIds + updated.id
+                    onSettled()
+                }
+            }
+            "expired", "failed", "cancelled" -> savePendingOrderId(null)
+        }
+    }
 
     fun loadData() {
         loading = true
         errorMsg = null
+        channelsError = null
         scope.launch {
             val plansRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingPlans() }
             val chRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingChannels() }
             val subRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingSubscription() }
             plansRes.onSuccess { plansPayload = it }.onFailure { errorMsg = it.message }
-            chRes.onSuccess {
-                channels = it.channels
-                if (selectedChannel.isBlank() && it.channels.isNotEmpty()) {
-                    selectedChannel = it.channels.first().code
+            chRes.onSuccess { payload ->
+                channels = payload.channels
+                if (selectedChannel.isBlank() || payload.channels.none { it.code == selectedChannel }) {
+                    selectedChannel = payload.channels.firstOrNull()?.code.orEmpty()
                 }
+                channelsError = null
+            }.onFailure { err ->
+                channels = emptyList()
+                selectedChannel = ""
+                channelsError = err.message ?: if (isEn) "Failed to load payment methods." else "Gagal memuat metode pembayaran."
             }
             subRes.onSuccess { subPayload = it }
+
+            // Pulihkan order pending yang tersimpan untuk akun ini bila ada.
+            val savedOrderId = prefs.getString(pendingKey, null)
+            if (!savedOrderId.isNullOrBlank() && activeOrder == null) {
+                val ordRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(savedOrderId) }
+                ordRes.onSuccess { restored ->
+                    applyOrderUpdate(restored)
+                }.onFailure {
+                    savePendingOrderId(null)
+                }
+            }
             loading = false
         }
     }
 
-    LaunchedEffect(Unit) { loadData() }
+    LaunchedEffect(accountId) { loadData() }
 
     // Countdown + polling hemat rate-limit (15s 2 menit pertama, lalu 60s).
     LaunchedEffect(activeOrder?.id, activeOrder?.status) {
@@ -126,7 +186,7 @@ fun BillingDialog(
         if (ord.status != "pending") return@LaunchedEffect
         val createdMs = ord.createdAt * 1000L
         var elapsedTicks = 0
-        while (activeOrder?.status == "pending") {
+        while (activeOrder?.id == ord.id && activeOrder?.status == "pending") {
             delay(1000L)
             nowMs = System.currentTimeMillis()
             elapsedTicks++
@@ -134,12 +194,10 @@ fun BillingDialog(
             val interval = if (ageSec < 120L) 15 else 60
             if (elapsedTicks >= interval) {
                 elapsedTicks = 0
+                val seq = ++pollSeq
                 val res = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(ord.id) }
                 res.onSuccess { updated ->
-                    activeOrder = updated
-                    if (updated.status == "paid") {
-                        onSettled()
-                    }
+                    applyOrderUpdate(updated, expectedOrderId = ord.id, expectedSeq = seq)
                 }
             }
         }
@@ -296,21 +354,33 @@ fun BillingDialog(
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(ord.id) }
-                                    res.onSuccess {
-                                        activeOrder = it
-                                        if (it.status == "paid") onSettled()
-                                    }.onFailure { errorMsg = it.message }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isEn) "Check Status" else "Cek Status")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    pollSeq += 1L
+                                    savePendingOrderId(null)
+                                    activeOrder = null
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (isEn) "Change Method" else "Ganti Metode")
+                            }
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val seq = ++pollSeq
+                                        val res = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingOrder(ord.id) }
+                                        res.onSuccess {
+                                            applyOrderUpdate(it, expectedOrderId = ord.id, expectedSeq = seq)
+                                        }.onFailure { errorMsg = it.message }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isEn) "Check Status" else "Cek Status")
+                            }
                         }
                     }
 
@@ -318,17 +388,28 @@ fun BillingDialog(
                         val t = target!!
                         Text("${formatIdr(t.amountIdr)}", color = c.accent, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                         Text(if (isEn) "Payment Method" else "Metode Pembayaran", color = c.soft, fontSize = 12.sp)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            channels.forEach { ch ->
-                                OutlinedButton(
-                                    onClick = { selectedChannel = ch.code },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (selectedChannel == ch.code) c.accent.copy(alpha = 0.16f) else c.canvas,
-                                        contentColor = c.ink,
-                                    ),
-                                ) {
-                                    Text(ch.name.ifBlank { ch.code })
+                        if (channels.isEmpty()) {
+                            Text(
+                                channelsError ?: if (isEn) "No active payment channels available." else "Belum ada metode pembayaran aktif.",
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.5.sp,
+                            )
+                            OutlinedButton(onClick = { loadData() }) {
+                                Text(if (isEn) "Retry" else "Coba Lagi")
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                channels.forEach { ch ->
+                                    OutlinedButton(
+                                        onClick = { selectedChannel = ch.code },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (selectedChannel == ch.code) c.accent.copy(alpha = 0.16f) else c.canvas,
+                                            contentColor = c.ink,
+                                        ),
+                                    ) {
+                                        Text(ch.name.ifBlank { ch.code })
+                                    }
                                 }
                             }
                         }
@@ -379,7 +460,7 @@ fun BillingDialog(
                                                 cashtag = if (selectedChannel == "ewallet/jenius") cashtag.trim() else null,
                                             )
                                         }
-                                        res.onSuccess { activeOrder = it }
+                                        res.onSuccess { applyOrderUpdate(it) }
                                             .onFailure { errorMsg = it.message }
                                         submitting = false
                                     }
