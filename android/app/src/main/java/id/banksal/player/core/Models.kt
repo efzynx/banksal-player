@@ -555,6 +555,102 @@ data class TrackProgressPayload(
     @SerialName("updated_at") val updatedAt: Long = 0L,
 )
 
+@Serializable
+data class BillingPlan(
+    val slug: String = "",
+    val name: String = "",
+    @SerialName("badge_color") val badgeColor: String = "neutral",
+    val description: String = "",
+    @SerialName("price_monthly_idr") val priceMonthlyIdr: Long = 0L,
+    @SerialName("price_yearly_idr") val priceYearlyIdr: Long = 0L,
+    @SerialName("can_stream") val canStream: Boolean = true,
+    @SerialName("can_download") val canDownload: Boolean = false,
+    @SerialName("exempt_stream_quota") val exemptStreamQuota: Boolean = false,
+    @SerialName("byo_enabled") val byoEnabled: Boolean = false,
+    @SerialName("vault_quota_gb") val vaultQuotaGb: Int = 0,
+    @SerialName("vault_unlimited") val vaultUnlimited: Boolean = false,
+)
+
+@Serializable
+data class BillingPlansPayload(
+    @SerialName("billing_enabled") val billingEnabled: Boolean = false,
+    @SerialName("donation_min_idr") val donationMinIdr: Long = 10_000L,
+    @SerialName("donation_max_idr") val donationMaxIdr: Long = 10_000_000L,
+    val plans: List<BillingPlan> = emptyList(),
+)
+
+@Serializable
+data class BillingChannel(
+    val code: String = "",
+    val name: String = "",
+    val type: String = "",
+    @SerialName("image_url") val imageUrl: String = "",
+)
+
+@Serializable
+data class BillingChannelsPayload(
+    @SerialName("billing_enabled") val billingEnabled: Boolean = false,
+    val channels: List<BillingChannel> = emptyList(),
+)
+
+@Serializable
+data class BillingInstrument(
+    val kind: String = "",
+    @SerialName("channel_code") val channelCode: String = "",
+    @SerialName("qr_string") val qrString: String = "",
+    @SerialName("qr_image_url") val qrImageUrl: String = "",
+    @SerialName("bank_code") val bankCode: String = "",
+    @SerialName("va_number") val vaNumber: String = "",
+    @SerialName("payment_code") val paymentCode: String = "",
+    @SerialName("action_url") val actionUrl: String = "",
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0L,
+)
+
+@Serializable
+data class BillingOrder(
+    val id: String = "",
+    val kind: String = "",
+    @SerialName("tier_slug") val tierSlug: String = "",
+    @SerialName("billing_period") val billingPeriod: String = "",
+    @SerialName("amount_idr") val amountIdr: Long = 0L,
+    @SerialName("channel_code") val channelCode: String = "",
+    val status: String = "",
+    @SerialName("mayar_transaction_id") val mayarTransactionId: String = "",
+    @SerialName("payment_link") val paymentLink: String = "",
+    val instrument: BillingInstrument? = null,
+    @SerialName("instrument_expires_at") val instrumentExpiresAt: Long = 0L,
+    @SerialName("invoice_expires_at") val invoiceExpiresAt: Long = 0L,
+    @SerialName("period_start") val periodStart: Long = 0L,
+    @SerialName("period_end") val periodEnd: Long = 0L,
+    val reused: Boolean = false,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class BillingSubscription(
+    @SerialName("user_id") val userId: Long = 0L,
+    @SerialName("tier_slug") val tierSlug: String = "",
+    val status: String = "",
+    @SerialName("billing_period") val billingPeriod: String = "",
+    @SerialName("current_period_start") val currentPeriodStart: Long = 0L,
+    @SerialName("current_period_end") val currentPeriodEnd: Long = 0L,
+    @SerialName("grace_until") val graceUntil: Long = 0L,
+)
+
+@Serializable
+data class BillingSubscriptionPayload(
+    @SerialName("billing_enabled") val billingEnabled: Boolean = false,
+    @SerialName("is_owner") val isOwner: Boolean = false,
+    val tier: String = "",
+    @SerialName("tier_name") val tierName: String = "",
+    @SerialName("tier_color") val tierColor: String = "neutral",
+    @SerialName("tier_source") val tierSource: String = "manual",
+    @SerialName("access_active") val accessActive: Boolean = false,
+    @SerialName("in_grace") val inGrace: Boolean = false,
+    val subscription: BillingSubscription? = null,
+)
+
 fun formatMs(ms: Long): String {
     val totalSecs = (ms.coerceAtLeast(0L) / 1000L)
     val mins = totalSecs / 60

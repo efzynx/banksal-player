@@ -331,6 +331,23 @@ pub fn render_profile(
                 )
                 .child(
                     div()
+                        .id("prof-open-billing")
+                        .pb(px(4.0))
+                        .border_b_2()
+                        .border_color(p.accent)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.78))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_billing();
+                            cx.notify();
+                        }))
+                        .child(if en { "Plans" } else { "Paket" }),
+                )
+                .child(
+                    div()
                         .id("prof-logout-link")
                         .pb(px(4.0))
                         .border_b_2()

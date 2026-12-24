@@ -4502,6 +4502,124 @@ mod android_jni {
     ) -> jstring {
         ret_str(&env, op_clear_stream_cache())
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingPlans(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_billing_plans())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingChannels(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_billing_channels())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingSubscription(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_billing_subscription())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingCheckout(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        req_json: JString<'_>,
+    ) -> jstring {
+        let raw = jstr(&mut env, req_json);
+        ret_str(&env, op_billing_checkout(&raw))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeBillingOrder(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        order_id: JString<'_>,
+    ) -> jstring {
+        let id = jstr(&mut env, order_id);
+        ret_str(&env, op_billing_order(&id))
+    }
+}
+
+pub fn op_billing_plans() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_plans()) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_channels() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_channels()) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_subscription() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_subscription()) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_checkout(req_json: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    let input: banksal_core::BillingCheckoutInput = match serde_json::from_str(req_json) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("Payload checkout tidak valid: {e}")),
+    };
+    match core.rt.block_on(cli.billing_checkout(&input)) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_billing_order(order_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    match core.rt.block_on(cli.billing_order(order_id.trim())) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
 }
 
 #[derive(Serialize)]

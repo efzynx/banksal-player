@@ -142,6 +142,11 @@ object BanksalNativeBridge {
         album: String,
         trackNo: Int,
     ): String
+    @JvmStatic private external fun nativeBillingPlans(): String
+    @JvmStatic private external fun nativeBillingChannels(): String
+    @JvmStatic private external fun nativeBillingSubscription(): String
+    @JvmStatic private external fun nativeBillingCheckout(reqJson: String): String
+    @JvmStatic private external fun nativeBillingOrder(orderId: String): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -385,4 +390,43 @@ object BanksalNativeBridge {
         trackNo: Int,
     ): Result<VaultMetadataUpdateResult> =
         decode(nativeUpdateVaultTrackMetadata(trackId, title, artist, album, trackNo))
+
+    fun getBillingPlans(): Result<BillingPlansPayload> = decode(nativeBillingPlans())
+    fun getBillingChannels(): Result<BillingChannelsPayload> = decode(nativeBillingChannels())
+    fun getBillingSubscription(): Result<BillingSubscriptionPayload> = decode(nativeBillingSubscription())
+    fun createBillingCheckout(
+        kind: String,
+        channelCode: String,
+        mobile: String,
+        email: String? = null,
+        tierSlug: String? = null,
+        billingPeriod: String? = null,
+        amountIdr: Long? = null,
+        cashtag: String? = null,
+    ): Result<BillingOrder> {
+        val body = buildString {
+            append("{")
+            append("\"kind\":\"").append(kind).append("\",")
+            append("\"channel_code\":").append(json.encodeToString(String.serializer(), channelCode)).append(",")
+            append("\"mobile\":").append(json.encodeToString(String.serializer(), mobile))
+            if (!tierSlug.isNullOrBlank()) {
+                append(",\"tier_slug\":").append(json.encodeToString(String.serializer(), tierSlug))
+            }
+            if (!billingPeriod.isNullOrBlank()) {
+                append(",\"billing_period\":").append(json.encodeToString(String.serializer(), billingPeriod))
+            }
+            if (amountIdr != null && amountIdr > 0L) {
+                append(",\"amount_idr\":").append(amountIdr)
+            }
+            if (!email.isNullOrBlank()) {
+                append(",\"email\":").append(json.encodeToString(String.serializer(), email))
+            }
+            if (!cashtag.isNullOrBlank()) {
+                append(",\"cashtag\":").append(json.encodeToString(String.serializer(), cashtag))
+            }
+            append("}")
+        }
+        return decode(nativeBillingCheckout(body))
+    }
+    fun getBillingOrder(orderId: String): Result<BillingOrder> = decode(nativeBillingOrder(orderId))
 }

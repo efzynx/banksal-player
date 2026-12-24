@@ -280,6 +280,7 @@ interface BanksalStrings {
     val profileTitle: String
     val editProfileTitle: String
     val editProfileMenu: String
+    val billingPlansMenu: String
     val listeningStatsTitle: String
     val vaultStorageTitle: String
     val accountsTitle: String
@@ -644,6 +645,7 @@ val IndonesianStrings = object : BanksalStrings {
     override val profileTitle: String = "Profil"
     override val editProfileTitle: String = "Edit Profil"
     override val editProfileMenu: String = "Edit Profil"
+    override val billingPlansMenu: String = "Paket & Donasi"
     override val listeningStatsTitle: String = "Statistik Mendengar"
     override val vaultStorageTitle: String = "Penyimpanan Vault"
     override val accountsTitle: String = "Kelola Akun"
@@ -1008,6 +1010,7 @@ val EnglishStrings = object : BanksalStrings {
     override val profileTitle: String = "Profile"
     override val editProfileTitle: String = "Edit Profile"
     override val editProfileMenu: String = "Edit Profile"
+    override val billingPlansMenu: String = "Plans & Donation"
     override val listeningStatsTitle: String = "Listening Statistics"
     override val vaultStorageTitle: String = "Vault Storage"
     override val accountsTitle: String = "Saved Accounts"
