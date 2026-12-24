@@ -739,9 +739,10 @@ impl AudioEngine {
 
     pub fn set_stream_cache_max_mb(&self, mb: u32) {
         let clamped = mb.clamp(32, 4096);
-        self.shared
+        let prev = self
+            .shared
             .stream_cache_max_mb
-            .store(clamped, Ordering::Relaxed);
+            .swap(clamped, Ordering::Relaxed);
         let base = self.stream_cache_base_dir();
         let account = self
             .shared
@@ -749,7 +750,39 @@ impl AudioEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "local".to_string());
-        crate::stream_cache::update_account_limit(&base, &account, clamped);
+        crate::stream_cache::set_active_account_limit(&base, &account, clamped);
+        if clamped < prev {
+            let _ = thread::Builder::new()
+                .name("banksal-cache-trim".into())
+                .spawn(move || {
+                    crate::stream_cache::update_account_limit(&base, &account, clamped);
+                });
+        }
+    }
+
+    /// Menerapkan batas cache baru dan memangkas disk secara sinkron (untuk worker/FFI I/O thread).
+    pub fn apply_stream_cache_max_mb_sync(
+        &self,
+        mb: u32,
+    ) -> crate::stream_cache::StreamCacheStats {
+        let clamped = mb.clamp(32, 4096);
+        let prev = self
+            .shared
+            .stream_cache_max_mb
+            .swap(clamped, Ordering::Relaxed);
+        let base = self.stream_cache_base_dir();
+        let account = self
+            .shared
+            .stream_cache_account
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "local".to_string());
+        if clamped < prev {
+            crate::stream_cache::update_account_limit(&base, &account, clamped);
+        } else {
+            crate::stream_cache::set_active_account_limit(&base, &account, clamped);
+        }
+        crate::stream_cache::cache_stats(&base, &account, clamped)
     }
 
     pub fn set_stream_cache_enabled(&self, enabled: bool) {
@@ -760,12 +793,22 @@ impl AudioEngine {
 
     pub fn set_stream_cache_account(&self, account: &str) {
         let acc = account.trim().to_string();
-        if let Ok(mut guard) = self.shared.stream_cache_account.lock() {
+        let changed = if let Ok(mut guard) = self.shared.stream_cache_account.lock() {
+            let diff = *guard != acc;
             *guard = acc.clone();
+            diff
+        } else {
+            false
+        };
+        if changed {
+            let base = self.stream_cache_base_dir();
+            let max_mb = self.shared.stream_cache_max_mb.load(Ordering::Relaxed);
+            let _ = thread::Builder::new()
+                .name("banksal-cache-trim".into())
+                .spawn(move || {
+                    crate::stream_cache::update_account_limit(&base, &acc, max_mb);
+                });
         }
-        let base = self.stream_cache_base_dir();
-        let max_mb = self.shared.stream_cache_max_mb.load(Ordering::Relaxed);
-        crate::stream_cache::update_account_limit(&base, &acc, max_mb);
     }
 
     fn stream_cache_base_dir(&self) -> PathBuf {

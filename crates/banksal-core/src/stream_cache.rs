@@ -172,9 +172,14 @@ fn dir_chunks_bytes(meta: &CacheMeta) -> u64 {
 
 static EVICT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTIVE_SOURCES: OnceLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = OnceLock::new();
+static INACTIVE_BYTES: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
 
 fn evict_mutex() -> &'static Mutex<()> {
     EVICT_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn inactive_bytes_map() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    INACTIVE_BYTES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn active_sources_snapshot() -> Vec<(PathBuf, Arc<Shared>)> {
@@ -193,9 +198,27 @@ fn active_sources_snapshot() -> Vec<(PathBuf, Arc<Shared>)> {
 fn active_entry_paths() -> HashSet<PathBuf> {
     active_sources_snapshot()
         .into_iter()
-        .filter(|(_, sh)| sh.active_sources.load(Ordering::SeqCst) > 0)
+        .filter(|(_, sh)| {
+            sh.active_sources.load(Ordering::SeqCst) > 0
+                || sh.worker_running.load(Ordering::SeqCst)
+        })
         .map(|(path, _)| path)
         .collect()
+}
+
+fn remove_active_if_same(entry_dir: &Path, shared: &Arc<Shared>) {
+    if let Some(reg) = ACTIVE_SOURCES.get() {
+        if let Ok(mut map) = reg.lock() {
+            let same = map
+                .get(entry_dir)
+                .and_then(|w| w.upgrade())
+                .map(|cur| Arc::ptr_eq(&cur, shared))
+                .unwrap_or(false);
+            if same {
+                map.remove(entry_dir);
+            }
+        }
+    }
 }
 
 struct Shared {
@@ -209,12 +232,15 @@ struct Shared {
     writer: Mutex<File>,
     error: Mutex<Option<String>>,
     stop: AtomicBool,
+    worker_running: AtomicBool,
     active_sources: AtomicUsize,
+    read_pos: AtomicU64,
     read_chunk: AtomicU64,
     priority_chunk: AtomicI64,
     prefetch_chunks: AtomicU64,
     bytes_per_sec: AtomicU64,
     max_cache_bytes: AtomicU64,
+    live_bytes: AtomicU64,
     reserved_bytes: AtomicU64,
     uncommitted_bytes: AtomicU64,
     status: Arc<StreamCacheStatus>,
@@ -224,6 +250,7 @@ struct ReserveGuard<'a> {
     shared: &'a Shared,
     bytes: u64,
     fits: bool,
+    free_bytes_before: u64,
 }
 
 impl Drop for ReserveGuard<'_> {
@@ -428,6 +455,7 @@ impl Read for CachedStreamSource {
                         ));
                     }
                     self.pos += read as u64;
+                    self.shared.read_pos.store(self.pos, Ordering::Relaxed);
                     self.shared.cv.notify_all();
                     return Ok(read);
                 }
@@ -489,6 +517,7 @@ impl Seek for CachedStreamSource {
         let chunk = clamped / CHUNK_SIZE;
         drop(meta);
         self.pos = clamped;
+        self.shared.read_pos.store(clamped, Ordering::Relaxed);
         self.shared.read_chunk.store(chunk, Ordering::Relaxed);
         self.shared.priority_chunk.store(chunk as i64, Ordering::Relaxed);
         self.shared.cv.notify_all();
@@ -520,10 +549,13 @@ impl Drop for CachedStreamSource {
         if remaining == 0 {
             self.shared.stop.store(true, Ordering::SeqCst);
             self.shared.cv.notify_all();
-            if let Some(reg) = ACTIVE_SOURCES.get() {
-                if let Ok(mut map) = reg.lock() {
-                    map.remove(&self.shared.entry_dir);
-                }
+            let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let worker_alive = self.shared.worker_running.load(Ordering::SeqCst);
+            let still_empty = self.shared.active_sources.load(Ordering::SeqCst) == 0;
+            if !worker_alive && still_empty {
+                remove_active_if_same(&self.shared.entry_dir, &self.shared);
+                let max_bytes = current_max_bytes(&self.shared);
+                enforce_limit_locked(&self.shared.acc_root, max_bytes, None, 0, true);
             }
         }
     }
@@ -626,6 +658,36 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
+        // Saat kuota penuh dan entri non-aktif habis, jeda unduhan sekuensial
+        // selama buffer sudah cukup jauh di depan reader agar tidak melampaui batas.
+        loop {
+            if shared.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let reader_pos = shared.read_pos.load(Ordering::Relaxed);
+            let need_for_reader = written < reader_pos.saturating_add(CHUNK_SIZE);
+            let (fits, _) = enforce_limit_with_reserve(
+                &shared.acc_root,
+                current_max_bytes(shared),
+                Some(&shared.entry_dir),
+                buf.len() as u64,
+                false,
+            );
+            if need_for_reader || fits {
+                break;
+            }
+            let guard = match shared.meta.lock() {
+                Ok(g) => g,
+                Err(_) => return Ok(()),
+            };
+            let _ = shared
+                .cv
+                .wait_timeout(guard, Duration::from_millis(200))
+                .map_err(|_| anyhow!("lock meta cache poisoned"))?;
+        }
+        if shared.stop.load(Ordering::SeqCst) {
+            break;
+        }
         let n = match resp.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -635,12 +697,8 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
             }
         };
         let next_written = written + n as u64;
-        let crossed_chunk = written == 0 || (next_written / CHUNK_SIZE) > (written / CHUNK_SIZE);
-        let write_guard = if crossed_chunk {
-            Some(acquire_write_budget(shared, CHUNK_SIZE.max(n as u64)))
-        } else {
-            None
-        };
+        // Reserve hanya delta byte baru `n` agar tidak tumpang tindih dengan uncommitted_bytes.
+        let write_guard = acquire_write_budget(shared, n as u64);
         if let Err(e) = write_at(shared, written, &buf[..n]) {
             drop(write_guard);
             shared.uncommitted_bytes.store(0, Ordering::Relaxed);
@@ -659,6 +717,7 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
             let total = m.total_bytes;
             shared.mark_chunks(&mut m, 0, written, total);
             let marked = dir_chunks_bytes(&m);
+            shared.live_bytes.store(marked, Ordering::Relaxed);
             shared
                 .uncommitted_bytes
                 .store(written.saturating_sub(marked), Ordering::Relaxed);
@@ -685,6 +744,7 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
         }
         let total = m.total_bytes;
         shared.mark_chunks(&mut m, 0, written, total);
+        shared.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
         if total > 0 && written >= total {
             m.completed = true;
         }
@@ -692,13 +752,21 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
     }
     shared.persist_meta();
     shared.update_buffered_status();
-    enforce_limit_with_reserve(&shared.acc_root, current_max_bytes(shared), Some(&shared.entry_dir), 0);
+    enforce_limit_with_reserve(
+        &shared.acc_root,
+        current_max_bytes(shared),
+        Some(&shared.entry_dir),
+        0,
+        true,
+    );
     shared.cv.notify_all();
     Ok(())
 }
 
 fn spawn_worker(shared: Arc<Shared>, initial_seq: Option<Response>) {
-    let _ = thread::Builder::new()
+    shared.worker_running.store(true, Ordering::SeqCst);
+    let shared_for_err = shared.clone();
+    if thread::Builder::new()
         .name("banksal-stream-cache".into())
         .spawn(move || {
             let res = run_worker(&shared, initial_seq);
@@ -711,10 +779,17 @@ fn spawn_worker(shared: Arc<Shared>, initial_seq: Option<Response>) {
             shared.stop.store(true, Ordering::SeqCst);
             shared.persist_meta();
             shared.cv.notify_all();
+            let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            shared.worker_running.store(false, Ordering::SeqCst);
             if shared.active_sources.load(Ordering::SeqCst) == 0 {
-                enforce_limit_with_reserve(&shared.acc_root, current_max_bytes(&shared), None, 0);
+                remove_active_if_same(&shared.entry_dir, &shared);
+                enforce_limit_locked(&shared.acc_root, current_max_bytes(&shared), None, 0, true);
             }
-        });
+        })
+        .is_err()
+    {
+        shared_for_err.worker_running.store(false, Ordering::SeqCst);
+    }
 }
 
 fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()> {
@@ -765,6 +840,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         }
                         let effective_total = m.total_bytes;
                         shared.mark_chunks(&mut m, 0, bytes.len() as u64, effective_total);
+                        shared.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
                         shared.update_completed(&mut m);
                         shared.status.range_supported.store(true, Ordering::Relaxed);
                         drop(m);
@@ -784,6 +860,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                                 m.total_bytes = len;
                             }
                             m.chunks.clear();
+                            shared.live_bytes.store(0, Ordering::Relaxed);
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -803,6 +880,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         Err(_) => return Ok(()),
                     };
                     m.chunks.clear();
+                    shared.live_bytes.store(0, Ordering::Relaxed);
                     m.completed = false;
                     shared.status.range_supported.store(false, Ordering::Relaxed);
                 }
@@ -907,33 +985,61 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                 };
 
                 let start_chunk = start_byte / CHUNK_SIZE;
-                let is_demand = (priority >= 0 && start_chunk == priority as u64)
+                let is_start_demand = (priority >= 0 && start_chunk == priority as u64)
                     || start_chunk <= read_chunk.saturating_add(1);
+                let mut end_inclusive = end_inclusive;
                 let batch_bytes = end_inclusive.saturating_sub(start_byte).saturating_add(1);
-                if !is_demand
-                    && !enforce_limit_with_reserve(
-                        &shared.acc_root,
-                        current_max_bytes(shared),
-                        Some(&shared.entry_dir),
-                        batch_bytes,
-                    )
-                {
-                    shared.update_buffered_status();
-                    let guard = match shared.meta.lock() {
-                        Ok(g) => g,
-                        Err(_) => return Ok(()),
-                    };
-                    let _ = shared
-                        .cv
-                        .wait_timeout(guard, Duration::from_millis(250))
-                        .map_err(|_| anyhow!("lock meta cache poisoned"))?;
-                    continue;
+                let (fits, free_bytes) = enforce_limit_with_reserve(
+                    &shared.acc_root,
+                    current_max_bytes(shared),
+                    Some(&shared.entry_dir),
+                    batch_bytes,
+                    false,
+                );
+                if !fits {
+                    if is_start_demand {
+                        // Batasi ke chunk yang benar-benar muat (minimal 1 chunk demand)
+                        // agar batch demand tidak ikut menarik 1–3 chunk prefetch melewati batas.
+                        let allowed_chunks = (free_bytes / CHUNK_SIZE).max(1);
+                        let capped_end = start_byte
+                            .saturating_add(allowed_chunks.saturating_mul(CHUNK_SIZE))
+                            .saturating_sub(1);
+                        end_inclusive = end_inclusive.min(capped_end);
+                    } else if free_bytes >= CHUNK_SIZE {
+                        let allowed_chunks = free_bytes / CHUNK_SIZE;
+                        let capped_end = start_byte
+                            .saturating_add(allowed_chunks.saturating_mul(CHUNK_SIZE))
+                            .saturating_sub(1);
+                        end_inclusive = end_inclusive.min(capped_end);
+                    } else {
+                        shared.update_buffered_status();
+                        let guard = match shared.meta.lock() {
+                            Ok(g) => g,
+                            Err(_) => return Ok(()),
+                        };
+                        let _ = shared
+                            .cv
+                            .wait_timeout(guard, Duration::from_millis(250))
+                            .map_err(|_| anyhow!("lock meta cache poisoned"))?;
+                        continue;
+                    }
                 }
 
                 match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), start_byte, end_inclusive)? {
                     FetchOutcome::Range { bytes, total } => {
                         let write_guard = acquire_write_budget(shared, bytes.len() as u64);
-                        if !write_guard.fits && !is_demand {
+                        let write_len = if write_guard.fits {
+                            bytes.len()
+                        } else if is_start_demand {
+                            let max_allowed = CHUNK_SIZE
+                                .max((write_guard.free_bytes_before / CHUNK_SIZE) * CHUNK_SIZE);
+                            bytes.len().min(max_allowed as usize)
+                        } else {
+                            let max_allowed =
+                                (write_guard.free_bytes_before / CHUNK_SIZE) * CHUNK_SIZE;
+                            bytes.len().min(max_allowed as usize)
+                        };
+                        if write_len == 0 && !bytes.is_empty() {
                             drop(write_guard);
                             shared.update_buffered_status();
                             let guard = match shared.meta.lock() {
@@ -946,8 +1052,8 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                                 .map_err(|_| anyhow!("lock meta cache poisoned"))?;
                             continue;
                         }
-                        if !bytes.is_empty() {
-                            write_at(shared, start_byte, &bytes)?;
+                        if write_len > 0 {
+                            write_at(shared, start_byte, &bytes[..write_len])?;
                         }
                         let mut m = match shared.meta.lock() {
                             Ok(g) => g,
@@ -958,7 +1064,8 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         }
                         let effective_total = if total > 0 { total } else { m.total_bytes };
                         let before = m.chunks.len();
-                        shared.mark_chunks(&mut m, start_byte, bytes.len() as u64, effective_total);
+                        shared.mark_chunks(&mut m, start_byte, write_len as u64, effective_total);
+                        shared.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
                         let progressed = m.chunks.len() > before;
                         shared.update_completed(&mut m);
                         let completed_now = m.completed;
@@ -967,7 +1074,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         shared.persist_meta();
                         shared.update_buffered_status();
                         shared.cv.notify_all();
-                        if bytes.is_empty() || (!progressed && !completed_now) {
+                        if write_len == 0 || (!progressed && !completed_now) {
                             // Hindari loop rapat bila server tidak memajukan data.
                             thread::sleep(Duration::from_millis(200));
                         }
@@ -983,6 +1090,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                                 m.total_bytes = len;
                             }
                             m.chunks.clear();
+                            shared.live_bytes.store(0, Ordering::Relaxed);
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -1050,6 +1158,7 @@ fn create_shared(
     }
 
     let max_bytes = (config.max_cache_mb.max(1) as u64) * 1024 * 1024;
+    let init_live_bytes = dir_chunks_bytes(&meta);
     let shared = Arc::new(Shared {
         url: url.to_string(),
         auth_header,
@@ -1061,12 +1170,15 @@ fn create_shared(
         writer: Mutex::new(writer),
         error: Mutex::new(None),
         stop: AtomicBool::new(false),
+        worker_running: AtomicBool::new(false),
         active_sources: AtomicUsize::new(1),
+        read_pos: AtomicU64::new(0),
         read_chunk: AtomicU64::new(0),
         priority_chunk: AtomicI64::new(-1),
         prefetch_chunks: AtomicU64::new(prefetch_chunks),
         bytes_per_sec: AtomicU64::new(bps),
         max_cache_bytes: AtomicU64::new(max_bytes),
+        live_bytes: AtomicU64::new(init_live_bytes),
         reserved_bytes: AtomicU64::new(0),
         uncommitted_bytes: AtomicU64::new(0),
         status,
@@ -1104,10 +1216,14 @@ pub fn open_cached_source_with_auth(
     let url_key = url_cache_key(url);
     let acc_root = account_dir(&config.base_dir, &config.account);
     let entry_dir = acc_root.join(&url_key);
-    fs::create_dir_all(&entry_dir)
-        .with_context(|| format!("buat folder cache stream {}", entry_dir.display()))?;
     let data_path = entry_dir.join("data.bin");
     let meta_path = entry_dir.join("meta.json");
+
+    // Pegang EVICT_LOCK lintas create_dir_all, create_shared, dan registrasi ACTIVE_SOURCES
+    // agar worker eviksi paralel tidak bisa menghapus folder entri yang baru dibuat.
+    let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(&entry_dir)
+        .with_context(|| format!("buat folder cache stream {}", entry_dir.display()))?;
 
     let reg = ACTIVE_SOURCES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut shared_opt: Option<Arc<Shared>> = None;
@@ -1120,7 +1236,8 @@ pub fn open_cached_source_with_auth(
         map.retain(|_, w| w.strong_count() > 0);
         if let Some(existing) = map.get(&entry_dir).and_then(|w| w.upgrade()) {
             let completed = existing.meta.lock().map(|m| m.completed).unwrap_or(false);
-            if completed || !existing.stop.load(Ordering::SeqCst) {
+            let alive = existing.active_sources.load(Ordering::SeqCst) > 0;
+            if alive && (completed || !existing.stop.load(Ordering::SeqCst)) {
                 existing.active_sources.fetch_add(1, Ordering::SeqCst);
                 shared_opt = Some(existing);
                 reused = true;
@@ -1156,7 +1273,8 @@ pub fn open_cached_source_with_auth(
     let reader = File::open(&data_path)
         .with_context(|| format!("buka pembaca cache {}", data_path.display()))?;
 
-    enforce_limit_with_reserve(&acc_root, max_bytes, Some(&entry_dir), 0);
+    enforce_limit_locked(&acc_root, max_bytes, Some(&entry_dir), 0, true);
+    drop(_evict_guard);
 
     if !reused {
         // pastikan status range terisi walau cache lama sudah lengkap
@@ -1178,17 +1296,19 @@ pub fn open_cached_source_with_auth(
 
 fn acquire_write_budget<'a>(shared: &'a Shared, reserve_bytes: u64) -> ReserveGuard<'a> {
     let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    let fits = enforce_limit_locked(
+    let (fits, free_bytes_before) = enforce_limit_locked(
         &shared.acc_root,
         current_max_bytes(shared),
         Some(&shared.entry_dir),
         reserve_bytes,
+        false,
     );
     shared.reserved_bytes.fetch_add(reserve_bytes, Ordering::SeqCst);
     ReserveGuard {
         shared,
         bytes: reserve_bytes,
         fits,
+        free_bytes_before,
     }
 }
 
@@ -1197,14 +1317,15 @@ fn enforce_limit_with_reserve(
     max_bytes: u64,
     protect: Option<&Path>,
     reserve_bytes: u64,
-) -> bool {
+    force_scan: bool,
+) -> (bool, u64) {
     let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    enforce_limit_locked(account_root, max_bytes, protect, reserve_bytes)
+    enforce_limit_locked(account_root, max_bytes, protect, reserve_bytes, force_scan)
 }
 
 #[cfg(test)]
 fn evict_lru(account_root: &Path, max_bytes: u64, protect: Option<&Path>) {
-    enforce_limit_with_reserve(account_root, max_bytes, protect, 0);
+    enforce_limit_with_reserve(account_root, max_bytes, protect, 0, true);
 }
 
 fn enforce_limit_locked(
@@ -1212,25 +1333,53 @@ fn enforce_limit_locked(
     max_bytes: u64,
     protect: Option<&Path>,
     reserve_bytes: u64,
-) -> bool {
-    let now = now_secs();
+    force_scan: bool,
+) -> (bool, u64) {
     let active_snapshot = active_sources_snapshot();
     let mut active_info: HashMap<PathBuf, (bool, u64, u64)> = HashMap::new();
+    let mut active_total = 0u64;
     for (path, sh) in active_snapshot {
-        let is_active = sh.active_sources.load(Ordering::SeqCst) > 0;
-        let live_bytes = sh.meta.lock().map(|m| dir_chunks_bytes(&m)).unwrap_or(0);
+        if sh.acc_root != account_root {
+            continue;
+        }
+        let is_active = sh.active_sources.load(Ordering::SeqCst) > 0
+            || sh.worker_running.load(Ordering::SeqCst);
+        let live_bytes = sh.live_bytes.load(Ordering::Relaxed);
         let inflight = sh
             .reserved_bytes
             .load(Ordering::Relaxed)
             .saturating_add(sh.uncommitted_bytes.load(Ordering::Relaxed));
+        active_total = active_total.saturating_add(live_bytes.saturating_add(inflight));
         active_info.insert(path, (is_active, live_bytes, inflight));
     }
 
+    // Fast path: bila total byte entri non-aktif sudah di-cache dan estimasi masih muat,
+    // hindari read_dir + parse seluruh meta.json pada tiap tulis chunk.
+    if !force_scan {
+        let cached_inactive = inactive_bytes_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(account_root).copied());
+        if let Some(inactive_bytes) = cached_inactive {
+            let est_total = inactive_bytes.saturating_add(active_total);
+            if est_total.saturating_add(reserve_bytes) <= max_bytes {
+                return (true, max_bytes.saturating_sub(est_total));
+            }
+        }
+    }
+
+    let now = now_secs();
     let mut items: Vec<(u64, u64, PathBuf, bool)> = Vec::new();
     let mut total = 0u64;
+    let mut inactive_total = 0u64;
     let rd = match fs::read_dir(account_root) {
         Ok(r) => r,
-        Err(_) => return reserve_bytes <= max_bytes,
+        Err(_) => {
+            if let Ok(mut m) = inactive_bytes_map().lock() {
+                m.insert(account_root.to_path_buf(), 0);
+            }
+            return (reserve_bytes <= max_bytes, max_bytes);
+        }
     };
     for ent in rd.flatten() {
         let path = ent.path();
@@ -1271,29 +1420,52 @@ fn enforce_limit_locked(
         let disk_bytes = dir_chunks_bytes(&meta);
         let bytes = match info {
             Some((_, live, inflight)) => disk_bytes.max(live).saturating_add(inflight),
-            None => disk_bytes,
+            None => {
+                inactive_total = inactive_total.saturating_add(disk_bytes);
+                disk_bytes
+            }
         };
         total = total.saturating_add(bytes);
         items.push((meta.last_access, bytes, path, is_protected));
     }
 
     let target_total = max_bytes.saturating_sub(reserve_bytes);
-    if total <= target_total {
-        return total.saturating_add(reserve_bytes) <= max_bytes;
+    if total > target_total {
+        items.sort_by_key(|(t, _, _, _)| *t);
+        for (_, bytes, path, is_protected) in items {
+            if total <= target_total {
+                break;
+            }
+            if is_protected {
+                continue;
+            }
+            if remove_entry_path(&path) {
+                total = total.saturating_sub(bytes);
+                if !active_info.contains_key(&path) {
+                    inactive_total = inactive_total.saturating_sub(bytes);
+                }
+            }
+        }
     }
-    items.sort_by_key(|(t, _, _, _)| *t);
-    for (_, bytes, path, is_protected) in items {
-        if total <= target_total {
-            break;
-        }
-        if is_protected {
-            continue;
-        }
-        if remove_entry_path(&path) {
-            total = total.saturating_sub(bytes);
+    if let Ok(mut m) = inactive_bytes_map().lock() {
+        m.insert(account_root.to_path_buf(), inactive_total);
+    }
+    (
+        total.saturating_add(reserve_bytes) <= max_bytes,
+        max_bytes.saturating_sub(total),
+    )
+}
+
+/// Memperbarui batas ukuran cache pada semua sumber aktif akun tanpa memindai disk.
+pub fn set_active_account_limit(base_dir: &Path, account: &str, max_mb: u32) {
+    let root = account_dir(base_dir, account);
+    let max_bytes = (max_mb.max(1) as u64) * 1024 * 1024;
+    for (_, sh) in active_sources_snapshot() {
+        if sh.acc_root == root {
+            sh.max_cache_bytes.store(max_bytes, Ordering::Relaxed);
+            sh.cv.notify_all();
         }
     }
-    total.saturating_add(reserve_bytes) <= max_bytes
 }
 
 /// Memperbarui batas ukuran cache aktif untuk satu akun dan langsung memangkas entri LRU.
@@ -1306,7 +1478,7 @@ pub fn update_account_limit(base_dir: &Path, account: &str, max_mb: u32) {
             sh.cv.notify_all();
         }
     }
-    enforce_limit_with_reserve(&root, max_bytes, None, 0);
+    enforce_limit_with_reserve(&root, max_bytes, None, 0, true);
 }
 
 /// Statistik pemakaian cache streaming untuk satu akun.
@@ -1315,8 +1487,7 @@ pub fn cache_stats(base_dir: &Path, account: &str, max_mb: u32) -> StreamCacheSt
     let mut active_live: HashMap<PathBuf, u64> = HashMap::new();
     for (path, sh) in active_sources_snapshot() {
         if sh.acc_root == root {
-            let live = sh.meta.lock().map(|m| dir_chunks_bytes(&m)).unwrap_or(0);
-            active_live.insert(path, live);
+            active_live.insert(path, sh.live_bytes.load(Ordering::Relaxed));
         }
     }
     let mut entries = 0usize;
@@ -1384,11 +1555,32 @@ fn clear_entries_in(account_root: &Path, active: &HashSet<PathBuf>) {
 
 /// Menghapus cache streaming (semua akun bila `account` None, atau akun tertentu).
 pub fn clear_cache(base_dir: &Path, account: Option<&str>) -> Result<()> {
+    let scope_root = account.map(|acc| account_dir(base_dir, acc));
+    // Tunggu singkat worker latar tanpa reader aktif agar selesai berhenti
+    // sebelum direktori entri dibersihkan.
+    for _ in 0..25 {
+        let stopping = active_sources_snapshot().into_iter().any(|(_, sh)| {
+            let in_scope = scope_root
+                .as_ref()
+                .map(|r| sh.acc_root == *r)
+                .unwrap_or(true);
+            in_scope
+                && sh.active_sources.load(Ordering::SeqCst) == 0
+                && sh.worker_running.load(Ordering::SeqCst)
+        });
+        if !stopping {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
     let active = active_entry_paths();
-    match account {
-        Some(acc) => {
-            let root = account_dir(base_dir, acc);
+    match scope_root {
+        Some(root) => {
             clear_entries_in(&root, &active);
+            if let Ok(mut m) = inactive_bytes_map().lock() {
+                m.remove(&root);
+            }
         }
         None => {
             let root = base_dir.join("stream-cache");
@@ -1399,6 +1591,9 @@ pub fn clear_cache(base_dir: &Path, account: Option<&str>) -> Result<()> {
                         clear_entries_in(&account_root, &active);
                     }
                 }
+            }
+            if let Ok(mut m) = inactive_bytes_map().lock() {
+                m.clear();
             }
         }
     }
@@ -1856,6 +2051,171 @@ mod tests {
             stats.bytes_used
         );
         drop(src);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn non_range_pauses_at_limit_and_evicts_oversized_on_drop() {
+        let payload = test_payload(2 * 1024 * 1024); // 2 MiB
+        let server = start_test_server(payload.clone(), false);
+        let base = temp_dir("nonrange-cap");
+        let account = "akun-nonrange-cap";
+        let status = Arc::new(StreamCacheStatus::default());
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 30,
+            max_cache_mb: 1,
+        };
+        let mut src = open_cached_source(&server.url, &cfg, Some(200_000), status).unwrap();
+        let head = read_n(&mut src, 1024);
+        assert_eq!(&head[..], &payload[..1024]);
+        thread::sleep(Duration::from_millis(500));
+        let mid_stats = cache_stats(&base, account, 1);
+        assert!(
+            mid_stats.bytes_used <= 1024 * 1024,
+            "non-range tidak boleh mengisi melewati 1 MiB saat reader di awal: {}",
+            mid_stats.bytes_used
+        );
+
+        // Reader tetap bisa membaca penuh sampai 2 MiB tanpa stall.
+        let rest = read_n(&mut src, payload.len() - 1024);
+        let mut combined = head;
+        combined.extend_from_slice(&rest);
+        assert_eq!(combined, payload);
+
+        // Tunggu worker benar-benar selesai lebih dulu sebelum reader terakhir ditutup (worker-first order).
+        let root = account_dir(&base, account);
+        let mut worker_done = false;
+        for _ in 0..40 {
+            let running = active_sources_snapshot()
+                .into_iter()
+                .any(|(_, sh)| sh.acc_root == root && sh.worker_running.load(Ordering::SeqCst));
+            if !running {
+                worker_done = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(worker_done, "worker harus selesai sebelum drop reader pada uji worker-first");
+        drop(src);
+        let after = cache_stats(&base, account, 1);
+        assert!(
+            after.bytes_used <= 1024 * 1024,
+            "entri oversized harus dieviksi saat reader terakhir ditutup: {}",
+            after.bytes_used
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sequential_reserve_does_not_double_count_uncommitted_bytes() {
+        let base = temp_dir("no-double-count");
+        let account = "akun-ndc";
+        let root = account_dir(&base, account);
+        fs::create_dir_all(&root).unwrap();
+
+        let now = now_secs();
+        // Entri non-aktif 512 KiB.
+        let old = root.join("old");
+        fs::create_dir_all(&old).unwrap();
+        let old_meta = CacheMeta {
+            version: 1,
+            total_bytes: 512 * 1024,
+            supports_range: Some(true),
+            completed: true,
+            chunk_size: CHUNK_SIZE,
+            chunks: [0, 1].into_iter().collect(),
+            last_access: now - 100,
+            bytes_per_sec: 150_000,
+            url_key: "old".into(),
+        };
+        fs::write(old.join("meta.json"), serde_json::to_vec(&old_meta).unwrap()).unwrap();
+        fs::write(old.join("data.bin"), vec![0u8; 16]).unwrap();
+
+        // Entri aktif dengan 1 chunk penuh (256 KiB) + 192 KiB uncommitted = 448 KiB.
+        let active_dir = root.join("active");
+        fs::create_dir_all(&active_dir).unwrap();
+        let act_data = active_dir.join("data.bin");
+        let act_meta_path = active_dir.join("meta.json");
+        let mut act_meta = CacheMeta::new("active".into(), 150_000);
+        act_meta.chunks.insert(0);
+        act_meta.total_bytes = 1024 * 1024;
+        fs::write(&act_meta_path, serde_json::to_vec(&act_meta).unwrap()).unwrap();
+        let writer = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&act_data)
+            .unwrap();
+        let sh = Arc::new(Shared {
+            url: "http://127.0.0.1/a".into(),
+            auth_header: None,
+            acc_root: root.clone(),
+            entry_dir: active_dir.clone(),
+            meta_path: act_meta_path,
+            meta: Mutex::new(act_meta),
+            cv: Condvar::new(),
+            writer: Mutex::new(writer),
+            error: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            worker_running: AtomicBool::new(false),
+            active_sources: AtomicUsize::new(1),
+            read_pos: AtomicU64::new(0),
+            read_chunk: AtomicU64::new(0),
+            priority_chunk: AtomicI64::new(-1),
+            prefetch_chunks: AtomicU64::new(4),
+            bytes_per_sec: AtomicU64::new(150_000),
+            max_cache_bytes: AtomicU64::new(1024 * 1024),
+            live_bytes: AtomicU64::new(256 * 1024),
+            reserved_bytes: AtomicU64::new(0),
+            uncommitted_bytes: AtomicU64::new(192 * 1024),
+            status: Arc::new(StreamCacheStatus::default()),
+        });
+        {
+            let reg = ACTIVE_SOURCES.get_or_init(|| Mutex::new(HashMap::new()));
+            reg.lock().unwrap().insert(active_dir.clone(), Arc::downgrade(&sh));
+        }
+
+        // Tambah 64 KiB baru: total = 512 + 256 + 192 + 64 = 1024 KiB (pas 1 MiB, tidak boleh evict).
+        let guard = acquire_write_budget(&sh, 64 * 1024);
+        assert!(guard.fits);
+        assert!(old.exists(), "entri valid tidak boleh dieviksi prematur karena double-counting");
+        drop(guard);
+
+        remove_active_if_same(&active_dir, &sh);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oversized_entry_evicted_when_reader_drops_before_worker_exits() {
+        let payload = test_payload(2 * 1024 * 1024);
+        let server = start_test_server(payload.clone(), false);
+        let base = temp_dir("reader-first");
+        let account = "akun-reader-first";
+        let status = Arc::new(StreamCacheStatus::default());
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 30,
+            max_cache_mb: 1,
+        };
+        let mut src = open_cached_source(&server.url, &cfg, Some(200_000), status).unwrap();
+        let _ = read_n(&mut src, 1024);
+        drop(src);
+        // Tunggu worker berhenti dan melakukan eviksi akhir.
+        for _ in 0..40 {
+            if active_entry_paths().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let after = cache_stats(&base, account, 1);
+        assert!(
+            after.bytes_used <= 1024 * 1024,
+            "cache tetap melebihi batas setelah worker keluar: {}",
+            after.bytes_used
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }
