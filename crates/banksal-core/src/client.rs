@@ -17,7 +17,9 @@ use crate::models::{
     AdminSettingsPutRequest, AdminSettingsResponse, AdminSettingsValues, AdminStatsResponse,
     AdminStorageDeleteResponse, AdminStorageResponse, AdminTierDef, AdminTierTemplates,
     AdminTiersListResponse, AdminUserDetail, AdminUserEnvelope, AdminUsersResponse, AlbumDetailResponse, AlbumsPage,
-    ApiErrorBody, ArtistsPage, EmailRequestResponse, FavoritesResponse, HistoryResponse,
+    ApiErrorBody, ArtistsPage, BillingChannelsResponse, BillingCheckoutInput, BillingOrder,
+    BillingOrderResponse, BillingPlansResponse, BillingSubscriptionResponse, EmailRequestResponse,
+    FavoritesResponse, HistoryResponse,
     LyricsResponse, PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
     PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
     ProfileStatsResponse, ProfileUpdateResponse, SessionResponse, StreamResponse,
@@ -2495,6 +2497,73 @@ impl BanksalClient {
             return Err(parse_http_error(resp, status).await);
         }
         Ok(())
+    }
+
+    // ── Billing Mayar V2 (Native Checkout) ──────────────────────────────────
+
+    pub async fn billing_plans(&self) -> Result<BillingPlansResponse, ApiError> {
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?
+            .extend(["api", "v1", "billing", "plans"]);
+        self.send_json::<BillingPlansResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn billing_channels(&self) -> Result<BillingChannelsResponse, ApiError> {
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?
+            .extend(["api", "v1", "billing", "channels"]);
+        self.send_json::<BillingChannelsResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn billing_subscription(&self) -> Result<BillingSubscriptionResponse, ApiError> {
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?
+            .extend(["api", "v1", "billing", "subscription"]);
+        self.send_json::<BillingSubscriptionResponse, ()>(Method::GET, url, None)
+            .await
+    }
+
+    pub async fn billing_checkout(
+        &self,
+        input: &BillingCheckoutInput,
+    ) -> Result<BillingOrder, ApiError> {
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?
+            .extend(["api", "v1", "billing", "checkout"]);
+        let resp = self
+            .send_json::<BillingOrderResponse, BillingCheckoutInput>(
+                Method::POST,
+                url,
+                Some(input),
+            )
+            .await?;
+        Ok(resp.order)
+    }
+
+    pub async fn billing_order(&self, order_id: &str) -> Result<BillingOrder, ApiError> {
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "billing", "orders", order_id]);
+        }
+        let resp = self.send_raw::<()>(Method::GET, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        let parsed = resp
+            .json::<BillingOrderResponse>()
+            .await
+            .map_err(ApiError::Network)?;
+        Ok(parsed.order)
     }
 }
 

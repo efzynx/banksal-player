@@ -890,6 +890,186 @@ pub struct ReplayGainInfo {
     pub album_peak: Option<f32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingPlan {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub badge_color: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub price_monthly_idr: i64,
+    #[serde(default)]
+    pub price_yearly_idr: i64,
+    #[serde(default)]
+    pub can_stream: bool,
+    #[serde(default)]
+    pub can_download: bool,
+    #[serde(default)]
+    pub exempt_stream_quota: bool,
+    #[serde(default)]
+    pub byo_enabled: bool,
+    #[serde(default)]
+    pub vault_quota_gb: i32,
+    #[serde(default)]
+    pub vault_unlimited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingPlansResponse {
+    #[serde(default)]
+    pub billing_enabled: bool,
+    #[serde(default)]
+    pub donation_min_idr: i64,
+    #[serde(default)]
+    pub donation_max_idr: i64,
+    #[serde(default)]
+    pub plans: Vec<BillingPlan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingChannel {
+    pub code: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub channel_type: String,
+    #[serde(default)]
+    pub image_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingChannelsResponse {
+    #[serde(default)]
+    pub billing_enabled: bool,
+    #[serde(default)]
+    pub channels: Vec<BillingChannel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingInstrument {
+    pub kind: String,
+    #[serde(default)]
+    pub channel_code: String,
+    #[serde(default)]
+    pub qr_string: String,
+    #[serde(default)]
+    pub qr_image_url: String,
+    #[serde(default)]
+    pub bank_code: String,
+    #[serde(default)]
+    pub va_number: String,
+    #[serde(default)]
+    pub payment_code: String,
+    #[serde(default)]
+    pub action_url: String,
+    #[serde(default)]
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingOrder {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub tier_slug: String,
+    #[serde(default)]
+    pub billing_period: String,
+    #[serde(default)]
+    pub amount_idr: i64,
+    #[serde(default)]
+    pub channel_code: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub mayar_transaction_id: String,
+    #[serde(default)]
+    pub payment_link: String,
+    #[serde(default)]
+    pub instrument: Option<BillingInstrument>,
+    #[serde(default)]
+    pub instrument_expires_at: i64,
+    #[serde(default)]
+    pub invoice_expires_at: i64,
+    #[serde(default)]
+    pub period_start: i64,
+    #[serde(default)]
+    pub period_end: i64,
+    #[serde(default)]
+    pub reused: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingCheckoutInput {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_period: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_idr: Option<i64>,
+    pub channel_code: String,
+    pub mobile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashtag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingOrderResponse {
+    pub order: BillingOrder,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingSubscription {
+    pub user_id: i64,
+    #[serde(default)]
+    pub tier_slug: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub billing_period: String,
+    #[serde(default)]
+    pub current_period_start: i64,
+    #[serde(default)]
+    pub current_period_end: i64,
+    #[serde(default)]
+    pub grace_until: i64,
+    #[serde(default)]
+    pub last_transaction_id: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingSubscriptionResponse {
+    #[serde(default)]
+    pub billing_enabled: bool,
+    #[serde(default)]
+    pub is_owner: bool,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub tier_name: String,
+    #[serde(default)]
+    pub tier_color: String,
+    #[serde(default)]
+    pub tier_source: String,
+    #[serde(default)]
+    pub access_active: bool,
+    #[serde(default)]
+    pub in_grace: bool,
+    #[serde(default)]
+    pub subscription: Option<BillingSubscription>,
+}
+
 /// Akun tersimpan untuk fitur Switch Akun di Profil (`N04` & `N05`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SavedAccount {

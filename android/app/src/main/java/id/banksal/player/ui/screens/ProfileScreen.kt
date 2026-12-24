@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -200,6 +201,7 @@ fun ProfileScreen(
     } else 0f
 
     var subpage by remember { mutableStateOf(ProfileSubpage.ROOT) }
+    var showBillingDialog by remember { mutableStateOf(false) }
     LaunchedEffect(state.profileStartVault) {
         if (state.profileStartVault) {
             subpage = ProfileSubpage.VAULT
@@ -414,6 +416,13 @@ fun ProfileScreen(
                                         label = str.listeningStatsTitle,
                                         trailingValue = playValue,
                                         onClick = { subpage = ProfileSubpage.STATS },
+                                    )
+                                    HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+                                    ProfileMenuRow(
+                                        icon = Icons.Rounded.Star,
+                                        label = str.billingPlansMenu,
+                                        trailingValue = profile?.tierName.orEmpty().ifBlank { quota.tierName },
+                                        onClick = { showBillingDialog = true },
                                     )
                                     HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
                                     val quotaSummary = if (isQuotaUnlimited) {
@@ -856,6 +865,14 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+    if (showBillingDialog) {
+        BillingDialog(
+            accountId = acct?.id.orEmpty().ifBlank { profile?.id?.toString().orEmpty() },
+            initialEmail = profile?.email.orEmpty(),
+            onDismiss = { showBillingDialog = false },
+            onSettled = { onRefresh() },
+        )
     }
 }
 
