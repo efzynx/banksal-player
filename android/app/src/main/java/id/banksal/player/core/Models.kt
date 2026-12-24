@@ -560,6 +560,7 @@ data class BillingPlan(
     val slug: String = "",
     val name: String = "",
     @SerialName("badge_color") val badgeColor: String = "neutral",
+    @SerialName("sort_order") val sortOrder: Int = 0,
     val description: String = "",
     @SerialName("price_monthly_idr") val priceMonthlyIdr: Long = 0L,
     @SerialName("price_yearly_idr") val priceYearlyIdr: Long = 0L,
@@ -599,6 +600,8 @@ data class BillingInstrument(
     @SerialName("channel_code") val channelCode: String = "",
     @SerialName("qr_string") val qrString: String = "",
     @SerialName("qr_image_url") val qrImageUrl: String = "",
+    @SerialName("merchant_name") val merchantName: String = "",
+    @SerialName("merchant_city") val merchantCity: String = "",
     @SerialName("bank_code") val bankCode: String = "",
     @SerialName("va_number") val vaNumber: String = "",
     @SerialName("payment_code") val paymentCode: String = "",
@@ -609,9 +612,12 @@ data class BillingInstrument(
 @Serializable
 data class BillingOrder(
     val id: String = "",
+    val provider: String = "",
     val kind: String = "",
     @SerialName("tier_slug") val tierSlug: String = "",
     @SerialName("billing_period") val billingPeriod: String = "",
+    @SerialName("base_amount_idr") val baseAmountIdr: Long = 0L,
+    @SerialName("unique_code") val uniqueCode: Int = 0,
     @SerialName("amount_idr") val amountIdr: Long = 0L,
     @SerialName("channel_code") val channelCode: String = "",
     val status: String = "",
@@ -622,6 +628,9 @@ data class BillingOrder(
     @SerialName("invoice_expires_at") val invoiceExpiresAt: Long = 0L,
     @SerialName("period_start") val periodStart: Long = 0L,
     @SerialName("period_end") val periodEnd: Long = 0L,
+    @SerialName("payer_note") val payerNote: String = "",
+    @SerialName("reviewed_at") val reviewedAt: Long = 0L,
+    @SerialName("last_error") val lastError: String = "",
     val reused: Boolean = false,
     @SerialName("created_at") val createdAt: Long = 0L,
     @SerialName("updated_at") val updatedAt: Long = 0L,
@@ -645,10 +654,18 @@ data class BillingSubscriptionPayload(
     val tier: String = "",
     @SerialName("tier_name") val tierName: String = "",
     @SerialName("tier_color") val tierColor: String = "neutral",
+    @SerialName("tier_sort_order") val tierSortOrder: Int = 0,
+    @SerialName("tier_price_monthly_idr") val tierPriceMonthlyIdr: Long = 0L,
     @SerialName("tier_source") val tierSource: String = "manual",
     @SerialName("access_active") val accessActive: Boolean = false,
     @SerialName("in_grace") val inGrace: Boolean = false,
     val subscription: BillingSubscription? = null,
+)
+
+@Serializable
+data class QrMatrixPayload(
+    val width: Int = 0,
+    val modules: String = "",
 )
 
 fun formatMs(ms: Long): String {

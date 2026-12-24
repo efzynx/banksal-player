@@ -897,6 +897,8 @@ pub struct BillingPlan {
     #[serde(default)]
     pub badge_color: String,
     #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub price_monthly_idr: i64,
@@ -957,6 +959,10 @@ pub struct BillingInstrument {
     #[serde(default)]
     pub qr_image_url: String,
     #[serde(default)]
+    pub merchant_name: String,
+    #[serde(default)]
+    pub merchant_city: String,
+    #[serde(default)]
     pub bank_code: String,
     #[serde(default)]
     pub va_number: String,
@@ -972,11 +978,17 @@ pub struct BillingInstrument {
 pub struct BillingOrder {
     pub id: String,
     #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub tier_slug: String,
     #[serde(default)]
     pub billing_period: String,
+    #[serde(default)]
+    pub base_amount_idr: i64,
+    #[serde(default)]
+    pub unique_code: i32,
     #[serde(default)]
     pub amount_idr: i64,
     #[serde(default)]
@@ -998,6 +1010,12 @@ pub struct BillingOrder {
     #[serde(default)]
     pub period_end: i64,
     #[serde(default)]
+    pub payer_note: String,
+    #[serde(default)]
+    pub reviewed_at: i64,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
     pub reused: bool,
     #[serde(default)]
     pub created_at: i64,
@@ -1015,7 +1033,8 @@ pub struct BillingCheckoutInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_idr: Option<i64>,
     pub channel_code: String,
-    pub mobile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1023,8 +1042,19 @@ pub struct BillingCheckoutInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingConfirmInput {
+    pub payer_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BillingOrderResponse {
     pub order: BillingOrder,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingOrdersResponse {
+    #[serde(default)]
+    pub orders: Vec<BillingOrder>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1060,6 +1090,10 @@ pub struct BillingSubscriptionResponse {
     pub tier_name: String,
     #[serde(default)]
     pub tier_color: String,
+    #[serde(default)]
+    pub tier_sort_order: i32,
+    #[serde(default)]
+    pub tier_price_monthly_idr: i64,
     #[serde(default)]
     pub tier_source: String,
     #[serde(default)]
