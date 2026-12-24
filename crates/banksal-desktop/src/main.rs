@@ -4,6 +4,7 @@ mod components;
 mod i18n;
 mod icons;
 mod media;
+mod single_instance;
 mod state;
 mod theme;
 mod tray;
@@ -257,6 +258,12 @@ impl Render for BanksalApp {
 }
 
 fn main() {
+    let _instance_guard = match single_instance::acquire() {
+        single_instance::AcquireResult::Primary(guard) => Some(guard),
+        single_instance::AcquireResult::Secondary => return,
+        single_instance::AcquireResult::Unavailable => None,
+    };
+
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .init();

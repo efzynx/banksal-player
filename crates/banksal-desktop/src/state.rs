@@ -8126,7 +8126,23 @@ impl BanksalApp {
             }
         }
 
-        // 3. Proses perintah System Tray
+        // 3. Proses perintah System Tray & sinyal single-instance
+        if crate::single_instance::take_activate_request() {
+            dirty = true;
+            let windows = cx.windows();
+            if windows.is_empty() {
+                crate::open_main_window(cx);
+            } else {
+                cx.activate(true);
+                cx.defer(move |cx| {
+                    for handle in windows {
+                        let _ = handle.update(cx, |_, window, _| {
+                            window.activate_window();
+                        });
+                    }
+                });
+            }
+        }
         let tray_cmds: Vec<TrayCmd> = {
             let rx = self.tray_rx.lock().unwrap();
             rx.try_iter().collect()
