@@ -513,6 +513,7 @@ pub enum BgEvent {
     },
     Toast(String),
     PlaybackError(String),
+    StreamCacheStats(banksal_core::StreamCacheStats),
 }
 
 pub struct BanksalApp {
@@ -712,6 +713,7 @@ pub struct BanksalApp {
     pub audio_devices: Vec<String>,
     pub stream_cache_mb: f64,
     pub stream_cache_entries: usize,
+    pub stream_cache_last_applied_mb: Option<u32>,
 
     // Profile & Login Form State
     pub profile_tab: String, // "overview" | "edit"
@@ -939,6 +941,7 @@ impl BanksalApp {
         let init_lglow = settings.lyric_glow_pct.clamp(0, 150);
         let init_lblur = settings.lyric_blur_pct.clamp(0, 100);
         let init_bg_playback = settings.background_playback;
+        let init_stream_cache_max_mb = settings.stream_cache_max_mb;
 
         let audio = Arc::new(AudioEngine::start(settings.volume, settings.muted));
         audio.set_buffer_ms(settings.buffer_ms);
@@ -1215,6 +1218,7 @@ impl BanksalApp {
             audio_devices,
             stream_cache_mb: 0.0,
             stream_cache_entries: 0,
+            stream_cache_last_applied_mb: Some(init_stream_cache_max_mb),
             profile_tab: "overview".to_string(),
             profile_username_input: String::new(),
             profile_username_password_input: String::new(),
@@ -7254,8 +7258,23 @@ impl BanksalApp {
             .set_stream_cache_enabled(self.settings.stream_cache_enabled);
         self.audio
             .set_stream_cache_prefetch_secs(self.settings.stream_prefetch_secs);
-        self.audio
-            .set_stream_cache_max_mb(self.settings.stream_cache_max_mb);
+        let new_cache_mb = self.settings.stream_cache_max_mb;
+        let audio_for_cache = self.audio.clone();
+        let tx_for_cache = self.bg_tx.clone();
+        let prev_cache_mb = self
+            .stream_cache_last_applied_mb
+            .replace(new_cache_mb);
+        if prev_cache_mb != Some(new_cache_mb) {
+            self.rt.spawn(async move {
+                if let Ok(stats) = tokio::task::spawn_blocking(move || {
+                    audio_for_cache.apply_stream_cache_max_mb_sync(new_cache_mb)
+                })
+                .await
+                {
+                    let _ = tx_for_cache.send(BgEvent::StreamCacheStats(stats));
+                }
+            });
+        }
         let pref = if self.settings.output_device.trim().is_empty() {
             None
         } else {
@@ -9631,6 +9650,10 @@ impl BanksalApp {
             }
             BgEvent::Toast(msg) => self.show_toast(msg),
             BgEvent::PlaybackError(err) => self.show_toast(err),
+            BgEvent::StreamCacheStats(st) => {
+                self.stream_cache_mb = st.bytes_used as f64 / (1024.0 * 1024.0);
+                self.stream_cache_entries = st.entries;
+            }
         }
     }
 

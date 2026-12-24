@@ -4770,7 +4770,7 @@ pub fn op_set_stream_cache_settings(prefetch_secs: u32, max_mb: u32, enabled: bo
         s.stream_cache_enabled = enabled;
         let _ = core.store.save_settings(&s);
         core.audio.set_stream_cache_prefetch_secs(s.stream_prefetch_secs);
-        core.audio.set_stream_cache_max_mb(s.stream_cache_max_mb);
+        let _ = core.audio.apply_stream_cache_max_mb_sync(s.stream_cache_max_mb);
         core.audio.set_stream_cache_enabled(s.stream_cache_enabled);
         s.clone()
     };
