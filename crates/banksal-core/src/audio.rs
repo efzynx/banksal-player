@@ -738,9 +738,18 @@ impl AudioEngine {
     }
 
     pub fn set_stream_cache_max_mb(&self, mb: u32) {
+        let clamped = mb.clamp(32, 4096);
         self.shared
             .stream_cache_max_mb
-            .store(mb.clamp(32, 4096), Ordering::Relaxed);
+            .store(clamped, Ordering::Relaxed);
+        let base = self.stream_cache_base_dir();
+        let account = self
+            .shared
+            .stream_cache_account
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "local".to_string());
+        crate::stream_cache::update_account_limit(&base, &account, clamped);
     }
 
     pub fn set_stream_cache_enabled(&self, enabled: bool) {
@@ -750,9 +759,13 @@ impl AudioEngine {
     }
 
     pub fn set_stream_cache_account(&self, account: &str) {
+        let acc = account.trim().to_string();
         if let Ok(mut guard) = self.shared.stream_cache_account.lock() {
-            *guard = account.trim().to_string();
+            *guard = acc.clone();
         }
+        let base = self.stream_cache_base_dir();
+        let max_mb = self.shared.stream_cache_max_mb.load(Ordering::Relaxed);
+        crate::stream_cache::update_account_limit(&base, &acc, max_mb);
     }
 
     fn stream_cache_base_dir(&self) -> PathBuf {

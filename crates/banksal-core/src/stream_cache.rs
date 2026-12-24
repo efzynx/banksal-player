@@ -170,28 +170,39 @@ fn dir_chunks_bytes(meta: &CacheMeta) -> u64 {
         .sum()
 }
 
+static EVICT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTIVE_SOURCES: OnceLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = OnceLock::new();
 
+fn evict_mutex() -> &'static Mutex<()> {
+    EVICT_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn active_sources_snapshot() -> Vec<(PathBuf, Arc<Shared>)> {
+    let Some(reg) = ACTIVE_SOURCES.get() else {
+        return Vec::new();
+    };
+    let Ok(mut map) = reg.lock() else {
+        return Vec::new();
+    };
+    map.retain(|_, w| w.strong_count() > 0);
+    map.iter()
+        .filter_map(|(path, weak)| weak.upgrade().map(|sh| (path.clone(), sh)))
+        .collect()
+}
+
 fn active_entry_paths() -> HashSet<PathBuf> {
-    let mut out = HashSet::new();
-    if let Some(reg) = ACTIVE_SOURCES.get() {
-        if let Ok(mut map) = reg.lock() {
-            map.retain(|_, w| w.strong_count() > 0);
-            for (path, weak) in map.iter() {
-                if weak.strong_count() > 0 {
-                    out.insert(path.clone());
-                }
-            }
-        }
-    }
-    out
+    active_sources_snapshot()
+        .into_iter()
+        .filter(|(_, sh)| sh.active_sources.load(Ordering::SeqCst) > 0)
+        .map(|(path, _)| path)
+        .collect()
 }
 
 struct Shared {
     url: String,
     auth_header: Option<String>,
+    acc_root: PathBuf,
     entry_dir: PathBuf,
-    data_path: PathBuf,
     meta_path: PathBuf,
     meta: Mutex<CacheMeta>,
     cv: Condvar,
@@ -203,7 +214,40 @@ struct Shared {
     priority_chunk: AtomicI64,
     prefetch_chunks: AtomicU64,
     bytes_per_sec: AtomicU64,
+    max_cache_bytes: AtomicU64,
+    reserved_bytes: AtomicU64,
+    uncommitted_bytes: AtomicU64,
     status: Arc<StreamCacheStatus>,
+}
+
+struct ReserveGuard<'a> {
+    shared: &'a Shared,
+    bytes: u64,
+    fits: bool,
+}
+
+impl Drop for ReserveGuard<'_> {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            let mut cur = self.shared.reserved_bytes.load(Ordering::Relaxed);
+            loop {
+                let next = cur.saturating_sub(self.bytes);
+                match self.shared.reserved_bytes.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(v) => cur = v,
+                }
+            }
+        }
+    }
+}
+
+fn current_max_bytes(shared: &Shared) -> u64 {
+    shared.max_cache_bytes.load(Ordering::Relaxed).max(1024 * 1024)
 }
 
 impl Shared {
@@ -361,7 +405,7 @@ impl Read for CachedStreamSource {
             let current_chunk = self.pos / chunk_size;
             self.shared.read_chunk.store(current_chunk, Ordering::Relaxed);
 
-            let mut meta = self
+            let meta = self
                 .shared
                 .meta
                 .lock()
@@ -580,23 +624,46 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
     let mut last_status_at = std::time::Instant::now();
     loop {
         if shared.stop.load(Ordering::SeqCst) {
-            return Ok(());
+            break;
         }
         let n = match resp.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) => return Err(anyhow!(e)),
+            Err(e) => {
+                shared.uncommitted_bytes.store(0, Ordering::Relaxed);
+                return Err(anyhow!(e));
+            }
         };
-        write_at(shared, written, &buf[..n])?;
-        written += n as u64;
+        let next_written = written + n as u64;
+        let crossed_chunk = written == 0 || (next_written / CHUNK_SIZE) > (written / CHUNK_SIZE);
+        let write_guard = if crossed_chunk {
+            Some(acquire_write_budget(shared, CHUNK_SIZE.max(n as u64)))
+        } else {
+            None
+        };
+        if let Err(e) = write_at(shared, written, &buf[..n]) {
+            drop(write_guard);
+            shared.uncommitted_bytes.store(0, Ordering::Relaxed);
+            return Err(e);
+        }
+        written = next_written;
         {
             let mut m = match shared.meta.lock() {
                 Ok(g) => g,
-                Err(_) => return Err(anyhow!("lock meta cache poisoned")),
+                Err(_) => {
+                    drop(write_guard);
+                    shared.uncommitted_bytes.store(0, Ordering::Relaxed);
+                    return Err(anyhow!("lock meta cache poisoned"));
+                }
             };
             let total = m.total_bytes;
             shared.mark_chunks(&mut m, 0, written, total);
+            let marked = dir_chunks_bytes(&m);
+            shared
+                .uncommitted_bytes
+                .store(written.saturating_sub(marked), Ordering::Relaxed);
         }
+        drop(write_guard);
         shared.cv.notify_all();
         if written.saturating_sub(last_persist_at) >= 1024 * 1024 {
             last_persist_at = written;
@@ -607,23 +674,25 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
             shared.update_buffered_status();
         }
     }
+    shared.uncommitted_bytes.store(0, Ordering::Relaxed);
     {
         let mut m = match shared.meta.lock() {
             Ok(g) => g,
             Err(_) => return Err(anyhow!("lock meta cache poisoned")),
         };
-        if m.total_bytes == 0 {
+        if !shared.stop.load(Ordering::SeqCst) && m.total_bytes == 0 {
             m.total_bytes = written;
         }
         let total = m.total_bytes;
         shared.mark_chunks(&mut m, 0, written, total);
-        if written >= total {
+        if total > 0 && written >= total {
             m.completed = true;
         }
         m.last_access = now_secs();
     }
     shared.persist_meta();
     shared.update_buffered_status();
+    enforce_limit_with_reserve(&shared.acc_root, current_max_bytes(shared), Some(&shared.entry_dir), 0);
     shared.cv.notify_all();
     Ok(())
 }
@@ -638,9 +707,13 @@ fn spawn_worker(shared: Arc<Shared>, initial_seq: Option<Response>) {
                     *guard = Some(err.to_string());
                 }
             }
+            shared.uncommitted_bytes.store(0, Ordering::Relaxed);
+            shared.stop.store(true, Ordering::SeqCst);
             shared.persist_meta();
             shared.cv.notify_all();
-            shared.stop.store(true, Ordering::SeqCst);
+            if shared.active_sources.load(Ordering::SeqCst) == 0 {
+                enforce_limit_with_reserve(&shared.acc_root, current_max_bytes(&shared), None, 0);
+            }
         });
 }
 
@@ -678,6 +751,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                 // Probe awal: minta 512 KiB pertama dengan Range.
                 match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), 0, INITIAL_FETCH_BYTES - 1)? {
                     FetchOutcome::Range { bytes, total } => {
+                        let write_guard = acquire_write_budget(shared, bytes.len() as u64);
                         if !bytes.is_empty() {
                             write_at(shared, 0, &bytes)?;
                         }
@@ -694,6 +768,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         shared.update_completed(&mut m);
                         shared.status.range_supported.store(true, Ordering::Relaxed);
                         drop(m);
+                        drop(write_guard);
                         shared.persist_meta();
                         shared.update_buffered_status();
                         shared.cv.notify_all();
@@ -831,8 +906,46 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     continue;
                 };
 
+                let start_chunk = start_byte / CHUNK_SIZE;
+                let is_demand = (priority >= 0 && start_chunk == priority as u64)
+                    || start_chunk <= read_chunk.saturating_add(1);
+                let batch_bytes = end_inclusive.saturating_sub(start_byte).saturating_add(1);
+                if !is_demand
+                    && !enforce_limit_with_reserve(
+                        &shared.acc_root,
+                        current_max_bytes(shared),
+                        Some(&shared.entry_dir),
+                        batch_bytes,
+                    )
+                {
+                    shared.update_buffered_status();
+                    let guard = match shared.meta.lock() {
+                        Ok(g) => g,
+                        Err(_) => return Ok(()),
+                    };
+                    let _ = shared
+                        .cv
+                        .wait_timeout(guard, Duration::from_millis(250))
+                        .map_err(|_| anyhow!("lock meta cache poisoned"))?;
+                    continue;
+                }
+
                 match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), start_byte, end_inclusive)? {
                     FetchOutcome::Range { bytes, total } => {
+                        let write_guard = acquire_write_budget(shared, bytes.len() as u64);
+                        if !write_guard.fits && !is_demand {
+                            drop(write_guard);
+                            shared.update_buffered_status();
+                            let guard = match shared.meta.lock() {
+                                Ok(g) => g,
+                                Err(_) => return Ok(()),
+                            };
+                            let _ = shared
+                                .cv
+                                .wait_timeout(guard, Duration::from_millis(250))
+                                .map_err(|_| anyhow!("lock meta cache poisoned"))?;
+                            continue;
+                        }
                         if !bytes.is_empty() {
                             write_at(shared, start_byte, &bytes)?;
                         }
@@ -850,6 +963,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         shared.update_completed(&mut m);
                         let completed_now = m.completed;
                         drop(m);
+                        drop(write_guard);
                         shared.persist_meta();
                         shared.update_buffered_status();
                         shared.cv.notify_all();
@@ -886,6 +1000,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
 
 fn create_shared(
     url: &str,
+    acc_root: &Path,
     entry_dir: &Path,
     data_path: &Path,
     meta_path: &Path,
@@ -934,11 +1049,12 @@ fn create_shared(
         status.range_supported.store(v, Ordering::Relaxed);
     }
 
+    let max_bytes = (config.max_cache_mb.max(1) as u64) * 1024 * 1024;
     let shared = Arc::new(Shared {
         url: url.to_string(),
         auth_header,
+        acc_root: acc_root.to_path_buf(),
         entry_dir: entry_dir.to_path_buf(),
-        data_path: data_path.to_path_buf(),
         meta_path: meta_path.to_path_buf(),
         meta: Mutex::new(meta),
         cv: Condvar::new(),
@@ -950,6 +1066,9 @@ fn create_shared(
         priority_chunk: AtomicI64::new(-1),
         prefetch_chunks: AtomicU64::new(prefetch_chunks),
         bytes_per_sec: AtomicU64::new(bps),
+        max_cache_bytes: AtomicU64::new(max_bytes),
+        reserved_bytes: AtomicU64::new(0),
+        uncommitted_bytes: AtomicU64::new(0),
         status,
     });
 
@@ -1010,6 +1129,7 @@ pub fn open_cached_source_with_auth(
         if shared_opt.is_none() {
             let created = create_shared(
                 url,
+                &acc_root,
                 &entry_dir,
                 &data_path,
                 &meta_path,
@@ -1025,17 +1145,18 @@ pub fn open_cached_source_with_auth(
     }
     let shared = shared_opt.expect("shared cache dibuat atau dipakai ulang");
 
-    // Segarkan parameter prefetch (bisa berubah dari setelan) untuk sumber ini.
+    // Segarkan parameter prefetch dan batas cache (bisa berubah dari setelan) untuk sumber ini.
     let bps = shared.bytes_per_sec.load(Ordering::Relaxed);
+    let max_bytes = (config.max_cache_mb.max(1) as u64) * 1024 * 1024;
     shared
         .prefetch_chunks
         .store(prefetch_chunks_for(config.prefetch_secs, bps), Ordering::Relaxed);
+    shared.max_cache_bytes.store(max_bytes, Ordering::Relaxed);
 
     let reader = File::open(&data_path)
         .with_context(|| format!("buka pembaca cache {}", data_path.display()))?;
 
-    let max_bytes = (config.max_cache_mb.max(1) as u64) * 1024 * 1024;
-    evict_lru(&acc_root, max_bytes, Some(&entry_dir));
+    enforce_limit_with_reserve(&acc_root, max_bytes, Some(&entry_dir), 0);
 
     if !reused {
         // pastikan status range terisi walau cache lama sudah lengkap
@@ -1055,54 +1176,116 @@ pub fn open_cached_source_with_auth(
     }))
 }
 
+fn acquire_write_budget<'a>(shared: &'a Shared, reserve_bytes: u64) -> ReserveGuard<'a> {
+    let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let fits = enforce_limit_locked(
+        &shared.acc_root,
+        current_max_bytes(shared),
+        Some(&shared.entry_dir),
+        reserve_bytes,
+    );
+    shared.reserved_bytes.fetch_add(reserve_bytes, Ordering::SeqCst);
+    ReserveGuard {
+        shared,
+        bytes: reserve_bytes,
+        fits,
+    }
+}
+
+fn enforce_limit_with_reserve(
+    account_root: &Path,
+    max_bytes: u64,
+    protect: Option<&Path>,
+    reserve_bytes: u64,
+) -> bool {
+    let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    enforce_limit_locked(account_root, max_bytes, protect, reserve_bytes)
+}
+
+#[cfg(test)]
 fn evict_lru(account_root: &Path, max_bytes: u64, protect: Option<&Path>) {
+    enforce_limit_with_reserve(account_root, max_bytes, protect, 0);
+}
+
+fn enforce_limit_locked(
+    account_root: &Path,
+    max_bytes: u64,
+    protect: Option<&Path>,
+    reserve_bytes: u64,
+) -> bool {
     let now = now_secs();
-    let active = active_entry_paths();
-    let mut items: Vec<(u64, u64, PathBuf)> = Vec::new();
+    let active_snapshot = active_sources_snapshot();
+    let mut active_info: HashMap<PathBuf, (bool, u64, u64)> = HashMap::new();
+    for (path, sh) in active_snapshot {
+        let is_active = sh.active_sources.load(Ordering::SeqCst) > 0;
+        let live_bytes = sh.meta.lock().map(|m| dir_chunks_bytes(&m)).unwrap_or(0);
+        let inflight = sh
+            .reserved_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(sh.uncommitted_bytes.load(Ordering::Relaxed));
+        active_info.insert(path, (is_active, live_bytes, inflight));
+    }
+
+    let mut items: Vec<(u64, u64, PathBuf, bool)> = Vec::new();
     let mut total = 0u64;
     let rd = match fs::read_dir(account_root) {
         Ok(r) => r,
-        Err(_) => return,
+        Err(_) => return reserve_bytes <= max_bytes,
     };
     for ent in rd.flatten() {
         let path = ent.path();
         if !path.is_dir() {
             continue;
         }
-        let raw = match fs::read_to_string(path.join("meta.json")) {
-            Ok(r) => r,
-            Err(_) => {
-                let _ = fs::remove_dir_all(&path);
-                continue;
+        let info = active_info.get(&path).copied();
+        let is_active = info.map(|(a, _, _)| a).unwrap_or(false);
+        let is_protected = protect.map(|p| p == path.as_path()).unwrap_or(false) || is_active;
+        let data_exists = path.join("data.bin").is_file();
+        let meta_opt = fs::read_to_string(path.join("meta.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<CacheMeta>(&raw).ok());
+        let Some(meta) = meta_opt else {
+            if is_protected {
+                if let Some((_, live, inflight)) = info {
+                    total = total.saturating_add(live.saturating_add(inflight));
+                }
+            } else {
+                let _ = remove_entry_path(&path);
             }
+            continue;
         };
-        let meta: CacheMeta = match serde_json::from_str(&raw) {
-            Ok(m) => m,
-            Err(_) => {
-                let _ = fs::remove_dir_all(&path);
-                continue;
+        if !data_exists {
+            if is_protected {
+                if let Some((_, live, inflight)) = info {
+                    total = total.saturating_add(live.saturating_add(inflight));
+                }
+            } else {
+                let _ = remove_entry_path(&path);
             }
-        };
-        let is_protected = protect.map(|p| p == path.as_path()).unwrap_or(false)
-            || active.contains(&path);
+            continue;
+        }
         if !is_protected && now.saturating_sub(meta.last_access) > MAX_CACHE_AGE_SECS {
             let _ = remove_entry_path(&path);
             continue;
         }
-        let bytes = dir_chunks_bytes(&meta);
-        total += bytes;
-        items.push((meta.last_access, bytes, path));
+        let disk_bytes = dir_chunks_bytes(&meta);
+        let bytes = match info {
+            Some((_, live, inflight)) => disk_bytes.max(live).saturating_add(inflight),
+            None => disk_bytes,
+        };
+        total = total.saturating_add(bytes);
+        items.push((meta.last_access, bytes, path, is_protected));
     }
-    if total <= max_bytes {
-        return;
+
+    let target_total = max_bytes.saturating_sub(reserve_bytes);
+    if total <= target_total {
+        return total.saturating_add(reserve_bytes) <= max_bytes;
     }
-    items.sort_by_key(|(t, _, _)| *t);
-    for (_, bytes, path) in items {
-        if total <= max_bytes {
+    items.sort_by_key(|(t, _, _, _)| *t);
+    for (_, bytes, path, is_protected) in items {
+        if total <= target_total {
             break;
         }
-        let is_protected = protect.map(|p| p == path.as_path()).unwrap_or(false)
-            || active.contains(&path);
         if is_protected {
             continue;
         }
@@ -1110,23 +1293,50 @@ fn evict_lru(account_root: &Path, max_bytes: u64, protect: Option<&Path>) {
             total = total.saturating_sub(bytes);
         }
     }
+    total.saturating_add(reserve_bytes) <= max_bytes
+}
+
+/// Memperbarui batas ukuran cache aktif untuk satu akun dan langsung memangkas entri LRU.
+pub fn update_account_limit(base_dir: &Path, account: &str, max_mb: u32) {
+    let root = account_dir(base_dir, account);
+    let max_bytes = (max_mb.max(1) as u64) * 1024 * 1024;
+    for (_, sh) in active_sources_snapshot() {
+        if sh.acc_root == root {
+            sh.max_cache_bytes.store(max_bytes, Ordering::Relaxed);
+            sh.cv.notify_all();
+        }
+    }
+    enforce_limit_with_reserve(&root, max_bytes, None, 0);
 }
 
 /// Statistik pemakaian cache streaming untuk satu akun.
 pub fn cache_stats(base_dir: &Path, account: &str, max_mb: u32) -> StreamCacheStats {
     let root = account_dir(base_dir, account);
+    let mut active_live: HashMap<PathBuf, u64> = HashMap::new();
+    for (path, sh) in active_sources_snapshot() {
+        if sh.acc_root == root {
+            let live = sh.meta.lock().map(|m| dir_chunks_bytes(&m)).unwrap_or(0);
+            active_live.insert(path, live);
+        }
+    }
     let mut entries = 0usize;
     let mut bytes_used = 0u64;
     if let Ok(rd) = fs::read_dir(&root) {
         for ent in rd.flatten() {
             let path = ent.path();
-            if !path.is_dir() {
+            if !path.is_dir() || !path.join("data.bin").is_file() {
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(path.join("meta.json")) {
                 if let Ok(meta) = serde_json::from_str::<CacheMeta>(&raw) {
+                    let disk_bytes = dir_chunks_bytes(&meta);
+                    let effective = active_live
+                        .get(&path)
+                        .copied()
+                        .map(|live| disk_bytes.max(live))
+                        .unwrap_or(disk_bytes);
                     entries += 1;
-                    bytes_used += dir_chunks_bytes(&meta);
+                    bytes_used = bytes_used.saturating_add(effective);
                 }
             }
         }
@@ -1520,5 +1730,132 @@ mod tests {
         assert_eq!(prefetch_chunks_for(2, 10_000), 2); // minimum 2 chunk
         assert_eq!(prefetch_chunks_for(30, 3_000_000), 64); // dibatasi 64 chunk
         assert_eq!(prefetch_chunks_for(1, 150_000), 2); // clamp durasi minimum 2 detik
+    }
+
+    #[test]
+    fn worker_evicts_lru_during_download_to_stay_within_limit() {
+        let base = temp_dir("worker-limit");
+        let account = "akun-limit";
+        let root = account_dir(&base, account);
+        fs::create_dir_all(&root).unwrap();
+
+        let now = now_secs();
+        let make_entry = |name: &str, last_access: u64, chunks_n: u64| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let chunks: BTreeSet<u64> = (0..chunks_n).collect();
+            let meta = CacheMeta {
+                version: 1,
+                total_bytes: CHUNK_SIZE * chunks_n,
+                supports_range: Some(true),
+                completed: true,
+                chunk_size: CHUNK_SIZE,
+                chunks,
+                last_access,
+                bytes_per_sec: 150_000,
+                url_key: name.to_string(),
+            };
+            fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+            fs::write(dir.join("data.bin"), vec![0u8; 16]).unwrap();
+            dir
+        };
+
+        // Pre-fill 1 MiB (batas maksimum = 1 MiB).
+        let old1 = make_entry("old1", now - 200, 2); // 512 KiB
+        let old2 = make_entry("old2", now - 100, 2); // 512 KiB
+
+        let payload = test_payload(1024 * 1024); // 1 MiB tepat
+        let server = start_test_server(payload.clone(), true);
+        let status = Arc::new(StreamCacheStatus::default());
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 10,
+            max_cache_mb: 1,
+        };
+        let mut src = open_cached_source(&server.url, &cfg, Some(150_000), status).unwrap();
+        let all = read_n(&mut src, payload.len());
+        assert_eq!(all, payload);
+        drop(src);
+
+        let stats = cache_stats(&base, account, 1);
+        assert!(
+            stats.bytes_used <= 1024 * 1024,
+            "cache melampaui 1 MiB: {}",
+            stats.bytes_used
+        );
+        assert!(!old1.exists() && !old2.exists(), "entri LRU lama harus dieviksi");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn update_account_limit_immediately_trims_cache() {
+        let base = temp_dir("trim-limit");
+        let account = "akun-trim";
+        let root = account_dir(&base, account);
+        fs::create_dir_all(&root).unwrap();
+
+        let now = now_secs();
+        let make_entry = |name: &str, last_access: u64, chunks_n: u64| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let chunks: BTreeSet<u64> = (0..chunks_n).collect();
+            let meta = CacheMeta {
+                version: 1,
+                total_bytes: CHUNK_SIZE * chunks_n,
+                supports_range: Some(true),
+                completed: true,
+                chunk_size: CHUNK_SIZE,
+                chunks,
+                last_access,
+                bytes_per_sec: 150_000,
+                url_key: name.to_string(),
+            };
+            fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+            fs::write(dir.join("data.bin"), vec![0u8; 16]).unwrap();
+            dir
+        };
+
+        let e1 = make_entry("e1", now - 300, 4); // 1 MiB
+        let e2 = make_entry("e2", now - 200, 4); // 1 MiB
+        let e3 = make_entry("e3", now - 100, 4); // 1 MiB
+
+        update_account_limit(&base, account, 2);
+        assert!(!e1.exists());
+        assert!(e2.exists() && e3.exists());
+        assert!(cache_stats(&base, account, 2).bytes_used <= 2 * 1024 * 1024);
+
+        update_account_limit(&base, account, 1);
+        assert!(!e2.exists());
+        assert!(e3.exists());
+        assert!(cache_stats(&base, account, 1).bytes_used <= 1024 * 1024);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prefetch_pauses_when_active_entry_reaches_limit() {
+        let payload = test_payload(3 * 1024 * 1024); // 3 MiB
+        let server = start_test_server(payload.clone(), true);
+        let base = temp_dir("prefetch-cap");
+        let account = "akun-cap";
+        let status = Arc::new(StreamCacheStatus::default());
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 30, // agresif, harus tetap tertahan batas 1 MiB
+            max_cache_mb: 1,
+        };
+        let mut src = open_cached_source(&server.url, &cfg, Some(200_000), status).unwrap();
+        let head = read_n(&mut src, 1024);
+        assert_eq!(&head[..], &payload[..1024]);
+        thread::sleep(Duration::from_millis(600));
+        let stats = cache_stats(&base, account, 1);
+        assert!(
+            stats.bytes_used <= 1024 * 1024,
+            "prefetch tidak boleh melewati batas 1 MiB: {}",
+            stats.bytes_used
+        );
+        drop(src);
+        let _ = fs::remove_dir_all(&base);
     }
 }

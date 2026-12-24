@@ -7256,6 +7256,9 @@ impl BanksalApp {
             .set_stream_cache_prefetch_secs(self.settings.stream_prefetch_secs);
         self.audio
             .set_stream_cache_max_mb(self.settings.stream_cache_max_mb);
+        let st = self.audio.stream_cache_stats();
+        self.stream_cache_mb = st.bytes_used as f64 / (1024.0 * 1024.0);
+        self.stream_cache_entries = st.entries;
         let pref = if self.settings.output_device.trim().is_empty() {
             None
         } else {
