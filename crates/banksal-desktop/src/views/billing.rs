@@ -1050,10 +1050,10 @@ pub fn render_billing(
         );
     }
 
-    // Baseline tier for automatic storage multiplier & perk diff
-    let base_plan = sorted_plans.first();
-    let base_quota_gb = base_plan
-        .filter(|b| !b.vault_unlimited && b.vault_quota_gb > 0)
+    // First plan with server vault quota > 0 anchors automatic storage multipliers.
+    let base_quota_gb = sorted_plans
+        .iter()
+        .find(|b| !b.vault_unlimited && b.vault_quota_gb > 0)
         .map(|b| b.vault_quota_gb);
     let recommended_slug = sorted_plans.last().map(|pl| pl.slug.clone());
 
@@ -1177,18 +1177,23 @@ pub fn render_billing(
             }
         };
 
+        let vault_ok = plan.vault_unlimited || plan.vault_quota_gb > 0;
         let vault_txt = if plan.vault_unlimited {
             if en {
                 "Unlimited Vault Storage".to_string()
             } else {
                 "Penyimpanan Vault Tanpa Batas".to_string()
             }
-        } else {
+        } else if plan.vault_quota_gb > 0 {
             if en {
                 format!("{} GB Personal Vault", plan.vault_quota_gb)
             } else {
                 format!("Vault Pribadi {} GB", plan.vault_quota_gb)
             }
+        } else if en {
+            "Server Vault Storage".to_string()
+        } else {
+            "Penyimpanan Vault Server".to_string()
         };
 
         let btn_label = match relation {
@@ -1265,9 +1270,6 @@ pub fn render_billing(
             }))
         };
 
-        let new_dl = plan.can_download && prev_plan.is_some_and(|pv| !pv.can_download);
-        let new_byo = plan.byo_enabled && prev_plan.is_some_and(|pv| !pv.byo_enabled);
-        let new_exempt = plan.exempt_stream_quota && prev_plan.is_some_and(|pv| !pv.exempt_stream_quota);
         let period_suffix = if yearly {
             if en { "/ year" } else { "/ tahun" }
         } else if en {
@@ -1406,14 +1408,55 @@ pub fn render_billing(
                     }),
             );
 
-        if !plan.description.trim().is_empty() {
+        let desc = plan.description.trim();
+        if !desc.is_empty() {
+            let short_desc = if desc.chars().count() > 110 {
+                let prefix: String = desc.chars().take(110).collect();
+                let trimmed = prefix
+                    .rfind(' ')
+                    .map(|pos| prefix[..pos].trim_end())
+                    .unwrap_or(prefix.trim_end());
+                format!("{trimmed}…")
+            } else {
+                desc.to_string()
+            };
             card = card.child(
                 div()
                     .text_size(px(12.5))
+                    .line_height(px(18.0))
                     .text_color(p.soft)
-                    .child(plan.description.trim().to_string()),
+                    .child(short_desc),
             );
         }
+
+        let dl_label = if !plan.can_download && plan.byo_enabled {
+            if en {
+                "Catalog Offline Download (Vault allowed)".to_string()
+            } else {
+                "Unduh Katalog Offline (Vault tetap bisa)".to_string()
+            }
+        } else if en {
+            "Offline Download".to_string()
+        } else {
+            "Unduh Offline".to_string()
+        };
+        let quota_row_label = if plan.exempt_stream_quota {
+            if en {
+                "Unlimited Daily Streaming".to_string()
+            } else {
+                "Streaming Harian Tanpa Batas".to_string()
+            }
+        } else if plan.daily_track_quota > 0 {
+            if en {
+                format!("{} Tracks / Day (Global Catalog)", plan.daily_track_quota)
+            } else {
+                format!("{} Lagu / Hari (Katalog Global)", plan.daily_track_quota)
+            }
+        } else if en {
+            "Standard Daily Quota (Global Catalog)".to_string()
+        } else {
+            "Kuota Harian Standar (Katalog Global)".to_string()
+        };
 
         card = card
             .child(div().w_full().h(px(1.0)).bg(p.border))
@@ -1423,7 +1466,7 @@ pub fn render_billing(
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(feature_row(true, vault_txt, storage_badge))
+                    .child(feature_row(vault_ok, vault_txt, storage_badge))
                     .child(feature_row(
                         plan.can_stream,
                         if en {
@@ -1433,15 +1476,7 @@ pub fn render_billing(
                         },
                         None,
                     ))
-                    .child(feature_row(
-                        plan.can_download,
-                        if en {
-                            "Offline Download".to_string()
-                        } else {
-                            "Unduh Offline".to_string()
-                        },
-                        new_dl.then(|| if en { "NEW".into() } else { "BARU".into() }),
-                    ))
+                    .child(feature_row(plan.can_download, dl_label, None))
                     .child(feature_row(
                         plan.byo_enabled,
                         if en {
@@ -1449,17 +1484,9 @@ pub fn render_billing(
                         } else {
                             "BYO R2 Storage Pribadi".to_string()
                         },
-                        new_byo.then(|| if en { "NEW".into() } else { "BARU".into() }),
+                        None,
                     ))
-                    .child(feature_row(
-                        plan.exempt_stream_quota,
-                        if en {
-                            "Unlimited Daily Streaming Quota".to_string()
-                        } else {
-                            "Bebas Kuota Streaming Harian".to_string()
-                        },
-                        new_exempt.then(|| if en { "NEW".into() } else { "BARU".into() }),
-                    )),
+                    .child(feature_row(plan.can_stream, quota_row_label, None)),
             )
             .child(div().flex_1())
             .child(btn_el);
@@ -1537,12 +1564,17 @@ pub fn render_billing(
 
         let storage_cells: Vec<(String, bool)> = sorted_plans
             .iter()
-            .enumerate()
-            .map(|(i, pl)| {
+            .map(|pl| {
                 if pl.vault_unlimited {
                     (if en { "Unlimited ∞".into() } else { "Tanpa Batas ∞".into() }, true)
+                } else if pl.vault_quota_gb <= 0 {
+                    if pl.byo_enabled {
+                        ("BYO".into(), true)
+                    } else {
+                        ("—".into(), false)
+                    }
                 } else if let Some(b_gb) = base_quota_gb {
-                    if i > 0 && pl.vault_quota_gb > b_gb {
+                    if pl.vault_quota_gb > b_gb {
                         let ratio = pl.vault_quota_gb as f64 / b_gb as f64;
                         let mult = if (ratio - ratio.round()).abs() < 0.05 {
                             format!("{}×", ratio.round() as i64)
@@ -1584,6 +1616,15 @@ pub fn render_billing(
             .map(|pl| {
                 if pl.exempt_stream_quota {
                     (if en { "Unlimited".into() } else { "Tanpa Batas".into() }, true)
+                } else if pl.daily_track_quota > 0 {
+                    (
+                        if en {
+                            format!("{} / day", pl.daily_track_quota)
+                        } else {
+                            format!("{} / hari", pl.daily_track_quota)
+                        },
+                        false,
+                    )
                 } else {
                     (if en { "Standard".into() } else { "Standar".into() }, false)
                 }

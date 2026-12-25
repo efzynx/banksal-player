@@ -927,6 +927,8 @@ pub struct BillingPlan {
     #[serde(default)]
     pub exempt_stream_quota: bool,
     #[serde(default)]
+    pub daily_track_quota: i32,
+    #[serde(default)]
     pub byo_enabled: bool,
     #[serde(default)]
     pub vault_quota_gb: i32,

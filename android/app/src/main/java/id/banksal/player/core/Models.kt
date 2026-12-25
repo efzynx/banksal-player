@@ -594,6 +594,7 @@ data class BillingPlan(
     @SerialName("can_stream") val canStream: Boolean = true,
     @SerialName("can_download") val canDownload: Boolean = false,
     @SerialName("exempt_stream_quota") val exemptStreamQuota: Boolean = false,
+    @SerialName("daily_track_quota") val dailyTrackQuota: Int = 0,
     @SerialName("byo_enabled") val byoEnabled: Boolean = false,
     @SerialName("vault_quota_gb") val vaultQuotaGb: Int = 0,
     @SerialName("vault_unlimited") val vaultUnlimited: Boolean = false,
