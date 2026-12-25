@@ -1548,13 +1548,17 @@ impl BanksalClient {
                 UploadOutcome::Paused {
                     upload_id, offset, ..
                 } => {
-                    resume = Some((upload_id, offset));
+                    resume = if upload_id.is_empty() {
+                        None
+                    } else {
+                        Some((upload_id, offset))
+                    };
                     while pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                     }
                     if cancel.load(Ordering::SeqCst) {
                         if let Some((uid, _)) = resume.take() {
-                            let _ = self.cancel_vault_upload(&uid).await;
+                            self.cancel_vault_upload_logged(&uid).await;
                         }
                         return Err(ApiError::InvalidUrl("CANCELLED".into()));
                     }
@@ -1580,7 +1584,7 @@ impl BanksalClient {
 
         if cancel.load(Ordering::SeqCst) {
             if let Some((uid, _)) = resume {
-                let _ = self.cancel_vault_upload(&uid).await;
+                self.cancel_vault_upload_logged(&uid).await;
             }
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
@@ -1635,13 +1639,23 @@ impl BanksalClient {
         };
 
         if cancel.load(Ordering::SeqCst) {
-            let _ = self.cancel_vault_upload(&upload_id).await;
+            self.cancel_vault_upload_logged(&upload_id).await;
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
 
         if pause.load(Ordering::SeqCst) {
             clear_active();
+            if offset == 0 {
+                // Free the server upload slot when nothing has been transferred yet.
+                self.cancel_vault_upload_logged(&upload_id).await;
+                on_progress(0, total_size, "paused");
+                return Ok(UploadOutcome::Paused {
+                    upload_id: String::new(),
+                    offset: 0,
+                    total_size,
+                });
+            }
             on_progress(offset, total_size, "paused");
             return Ok(UploadOutcome::Paused {
                 upload_id,
@@ -1656,7 +1670,7 @@ impl BanksalClient {
         let mut file = match std::fs::File::open(file_path) {
             Ok(f) => f,
             Err(e) => {
-                let _ = self.cancel_vault_upload(&upload_id).await;
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(ApiError::InvalidUrl(format!(
                     "Gagal membuka berkas untuk unggah: {e}"
@@ -1665,7 +1679,7 @@ impl BanksalClient {
         };
         if offset > 0 {
             if let Err(e) = file.seek(SeekFrom::Start(offset)) {
-                let _ = self.cancel_vault_upload(&upload_id).await;
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(ApiError::InvalidUrl(format!(
                     "Gagal membaca posisi unggah berkas: {e}"
@@ -1677,12 +1691,21 @@ impl BanksalClient {
 
         while offset < total_size {
             if cancel.load(Ordering::SeqCst) {
-                let _ = self.cancel_vault_upload(&upload_id).await;
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(ApiError::InvalidUrl("CANCELLED".into()));
             }
             if pause.load(Ordering::SeqCst) {
                 clear_active();
+                if offset == 0 {
+                    self.cancel_vault_upload_logged(&upload_id).await;
+                    on_progress(0, total_size, "paused");
+                    return Ok(UploadOutcome::Paused {
+                        upload_id: String::new(),
+                        offset: 0,
+                        total_size,
+                    });
+                }
                 on_progress(offset, total_size, "paused");
                 return Ok(UploadOutcome::Paused {
                     upload_id,
@@ -1696,7 +1719,7 @@ impl BanksalClient {
                 let n = match file.read(&mut buf[filled..want]) {
                     Ok(n) => n,
                     Err(e) => {
-                        let _ = self.cancel_vault_upload(&upload_id).await;
+                        self.cancel_vault_upload_logged(&upload_id).await;
                         clear_active();
                         return Err(ApiError::InvalidUrl(format!(
                             "Gagal membaca chunk berkas: {e}"
@@ -1728,7 +1751,7 @@ impl BanksalClient {
             let mut restart_fresh = false;
             for attempt in 0..3 {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = self.cancel_vault_upload(&upload_id).await;
+                    self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
@@ -1750,7 +1773,7 @@ impl BanksalClient {
                     .send()
                     .await;
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = self.cancel_vault_upload(&upload_id).await;
+                    self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
@@ -1815,7 +1838,7 @@ impl BanksalClient {
             }
 
             if let Some(err) = last_err {
-                let _ = self.cancel_vault_upload(&upload_id).await;
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(err);
             }
@@ -1834,7 +1857,7 @@ impl BanksalClient {
         }
 
         if cancel.load(Ordering::SeqCst) {
-            let _ = self.cancel_vault_upload(&upload_id).await;
+            self.cancel_vault_upload_logged(&upload_id).await;
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
@@ -1880,6 +1903,12 @@ impl BanksalClient {
             return Err(parse_http_error(resp, status).await);
         }
         Ok(UploadOutcome::Completed)
+    }
+
+    pub async fn cancel_vault_upload_logged(&self, upload_id: &str) {
+        if let Err(err) = self.cancel_vault_upload(upload_id).await {
+            tracing::warn!("failed to cancel vault upload session {upload_id}: {err}");
+        }
     }
 
     pub async fn cancel_vault_upload(&self, upload_id: &str) -> Result<(), ApiError> {

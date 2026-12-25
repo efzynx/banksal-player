@@ -3215,13 +3215,115 @@ pub fn op_upload_vault_file(local_path: &str, filename: &str) -> String {
 }
 
 pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) -> String {
-    let raw = op_upload_vault_file_resumable(task_id, local_path, filename, "", 0);
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-        if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
-            return ok_json(true);
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let path = PathBuf::from(local_path);
+    let fname = filename.trim().to_string();
+    if fname.is_empty() {
+        return err_json("Nama berkas tidak valid");
+    }
+    let tid = if task_id.trim().is_empty() {
+        fname.clone()
+    } else {
+        task_id.trim().to_string()
+    };
+    let ctrl = UploadTaskControl {
+        pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stage_processing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        active_upload_id: Arc::new(std::sync::RwLock::new(None)),
+    };
+    let pre_cancelled = {
+        let mut map = core.upload_controls.lock().unwrap();
+        let mut pauses = core.pending_upload_pauses.lock().unwrap();
+        let mut cancels = core.pending_upload_cancels.lock().unwrap();
+        if pauses.remove(&tid) {
+            ctrl.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let cancelled = cancels.remove(&tid);
+        if cancelled {
+            ctrl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            map.insert(tid.clone(), ctrl.clone());
+        }
+        cancelled
+    };
+    if pre_cancelled {
+        return err_json("CANCELLED");
+    }
+    let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut active_tid) = core.active_upload_task_id.lock() {
+        *active_tid = tid.clone();
+    }
+    if let Ok(mut up) = core.upload_progress.lock() {
+        *up = Some(UploadProgressItem {
+            task_id: tid.clone(),
+            filename: fname.clone(),
+            uploaded_bytes: 0,
+            total_bytes: total_hint,
+            stage: if ctrl.pause.load(std::sync::atomic::Ordering::SeqCst) {
+                "paused".to_string()
+            } else {
+                "uploading".to_string()
+            },
+        });
+    }
+    let core_prog = core.clone();
+    let tid_prog = tid.clone();
+    let fname_prog = fname.clone();
+    let stage_proc = ctrl.stage_processing.clone();
+    let en = core_is_english(&core);
+    let res = core.rt.block_on(cli.upload_vault_file_with_progress_pausable(
+        &path,
+        &fname,
+        ctrl.pause.clone(),
+        ctrl.cancel.clone(),
+        Some(ctrl.active_upload_id.clone()),
+        |sent, tot, stage| {
+            if stage == "processing" {
+                stage_proc.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Ok(mut up) = core_prog.upload_progress.lock() {
+                *up = Some(UploadProgressItem {
+                    task_id: tid_prog.clone(),
+                    filename: fname_prog.clone(),
+                    uploaded_bytes: sent,
+                    total_bytes: tot,
+                    stage: stage.to_string(),
+                });
+            }
+        },
+    ));
+    if let Ok(mut map) = core.upload_controls.lock() {
+        map.remove(&tid);
+    }
+    if let Ok(mut active_tid) = core.active_upload_task_id.lock() {
+        if *active_tid == tid {
+            active_tid.clear();
         }
     }
-    raw
+    if let Ok(mut up) = core.upload_progress.lock() {
+        if up.as_ref().is_some_and(|i| i.task_id == tid) {
+            *up = None;
+        }
+    }
+    match res {
+        Ok(()) => ok_json(true),
+        Err(e) => {
+            if ctrl.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                && !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                err_json("CANCELLED")
+            } else {
+                err_json_api(&e, en)
+            }
+        }
+    }
 }
 
 pub fn op_upload_vault_file_resumable(
@@ -3282,7 +3384,7 @@ pub fn op_upload_vault_file_resumable(
         if let Some((uid, _)) = resume {
             let c = cli.clone();
             core.rt.spawn(async move {
-                let _ = c.cancel_vault_upload(&uid).await;
+                c.cancel_vault_upload_logged(&uid).await;
             });
         }
         return err_json("CANCELLED");
@@ -3497,7 +3599,7 @@ pub fn op_cancel_upload_with_session(task_id: &str, saved_upload_id: &str) -> St
         for uid in upload_ids {
             let c = cli.clone();
             core.rt.spawn(async move {
-                let _ = c.cancel_vault_upload(&uid).await;
+                c.cancel_vault_upload_logged(&uid).await;
             });
         }
     }

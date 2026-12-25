@@ -1876,7 +1876,15 @@ impl BanksalApp {
         if self.route == Route::Login {
             return;
         }
+        let reload_album = if self.route == Route::AlbumDetail {
+            self.detail_album.clone()
+        } else {
+            None
+        };
         self.refresh_current_account();
+        if let Some(album) = reload_album {
+            self.open_album_detail(album);
+        }
     }
 
     fn reset_playback_and_account_state(&mut self, cx: &mut Context<Self>) {
@@ -3854,7 +3862,7 @@ impl BanksalApp {
         }
         if let (Some(cli), Some(uid)) = (self.client.clone(), saved_uid) {
             self.rt.spawn(async move {
-                let _ = cli.cancel_vault_upload(&uid).await;
+                cli.cancel_vault_upload_logged(&uid).await;
             });
         }
         if abort_now {
@@ -3957,7 +3965,7 @@ impl BanksalApp {
             for uid in saved_ids {
                 let c = cli.clone();
                 self.rt.spawn(async move {
-                    let _ = c.cancel_vault_upload(&uid).await;
+                    c.cancel_vault_upload_logged(&uid).await;
                 });
             }
         }
@@ -4106,6 +4114,7 @@ impl BanksalApp {
             let mut ok_cnt = 0usize;
             let mut cancelled_cnt = 0usize;
             let mut idx = 0usize;
+            let mut slot_warned = false;
             let mut work_queue = std::collections::VecDeque::from(job_specs);
             while let Some(mut job) = work_queue.pop_front() {
                 if run_gen_arc.load(Ordering::SeqCst) != run_gen
@@ -4115,7 +4124,7 @@ impl BanksalApp {
                 }
                 if job.cancel.load(Ordering::SeqCst) {
                     if let Some((uid, _)) = job.resume_state.take() {
-                        let _ = cli.cancel_vault_upload(&uid).await;
+                        cli.cancel_vault_upload_logged(&uid).await;
                     }
                     if let Ok(mut g) = job.saved_upload_id.write() {
                         *g = None;
@@ -4131,12 +4140,32 @@ impl BanksalApp {
                     });
                     continue;
                 }
+                let open_paused = work_queue
+                    .iter()
+                    .filter(|j| j.resume_state.is_some())
+                    .count();
                 if job.pause.load(Ordering::SeqCst)
-                    && work_queue
-                        .iter()
-                        .any(|j| !j.pause.load(Ordering::SeqCst) && !j.cancel.load(Ordering::SeqCst))
+                    && work_queue.iter().any(|j| {
+                        !j.pause.load(Ordering::SeqCst)
+                            && !j.cancel.load(Ordering::SeqCst)
+                            && (j.resume_state.is_some() || open_paused < 4)
+                    })
                 {
                     work_queue.push_back(job);
+                    continue;
+                }
+                // Server caps active upload sessions per user at 4.
+                if job.resume_state.is_none() && open_paused >= 4 {
+                    if !slot_warned {
+                        slot_warned = true;
+                        let _ = tx.send(BgEvent::Toast(if en {
+                            "Max 4 paused uploads reached — resume or cancel one to continue.".into()
+                        } else {
+                            "Maksimal 4 unggahan dijeda tercapai — lanjutkan atau batalkan salah satunya.".into()
+                        }));
+                    }
+                    work_queue.push_back(job);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
                 if job.pause.load(Ordering::SeqCst) {
@@ -4153,6 +4182,7 @@ impl BanksalApp {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     continue;
                 }
+                slot_warned = false;
                 idx += 1;
                 let cur_idx = idx.min(total_files);
                 let start_off = job.resume_state.as_ref().map(|(_, off)| *off).unwrap_or(0);
@@ -4262,10 +4292,17 @@ impl BanksalApp {
                         offset,
                         total_size,
                     })) => {
-                        if let Ok(mut g) = job.saved_upload_id.write() {
-                            *g = Some(upload_id.clone());
+                        if upload_id.is_empty() {
+                            if let Ok(mut g) = job.saved_upload_id.write() {
+                                *g = None;
+                            }
+                            job.resume_state = None;
+                        } else {
+                            if let Ok(mut g) = job.saved_upload_id.write() {
+                                *g = Some(upload_id.clone());
+                            }
+                            job.resume_state = Some((upload_id, offset));
                         }
-                        job.resume_state = Some((upload_id, offset));
                         let _ = tx.send(BgEvent::UploadItemUpdate {
                             gen: run_gen,
                             item_id: job.id,

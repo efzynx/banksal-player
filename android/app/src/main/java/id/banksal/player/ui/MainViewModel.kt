@@ -71,6 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val pausedUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val cancelledUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val resumeSessions = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    private val uploadIntentGen = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile
     private var uploadsPausedAll: Boolean = false
     private val uploadAutoDismissJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
@@ -89,11 +90,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startStatePolling()
     }
 
+    private fun bumpUploadIntent(taskId: String): Long {
+        val next = (uploadIntentGen[taskId] ?: 0L) + 1L
+        uploadIntentGen[taskId] = next
+        return next
+    }
+
     private fun resetUploadsOnAccountChange() {
         uploadAutoDismissJobs.values.forEach { it.cancel() }
         uploadAutoDismissJobs.clear()
         pausedUploadIds.clear()
         cancelledUploadIds.clear()
+        uploadIntentGen.clear()
         val savedIds = resumeSessions.values.map { it.first }.filter { it.isNotBlank() }
         resumeSessions.clear()
         uploadsPausedAll = false
@@ -2251,6 +2259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pauseUploadTask(taskId: String) {
+        bumpUploadIntent(taskId)
         pausedUploadIds.add(taskId)
         _ui.update { s ->
             s.copy(
@@ -2268,6 +2277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumeUploadTask(taskId: String) {
+        bumpUploadIntent(taskId)
         pausedUploadIds.remove(taskId)
         uploadsPausedAll = false
         _ui.update { s ->
@@ -2294,6 +2304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             .map { it.id }
         if (activeIds.isEmpty()) return
+        activeIds.forEach { bumpUploadIntent(it) }
         uploadsPausedAll = true
         pausedUploadIds.addAll(activeIds)
         _ui.update { s ->
@@ -2309,6 +2320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumeAllUploads() {
+        _ui.value.vaultUploads.filter { it.stage == UploadStage.PAUSED }.forEach { bumpUploadIntent(it.id) }
         uploadsPausedAll = false
         pausedUploadIds.clear()
         _ui.update { s ->
@@ -2342,6 +2354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dismissUploadTask(taskId)
             return
         }
+        bumpUploadIntent(taskId)
         cancelledUploadIds.add(taskId)
         pausedUploadIds.remove(taskId)
         val savedSession = resumeSessions.remove(taskId)?.first.orEmpty()
@@ -2386,6 +2399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val ids = active.mapTo(HashSet()) { it.id }
+        ids.forEach { bumpUploadIntent(it) }
         cancelledUploadIds.addAll(ids)
         pausedUploadIds.clear()
         uploadsPausedAll = false
@@ -2461,13 +2475,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pausedUploadIds.remove(taskId)
         cancelledUploadIds.remove(taskId)
         val realSize = file.length()
+        val savedResume = resumeSessions[taskId]
+        val callIntentGen = bumpUploadIntent(taskId)
         _ui.update { s ->
             s.copy(
                 vaultUploads = s.vaultUploads.map {
                     if (it.id == taskId) {
                         it.copy(
                             stage = UploadStage.UPLOADING,
-                            uploadedBytes = 0L,
+                            uploadedBytes = savedResume?.second ?: 0L,
                             totalBytes = realSize,
                             bytesPerSec = 0L,
                             errorMessage = null,
@@ -2477,33 +2493,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = bridge.uploadVaultFileV2(taskId, file.absolutePath, task.filename)
+            val res = bridge.uploadVaultFileResumable(
+                taskId,
+                file.absolutePath,
+                task.filename,
+                savedResume?.first.orEmpty(),
+                savedResume?.second ?: 0L,
+            )
             lastUploadSample = null
-            res.onSuccess {
-                pausedUploadIds.remove(taskId)
-                cancelledUploadIds.remove(taskId)
-                runCatching { file.delete() }
-                _ui.update { s ->
-                    s.copy(
-                        vaultUploads = s.vaultUploads.map {
-                            if (it.id == taskId) {
-                                it.copy(
-                                    stage = UploadStage.DONE,
-                                    uploadedBytes = realSize,
-                                    totalBytes = realSize,
-                                    bytesPerSec = 0L,
-                                    localPath = "",
-                                )
-                            } else it
-                        },
-                        statusMessage = "\"${task.filename}\" berhasil diunggah ke Vault Pribadi.",
-                    )
+            res.onSuccess { out ->
+                if (out.status == "paused") {
+                    if (taskId in cancelledUploadIds) {
+                        cancelledUploadIds.remove(taskId)
+                        pausedUploadIds.remove(taskId)
+                        resumeSessions.remove(taskId)
+                        if (out.uploadId.isNotBlank()) {
+                            runCatching { bridge.cancelUploadSession(taskId, out.uploadId) }
+                        }
+                        runCatching { file.delete() }
+                        _ui.update { s ->
+                            s.copy(
+                                vaultUploads = s.vaultUploads.map {
+                                    if (it.id == taskId) {
+                                        it.copy(
+                                            stage = UploadStage.CANCELLED,
+                                            bytesPerSec = 0L,
+                                            errorMessage = null,
+                                            localPath = "",
+                                        )
+                                    } else it
+                                },
+                            )
+                        }
+                    } else {
+                        if (out.uploadId.isNotBlank()) {
+                            resumeSessions[taskId] = out.uploadId to out.offset
+                        } else {
+                            resumeSessions.remove(taskId)
+                        }
+                        val keepPaused = (uploadIntentGen[taskId] ?: 0L) == callIntentGen || taskId in pausedUploadIds || uploadsPausedAll
+                        if (keepPaused) {
+                            pausedUploadIds.add(taskId)
+                        }
+                        _ui.update { s ->
+                            s.copy(
+                                vaultUploads = s.vaultUploads.map {
+                                    if (it.id == taskId) {
+                                        it.copy(
+                                            stage = if (keepPaused) UploadStage.PAUSED else UploadStage.QUEUED,
+                                            uploadedBytes = out.offset,
+                                            totalBytes = if (out.totalSize > 0L) out.totalSize else realSize,
+                                            bytesPerSec = 0L,
+                                            localPath = file.absolutePath,
+                                        )
+                                    } else it
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    resumeSessions.remove(taskId)
+                    pausedUploadIds.remove(taskId)
+                    cancelledUploadIds.remove(taskId)
+                    runCatching { file.delete() }
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId) {
+                                    it.copy(
+                                        stage = UploadStage.DONE,
+                                        uploadedBytes = realSize,
+                                        totalBytes = realSize,
+                                        bytesPerSec = 0L,
+                                        localPath = "",
+                                    )
+                                } else it
+                            },
+                            statusMessage = "\"${task.filename}\" berhasil diunggah ke Vault Pribadi.",
+                        )
+                    }
+                    scheduleUploadAutoDismiss(taskId)
+                    loadVaultQuota()
+                    loadServerLibrary()
+                    refreshProfileData()
                 }
-                scheduleUploadAutoDismiss(taskId)
-                loadVaultQuota()
-                loadServerLibrary()
-                refreshProfileData()
             }.onFailure { err ->
+                resumeSessions.remove(taskId)
                 val isCancelled = err.message == "CANCELLED" || taskId in cancelledUploadIds
                 pausedUploadIds.remove(taskId)
                 if (isCancelled) {
@@ -2566,6 +2641,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val tmpDir = File(app.cacheDir, "vault_upload_tmp").apply { mkdirs() }
             var successCount = 0
+            var slotWarned = false
             val workQueue = ArrayDeque(tasks)
             while (workQueue.isNotEmpty()) {
                 val entry = workQueue.removeFirst()
@@ -2696,6 +2772,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val realSize = tmpFile.length()
                 val savedResume = resumeSessions[taskId]
+                // Server caps active upload sessions per user at 4.
+                if (savedResume == null && resumeSessions.size >= 4) {
+                    if (!slotWarned) {
+                        slotWarned = true
+                        _ui.update {
+                            it.copy(
+                                statusMessage = if (uiStrings().isIndonesian) {
+                                    "Maksimal 4 unggahan dijeda tercapai — lanjutkan atau batalkan salah satunya."
+                                } else {
+                                    "Max 4 paused uploads reached — resume or cancel one to continue."
+                                },
+                            )
+                        }
+                    }
+                    workQueue.addLast(entry)
+                    delay(200L)
+                    continue
+                }
+                slotWarned = false
+                val callIntentGen = uploadIntentGen[taskId] ?: 0L
                 _ui.update { s ->
                     s.copy(
                         vaultUploads = s.vaultUploads.map {
@@ -2728,25 +2824,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 uploadRes
                     .onSuccess { out ->
                         if (out.status == "paused") {
-                            resumeSessions[taskId] = out.uploadId to out.offset
-                            pausedUploadIds.add(taskId)
-                            _ui.update { s ->
-                                s.copy(
-                                    vaultUploads = s.vaultUploads.map {
-                                        if (it.id == taskId) {
-                                            it.copy(
-                                                stage = UploadStage.PAUSED,
-                                                uploadedBytes = out.offset,
-                                                totalBytes = if (out.totalSize > 0L) out.totalSize else realSize,
-                                                bytesPerSec = 0L,
-                                                localPath = tmpFile.absolutePath,
-                                            )
-                                        } else it
-                                    },
-                                )
+                            if (taskId in cancelledUploadIds) {
+                                cancelledUploadIds.remove(taskId)
+                                pausedUploadIds.remove(taskId)
+                                resumeSessions.remove(taskId)
+                                if (out.uploadId.isNotBlank()) {
+                                    runCatching { bridge.cancelUploadSession(taskId, out.uploadId) }
+                                }
+                                tmpFile.delete()
+                                _ui.update { s ->
+                                    s.copy(
+                                        vaultUploads = s.vaultUploads.map {
+                                            if (it.id == taskId) {
+                                                it.copy(
+                                                    stage = UploadStage.CANCELLED,
+                                                    bytesPerSec = 0L,
+                                                    errorMessage = null,
+                                                    localPath = "",
+                                                )
+                                            } else it
+                                        },
+                                    )
+                                }
+                            } else {
+                                if (out.uploadId.isNotBlank()) {
+                                    resumeSessions[taskId] = out.uploadId to out.offset
+                                } else {
+                                    resumeSessions.remove(taskId)
+                                }
+                                val latestGen = uploadIntentGen[taskId] ?: 0L
+                                val keepPaused = latestGen == callIntentGen || taskId in pausedUploadIds || uploadsPausedAll
+                                if (keepPaused) {
+                                    pausedUploadIds.add(taskId)
+                                }
+                                _ui.update { s ->
+                                    s.copy(
+                                        vaultUploads = s.vaultUploads.map {
+                                            if (it.id == taskId) {
+                                                it.copy(
+                                                    stage = if (keepPaused) UploadStage.PAUSED else UploadStage.QUEUED,
+                                                    uploadedBytes = out.offset,
+                                                    totalBytes = if (out.totalSize > 0L) out.totalSize else realSize,
+                                                    bytesPerSec = 0L,
+                                                    localPath = tmpFile.absolutePath,
+                                                )
+                                            } else it
+                                        },
+                                    )
+                                }
+                                refreshUploadPausedAllFlag()
+                                workQueue.addLast(entry)
                             }
-                            refreshUploadPausedAllFlag()
-                            workQueue.addLast(entry)
                         } else {
                             resumeSessions.remove(taskId)
                             pausedUploadIds.remove(taskId)

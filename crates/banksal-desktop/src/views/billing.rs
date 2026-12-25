@@ -1357,9 +1357,9 @@ pub fn render_billing(
                                 .child(if is_current {
                                     if en { "ACTIVE PLAN" } else { "PAKET AKTIF" }
                                 } else if en {
-                                    "BEST VALUE"
+                                    "RECOMMENDED"
                                 } else {
-                                    "PALING POPULER"
+                                    "DIREKOMENDASIKAN"
                                 }),
                         )
                     }),

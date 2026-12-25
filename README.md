@@ -73,7 +73,7 @@ Kalau mode eksklusif bit-perfect diaktifkan ke USB DAC, semua pemrosesan DSP oto
 
 | Bagian | Desktop (`banksal-desktop`) | Android (`android/`) |
 | --- | --- | --- |
-| Tampilan | GPUI 0.3, turntable dengan skala `70–160%`, rail samping | Kotlin + Jetpack Compose, dock 4 tab, lanskap 2 kolom |
+| Tampilan | GPUI 0.3, turntable dengan skala `70–200%`, rail samping | Kotlin + Jetpack Compose, dock 4 tab, lanskap 2 kolom |
 | Output audio | `cpal` / ALSA direct | AAudio + USB-OTG UAC1/UAC2 + hotplug profil per DAC |
 | Integrasi sistem | System tray, tombol media OS, single-instance | MediaSession, Home Screen Widget, Quick Tile, Android Auto |
 | Offline | Cache SQLite + stream cache LRU | MediaStore `Music/banksal/`, Auto-Sync (opsional Wi-Fi saja) |

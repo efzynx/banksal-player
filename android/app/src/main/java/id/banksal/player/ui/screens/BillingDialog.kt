@@ -1280,7 +1280,7 @@ fun BillingDialog(
                                                     text = if (isCurrent) {
                                                         if (isEn) "ACTIVE PLAN" else "PAKET AKTIF"
                                                     } else {
-                                                        if (isEn) "BEST VALUE" else "PALING HEMAT"
+                                                        if (isEn) "RECOMMENDED" else "DIREKOMENDASIKAN"
                                                     },
                                                     color = if (isCurrent) c.vault else c.accent,
                                                     fontSize = 9.5.sp,
