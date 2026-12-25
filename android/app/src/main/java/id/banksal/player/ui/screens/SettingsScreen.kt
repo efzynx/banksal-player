@@ -1667,6 +1667,39 @@ private fun SettingsAppearancePage(
                     ),
                 )
             }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (str.isIndonesian) "Blur lirik tidak aktif" else "Inactive lyric blur",
+                        color = c.soft,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "${s.lyricBlurPct.coerceIn(0, 100)}%",
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Slider(
+                    value = s.lyricBlurPct.coerceIn(0, 100).toFloat(),
+                    onValueChange = { v ->
+                        val snapped = ((v / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        onUpdateSettings { it.copy(lyricBlurPct = snapped) }
+                    },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = c.accent,
+                        activeTrackColor = c.accent,
+                        inactiveTrackColor = c.lowest,
+                    ),
+                )
+            }
             ChipSettingGroup(
                 label = if (str.isIndonesian) "Gaya cahaya lirik" else "Lyric glow style",
                 options = listOf(

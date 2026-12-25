@@ -2591,7 +2591,11 @@ pub fn render_sidebar(
                 .gap(px(11.0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(route);
+                    if this.route == route {
+                        this.refresh_current_view();
+                    } else {
+                        this.navigate(route);
+                    }
                     cx.notify();
                 }))
                 .child(rail_box)
@@ -2616,7 +2620,11 @@ pub fn render_sidebar(
                     .gap(px(4.0))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate(route);
+                        if this.route == route {
+                            this.refresh_current_view();
+                        } else {
+                            this.navigate(route);
+                        }
                         cx.notify();
                     }))
                     .child(rail_box)

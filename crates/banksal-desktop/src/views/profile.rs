@@ -1262,20 +1262,20 @@ fn render_listening_chart_card(
         );
 
     let bar_gap = match period {
-        "week" => 10.0,
-        "year" => 8.0,
-        "day" => 4.0,
+        "week" => 8.0,
+        "year" => 6.0,
+        "day" => 3.0,
         _ => 3.0,
     };
     let bar_max_w = match period {
-        "week" => 36.0,
-        "year" => 26.0,
-        "day" => 18.0,
-        _ => 14.0,
+        "week" => 88.0,
+        "year" => 52.0,
+        "day" => 32.0,
+        _ => 28.0,
     };
     let bar_radius = match period {
-        "week" | "year" => 6.0,
-        _ => 4.0,
+        "week" | "year" => 8.0,
+        _ => 5.0,
     };
 
     let len = series.len();

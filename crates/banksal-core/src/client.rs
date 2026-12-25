@@ -373,6 +373,30 @@ struct AuthState {
     csrf_token: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadOutcome {
+    Completed,
+    Paused {
+        upload_id: String,
+        offset: u64,
+        total_size: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UploadInitBody<'a> {
+    filename: &'a str,
+    size_bytes: u64,
+    auto_organize: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UploadInitResp {
+    upload_id: String,
+    #[serde(default)]
+    chunk_size: usize,
+}
+
 /// Klien REST asinkron untuk API BANKSAL v2 (`/api/v1/*`).
 #[derive(Clone)]
 pub struct BanksalClient {
@@ -1494,7 +1518,6 @@ impl BanksalClient {
         .await
     }
 
-    /// Varian unggah Vault dengan dukungan jeda (pause/resume) serta pembatalan sesi di server.
     pub async fn upload_vault_file_with_progress_pausable<F>(
         &self,
         file_path: &std::path::Path,
@@ -1507,9 +1530,58 @@ impl BanksalClient {
     where
         F: FnMut(u64, u64, &'static str),
     {
-        use std::io::Read;
+        let mut resume: Option<(String, u64)> = None;
+        loop {
+            match self
+                .upload_vault_file_resumable(
+                    file_path,
+                    filename,
+                    resume.clone(),
+                    pause.clone(),
+                    cancel.clone(),
+                    active_upload_id.clone(),
+                    &mut on_progress,
+                )
+                .await?
+            {
+                UploadOutcome::Completed => return Ok(()),
+                UploadOutcome::Paused {
+                    upload_id, offset, ..
+                } => {
+                    resume = Some((upload_id, offset));
+                    while pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    }
+                    if cancel.load(Ordering::SeqCst) {
+                        if let Some((uid, _)) = resume.take() {
+                            let _ = self.cancel_vault_upload(&uid).await;
+                        }
+                        return Err(ApiError::InvalidUrl("CANCELLED".into()));
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn upload_vault_file_resumable<F>(
+        &self,
+        file_path: &std::path::Path,
+        filename: &str,
+        resume: Option<(String, u64)>,
+        pause: Arc<AtomicBool>,
+        cancel: Arc<AtomicBool>,
+        active_upload_id: Option<Arc<RwLock<Option<String>>>>,
+        on_progress: &mut F,
+    ) -> Result<UploadOutcome, ApiError>
+    where
+        F: FnMut(u64, u64, &'static str),
+    {
+        use std::io::{Read, Seek, SeekFrom};
 
         if cancel.load(Ordering::SeqCst) {
+            if let Some((uid, _)) = resume {
+                let _ = self.cancel_vault_upload(&uid).await;
+            }
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
 
@@ -1520,35 +1592,38 @@ impl BanksalClient {
             return Err(ApiError::InvalidUrl("Berkas audio kosong (0 byte).".into()));
         }
 
-        #[derive(Serialize)]
-        struct InitBody<'a> {
-            filename: &'a str,
-            size_bytes: u64,
-            auto_organize: bool,
-        }
-        #[derive(serde::Deserialize)]
-        struct InitResp {
-            upload_id: String,
-            #[serde(default)]
-            chunk_size: usize,
-        }
-
-        let init_url = self.endpoint("/api/v1/me/vault/uploads")?;
-        let init_resp: InitResp = self
-            .send_json(
-                Method::POST,
-                init_url,
-                Some(&InitBody {
-                    filename,
-                    size_bytes: total_size,
-                    auto_organize: true,
-                }),
-            )
-            .await?;
+        let mut resumed = resume.is_some();
+        let (mut upload_id, mut offset, mut server_chunk) = match resume {
+            Some((id, off)) if !id.trim().is_empty() && off < total_size => {
+                (id, off, 1024 * 1024usize)
+            }
+            Some((id, _off)) if !id.trim().is_empty() => (id, total_size, 1024 * 1024usize),
+            _ => {
+                let init_url = self.endpoint("/api/v1/me/vault/uploads")?;
+                let init_resp: UploadInitResp = self
+                    .send_json(
+                        Method::POST,
+                        init_url,
+                        Some(&UploadInitBody {
+                            filename,
+                            size_bytes: total_size,
+                            auto_organize: true,
+                        }),
+                    )
+                    .await?;
+                resumed = false;
+                let sc = if init_resp.chunk_size > 0 {
+                    init_resp.chunk_size
+                } else {
+                    4 * 1024 * 1024
+                };
+                (init_resp.upload_id, 0u64, sc)
+            }
+        };
 
         if let Some(ref slot) = active_upload_id {
             if let Ok(mut g) = slot.write() {
-                *g = Some(init_resp.upload_id.clone());
+                *g = Some(upload_id.clone());
             }
         }
         let clear_active = || {
@@ -1560,61 +1635,60 @@ impl BanksalClient {
         };
 
         if cancel.load(Ordering::SeqCst) {
-            if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                tracing::warn!(
-                    "gagal membatalkan sesi upload Vault {}: {err}",
-                    init_resp.upload_id
-                );
-            }
+            let _ = self.cancel_vault_upload(&upload_id).await;
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
 
-        let server_chunk = if init_resp.chunk_size > 0 {
-            init_resp.chunk_size
-        } else {
-            4 * 1024 * 1024
-        };
-        let chunk_size = server_chunk.clamp(256 * 1024, 2 * 1024 * 1024);
+        if pause.load(Ordering::SeqCst) {
+            clear_active();
+            on_progress(offset, total_size, "paused");
+            return Ok(UploadOutcome::Paused {
+                upload_id,
+                offset,
+                total_size,
+            });
+        }
+
+        // Cap chunks at 1 MiB so pause yields quickly to the next queued file.
+        let mut chunk_size = server_chunk.clamp(256 * 1024, 1024 * 1024);
 
         let mut file = match std::fs::File::open(file_path) {
             Ok(f) => f,
             Err(e) => {
-                if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!(
-                        "gagal membatalkan sesi upload Vault {}: {err}",
-                        init_resp.upload_id
-                    );
-                }
+                let _ = self.cancel_vault_upload(&upload_id).await;
                 clear_active();
                 return Err(ApiError::InvalidUrl(format!(
                     "Gagal membuka berkas untuk unggah: {e}"
                 )));
             }
         };
-        let mut offset: u64 = 0;
+        if offset > 0 {
+            if let Err(e) = file.seek(SeekFrom::Start(offset)) {
+                let _ = self.cancel_vault_upload(&upload_id).await;
+                clear_active();
+                return Err(ApiError::InvalidUrl(format!(
+                    "Gagal membaca posisi unggah berkas: {e}"
+                )));
+            }
+        }
         let mut buf = vec![0u8; chunk_size];
-        on_progress(0, total_size, "uploading");
+        on_progress(offset, total_size, "uploading");
 
         while offset < total_size {
-            if pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
-                on_progress(offset, total_size, "paused");
-                while pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
-                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                }
-                if !cancel.load(Ordering::SeqCst) {
-                    on_progress(offset, total_size, "uploading");
-                }
-            }
             if cancel.load(Ordering::SeqCst) {
-                if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!(
-                        "gagal membatalkan sesi upload Vault {}: {err}",
-                        init_resp.upload_id
-                    );
-                }
+                let _ = self.cancel_vault_upload(&upload_id).await;
                 clear_active();
                 return Err(ApiError::InvalidUrl("CANCELLED".into()));
+            }
+            if pause.load(Ordering::SeqCst) {
+                clear_active();
+                on_progress(offset, total_size, "paused");
+                return Ok(UploadOutcome::Paused {
+                    upload_id,
+                    offset,
+                    total_size,
+                });
             }
             let mut filled = 0usize;
             let want = ((total_size - offset) as usize).min(chunk_size);
@@ -1622,12 +1696,7 @@ impl BanksalClient {
                 let n = match file.read(&mut buf[filled..want]) {
                     Ok(n) => n,
                     Err(e) => {
-                        if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                            tracing::warn!(
-                                "gagal membatalkan sesi upload Vault {}: {err}",
-                                init_resp.upload_id
-                            );
-                        }
+                        let _ = self.cancel_vault_upload(&upload_id).await;
                         clear_active();
                         return Err(ApiError::InvalidUrl(format!(
                             "Gagal membaca chunk berkas: {e}"
@@ -1648,7 +1717,7 @@ impl BanksalClient {
                 let mut segs = chunk_url
                     .path_segments_mut()
                     .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-                segs.extend(["api", "v1", "me", "vault", "uploads", &init_resp.upload_id]);
+                segs.extend(["api", "v1", "me", "vault", "uploads", &upload_id]);
             }
             chunk_url
                 .query_pairs_mut()
@@ -1656,14 +1725,10 @@ impl BanksalClient {
 
             let chunk_bytes = buf[..filled].to_vec();
             let mut last_err: Option<ApiError> = None;
+            let mut restart_fresh = false;
             for attempt in 0..3 {
                 if cancel.load(Ordering::SeqCst) {
-                    if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                        tracing::warn!(
-                            "gagal membatalkan sesi upload Vault {}: {err}",
-                            init_resp.upload_id
-                        );
-                    }
+                    let _ = self.cancel_vault_upload(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
@@ -1685,12 +1750,7 @@ impl BanksalClient {
                     .send()
                     .await;
                 if cancel.load(Ordering::SeqCst) {
-                    if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                        tracing::warn!(
-                            "gagal membatalkan sesi upload Vault {}: {err}",
-                            init_resp.upload_id
-                        );
-                    }
+                    let _ = self.cancel_vault_upload(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
@@ -1699,6 +1759,10 @@ impl BanksalClient {
                         let status = resp.status();
                         if status.is_success() {
                             last_err = None;
+                            break;
+                        }
+                        if resumed && status == StatusCode::NOT_FOUND {
+                            restart_fresh = true;
                             break;
                         }
                         last_err = Some(parse_http_error(resp, status).await);
@@ -1715,28 +1779,62 @@ impl BanksalClient {
                 }
             }
 
-            if let Some(err) = last_err {
-                if let Err(cerr) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                    tracing::warn!(
-                        "gagal membatalkan sesi upload Vault {}: {cerr}",
-                        init_resp.upload_id
-                    );
+            if restart_fresh {
+                // Server expired the paused session; restart cleanly from offset 0 once.
+                resumed = false;
+                let init_url = self.endpoint("/api/v1/me/vault/uploads")?;
+                let init_resp: UploadInitResp = self
+                    .send_json(
+                        Method::POST,
+                        init_url,
+                        Some(&UploadInitBody {
+                            filename,
+                            size_bytes: total_size,
+                            auto_organize: true,
+                        }),
+                    )
+                    .await?;
+                upload_id = init_resp.upload_id;
+                if let Some(ref slot) = active_upload_id {
+                    if let Ok(mut g) = slot.write() {
+                        *g = Some(upload_id.clone());
+                    }
                 }
+                server_chunk = if init_resp.chunk_size > 0 {
+                    init_resp.chunk_size
+                } else {
+                    4 * 1024 * 1024
+                };
+                chunk_size = server_chunk.clamp(256 * 1024, 1024 * 1024);
+                buf.resize(chunk_size, 0);
+                offset = 0;
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|e| ApiError::InvalidUrl(format!("Gagal mengulang berkas: {e}")))?;
+                on_progress(0, total_size, "uploading");
+                continue;
+            }
+
+            if let Some(err) = last_err {
+                let _ = self.cancel_vault_upload(&upload_id).await;
                 clear_active();
                 return Err(err);
             }
 
             offset += filled as u64;
             on_progress(offset, total_size, "uploading");
+            if pause.load(Ordering::SeqCst) && offset < total_size && !cancel.load(Ordering::SeqCst) {
+                clear_active();
+                on_progress(offset, total_size, "paused");
+                return Ok(UploadOutcome::Paused {
+                    upload_id,
+                    offset,
+                    total_size,
+                });
+            }
         }
 
         if cancel.load(Ordering::SeqCst) {
-            if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
-                tracing::warn!(
-                    "gagal membatalkan sesi upload Vault {}: {err}",
-                    init_resp.upload_id
-                );
-            }
+            let _ = self.cancel_vault_upload(&upload_id).await;
             clear_active();
             return Err(ApiError::InvalidUrl("CANCELLED".into()));
         }
@@ -1753,7 +1851,7 @@ impl BanksalClient {
                 "me",
                 "vault",
                 "uploads",
-                &init_resp.upload_id,
+                &upload_id,
                 "complete",
             ]);
         }
@@ -1781,7 +1879,7 @@ impl BanksalClient {
         if !status.is_success() {
             return Err(parse_http_error(resp, status).await);
         }
-        Ok(())
+        Ok(UploadOutcome::Completed)
     }
 
     pub async fn cancel_vault_upload(&self, upload_id: &str) -> Result<(), ApiError> {

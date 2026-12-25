@@ -17,7 +17,7 @@ pub(crate) mod uac_descriptors;
 
 pub use audio::{AudioEngine, AudioInput, AudioSnapshot, ChannelMode, PlaybackStatus};
 pub use cache::LocalStore;
-pub use client::{ApiError, BanksalClient};
+pub use client::{ApiError, BanksalClient, UploadOutcome};
 pub use stream_cache::{StreamCacheStats, StreamCacheStatus};
 pub use models::*;
 pub use qr::{encode_qr_matrix, QrMatrix};

@@ -79,8 +79,16 @@ open class BanksalBridge {
     open fun consumeAuthExpiredAccount(): String? = BanksalNativeBridge.consumeAuthExpiredAccount()
     open fun uploadVaultFile(localPath: String, filename: String): Result<Boolean> = BanksalNativeBridge.uploadVaultFile(localPath, filename)
     open fun uploadVaultFileV2(taskId: String, localPath: String, filename: String): Result<Boolean> = BanksalNativeBridge.uploadVaultFileV2(taskId, localPath, filename)
+    open fun uploadVaultFileResumable(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String = "",
+        resumeOffset: Long = 0L,
+    ): Result<UploadResumeResult> = BanksalNativeBridge.uploadVaultFileResumable(taskId, localPath, filename, resumeUploadId, resumeOffset)
     open fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> = BanksalNativeBridge.setUploadPaused(taskId, paused)
     open fun cancelUpload(taskId: String): Result<Boolean> = BanksalNativeBridge.cancelUpload(taskId)
+    open fun cancelUploadSession(taskId: String, savedUploadId: String = ""): Result<Boolean> = BanksalNativeBridge.cancelUploadSession(taskId, savedUploadId)
     open fun getUploadProgress(): UploadProgressItem? = BanksalNativeBridge.getUploadProgress()
     open fun removeQueueIndex(index: Int): Result<PlayerStatePayload> = BanksalNativeBridge.removeQueueIndex(index)
     open fun moveQueueItem(from: Int, to: Int): Result<PlayerStatePayload> = BanksalNativeBridge.moveQueueItem(from, to)

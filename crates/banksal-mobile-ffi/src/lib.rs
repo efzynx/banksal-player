@@ -34,10 +34,19 @@ struct DownloadProgressItem {
 
 #[derive(Debug, Clone, Serialize, Default)]
 struct UploadProgressItem {
+    task_id: String,
     filename: String,
     uploaded_bytes: u64,
     total_bytes: u64,
     stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct UploadResumePayload {
+    status: String,
+    upload_id: String,
+    offset: u64,
+    total_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -80,6 +89,7 @@ struct MobileCore {
     playback: Mutex<PlaybackState>,
     download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
     upload_progress: Mutex<Option<UploadProgressItem>>,
+    active_upload_task_id: Mutex<String>,
     upload_controls: Mutex<HashMap<String, UploadTaskControl>>,
     pending_upload_pauses: Mutex<HashSet<String>>,
     pending_upload_cancels: Mutex<HashSet<String>>,
@@ -320,6 +330,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             playback: Mutex::new(PlaybackState::default()),
             download_progress: Mutex::new(HashMap::new()),
             upload_progress: Mutex::new(None),
+            active_upload_task_id: Mutex::new(String::new()),
             upload_controls: Mutex::new(HashMap::new()),
             pending_upload_pauses: Mutex::new(HashSet::new()),
             pending_upload_cancels: Mutex::new(HashSet::new()),
@@ -3204,6 +3215,22 @@ pub fn op_upload_vault_file(local_path: &str, filename: &str) -> String {
 }
 
 pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) -> String {
+    let raw = op_upload_vault_file_resumable(task_id, local_path, filename, "", 0);
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+            return ok_json(true);
+        }
+    }
+    raw
+}
+
+pub fn op_upload_vault_file_resumable(
+    task_id: &str,
+    local_path: &str,
+    filename: &str,
+    resume_upload_id: &str,
+    resume_offset: u64,
+) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
@@ -3220,6 +3247,14 @@ pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) 
         fname.clone()
     } else {
         task_id.trim().to_string()
+    };
+    let resume = {
+        let rid = resume_upload_id.trim();
+        if !rid.is_empty() {
+            Some((rid.to_string(), resume_offset))
+        } else {
+            None
+        }
     };
     let ctrl = UploadTaskControl {
         pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3244,54 +3279,97 @@ pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) 
         is_cancelled
     };
     if pre_cancelled {
+        if let Some((uid, _)) = resume {
+            let c = cli.clone();
+            core.rt.spawn(async move {
+                let _ = c.cancel_vault_upload(&uid).await;
+            });
+        }
         return err_json("CANCELLED");
     }
-    let initial_stage = if ctrl.pause.load(std::sync::atomic::Ordering::SeqCst) {
-        "paused"
-    } else {
-        "uploading"
-    };
+    if ctrl.pause.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(mut map) = core.upload_controls.lock() {
+            map.remove(&tid);
+        }
+        let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        return ok_json(UploadResumePayload {
+            status: "paused".to_string(),
+            upload_id: resume.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
+            offset: resume.as_ref().map(|(_, off)| *off).unwrap_or(0),
+            total_size: total_hint,
+        });
+    }
     let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut active_tid) = core.active_upload_task_id.lock() {
+        *active_tid = tid.clone();
+    }
     if let Ok(mut up) = core.upload_progress.lock() {
         *up = Some(UploadProgressItem {
+            task_id: tid.clone(),
             filename: fname.clone(),
-            uploaded_bytes: 0,
+            uploaded_bytes: resume.as_ref().map(|(_, off)| *off).unwrap_or(0),
             total_bytes: total_hint,
-            stage: initial_stage.to_string(),
+            stage: "uploading".to_string(),
         });
     }
     let core_prog = core.clone();
+    let tid_prog = tid.clone();
     let fname_prog = fname.clone();
     let stage_proc = ctrl.stage_processing.clone();
     let en = core_is_english(&core);
-    let res = core.rt.block_on(cli.upload_vault_file_with_progress_pausable(
+    let mut on_prog = |sent: u64, tot: u64, stage: &'static str| {
+        if stage == "processing" {
+            stage_proc.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut up) = core_prog.upload_progress.lock() {
+            *up = Some(UploadProgressItem {
+                task_id: tid_prog.clone(),
+                filename: fname_prog.clone(),
+                uploaded_bytes: sent,
+                total_bytes: tot,
+                stage: stage.to_string(),
+            });
+        }
+    };
+    let res = core.rt.block_on(cli.upload_vault_file_resumable(
         &path,
         &fname,
+        resume,
         ctrl.pause.clone(),
         ctrl.cancel.clone(),
         Some(ctrl.active_upload_id.clone()),
-        |sent, tot, stage| {
-            if stage == "processing" {
-                stage_proc.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-            if let Ok(mut up) = core_prog.upload_progress.lock() {
-                *up = Some(UploadProgressItem {
-                    filename: fname_prog.clone(),
-                    uploaded_bytes: sent,
-                    total_bytes: tot,
-                    stage: stage.to_string(),
-                });
-            }
-        },
+        &mut on_prog,
     ));
     if let Ok(mut map) = core.upload_controls.lock() {
         map.remove(&tid);
     }
+    if let Ok(mut active_tid) = core.active_upload_task_id.lock() {
+        if *active_tid == tid {
+            active_tid.clear();
+        }
+    }
     if let Ok(mut up) = core.upload_progress.lock() {
-        *up = None;
+        if up.as_ref().is_some_and(|i| i.task_id == tid) {
+            *up = None;
+        }
     }
     match res {
-        Ok(()) => ok_json(true),
+        Ok(banksal_core::UploadOutcome::Completed) => ok_json(UploadResumePayload {
+            status: "completed".to_string(),
+            upload_id: String::new(),
+            offset: 0,
+            total_size: total_hint,
+        }),
+        Ok(banksal_core::UploadOutcome::Paused {
+            upload_id,
+            offset,
+            total_size,
+        }) => ok_json(UploadResumePayload {
+            status: "paused".to_string(),
+            upload_id,
+            offset,
+            total_size,
+        }),
         Err(e) => {
             if ctrl.cancel.load(std::sync::atomic::Ordering::SeqCst)
                 && !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst)
@@ -3339,12 +3417,15 @@ pub fn op_set_upload_paused(task_id: &str, paused: bool) -> String {
         }
     }
     if updated {
-        if let Ok(mut up) = core.upload_progress.lock() {
-            if let Some(ref mut item) = *up {
-                if item.stage == "uploading" && paused {
-                    item.stage = "paused".to_string();
-                } else if item.stage == "paused" && !paused {
-                    item.stage = "uploading".to_string();
+        let active_tid = core.active_upload_task_id.lock().unwrap().clone();
+        if target.is_empty() || (!active_tid.is_empty() && active_tid == target) {
+            if let Ok(mut up) = core.upload_progress.lock() {
+                if let Some(ref mut item) = *up {
+                    if item.stage == "uploading" && paused {
+                        item.stage = "paused".to_string();
+                    } else if item.stage == "paused" && !paused {
+                        item.stage = "uploading".to_string();
+                    }
                 }
             }
         }
@@ -3353,11 +3434,16 @@ pub fn op_set_upload_paused(task_id: &str, paused: bool) -> String {
 }
 
 pub fn op_cancel_upload(task_id: &str) -> String {
+    op_cancel_upload_with_session(task_id, "")
+}
+
+pub fn op_cancel_upload_with_session(task_id: &str, saved_upload_id: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
     let target = task_id.trim();
+    let saved_uid = saved_upload_id.trim();
     let mut upload_ids = Vec::new();
     let mut cancelled = false;
     {
@@ -3393,11 +3479,19 @@ pub fn op_cancel_upload(task_id: &str) -> String {
             }
         } else {
             pauses.remove(target);
-            if cancels.len() < 256 {
-                cancels.insert(target.to_string());
+            if !saved_uid.is_empty() {
+                upload_ids.push(saved_uid.to_string());
+                cancelled = true;
+            } else {
+                if cancels.len() < 256 {
+                    cancels.insert(target.to_string());
+                }
+                cancelled = true;
             }
-            cancelled = true;
         }
+    }
+    if !saved_uid.is_empty() && !upload_ids.iter().any(|u| u == saved_uid) {
+        upload_ids.push(saved_uid.to_string());
     }
     if let Some(cli) = core.client.lock().unwrap().clone() {
         for uid in upload_ids {
@@ -4603,6 +4697,36 @@ mod android_jni {
     ) -> jstring {
         let tid = jstr(&mut env, task_id);
         ret_str(&env, op_set_upload_paused(&tid, paused != 0))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUploadVaultFileResumable(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        task_id: JString<'_>,
+        local_path: JString<'_>,
+        filename: JString<'_>,
+        resume_upload_id: JString<'_>,
+        resume_offset: jni::sys::jlong,
+    ) -> jstring {
+        let tid = jstr(&mut env, task_id);
+        let lp = jstr(&mut env, local_path);
+        let fnm = jstr(&mut env, filename);
+        let rid = jstr(&mut env, resume_upload_id);
+        let off = resume_offset.max(0) as u64;
+        ret_str(&env, op_upload_vault_file_resumable(&tid, &lp, &fnm, &rid, off))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCancelUploadSession(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        task_id: JString<'_>,
+        saved_upload_id: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, task_id);
+        let rid = jstr(&mut env, saved_upload_id);
+        ret_str(&env, op_cancel_upload_with_session(&tid, &rid))
     }
 
     #[unsafe(no_mangle)]
