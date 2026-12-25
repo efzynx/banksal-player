@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -69,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -203,6 +205,7 @@ fun SettingsScreen(
                 onRequestBatteryOptimization = onRequestBatteryOptimization,
             )
 
+            SettingsSubpage.CRASH_REPORTS -> SettingsCrashReportsPage()
             SettingsSubpage.ABOUT -> SettingsAboutPage(state = state)
         }
     }
@@ -280,6 +283,12 @@ private fun SettingsRoot(
         subtitle = str.settingsPlaybackSub,
         badge = formatBytes(state.offlineTotalBytes),
         onClick = { onNavigateSubpage(SettingsSubpage.PLAYBACK) },
+    )
+    SettingsCategoryRow(
+        icon = Icons.Rounded.BugReport,
+        title = str.crashTitle,
+        subtitle = if (str.isIndonesian) "Simpan & bagikan log crash lokal" else "Save & share local crash logs",
+        onClick = { onNavigateSubpage(SettingsSubpage.CRASH_REPORTS) },
     )
     SettingsCategoryRow(
         icon = Icons.Rounded.Info,
@@ -990,16 +999,7 @@ private fun SettingsPipelinePage(
                 }
             }
 
-            if (snap.bitPerfectReason.isNotBlank()) {
-                Text(
-                    text = snap.bitPerfectReason,
-                    color = c.soft,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
-
-            // Visual Signal Flow Nodes (Source -> DSP -> HAL -> DAC)
+            // Visual Signal Flow Nodes (Source -> DSP -> HAL -> Volume)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1011,76 +1011,72 @@ private fun SettingsPipelinePage(
             ) {
                 SignalFlowStageRow(
                     step = "1",
-                    title = if (isId) "Sumber Audio" else "Audio Source",
-                    detail = buildString {
-                        append(curTrack?.title?.ifBlank { snap.codecName } ?: snap.codecName)
-                        append("\n")
-                        append("${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels} ch")
-                        if (snap.pcmDataRateKbps > 0) append(" · ${snap.pcmDataRateKbps} kbps PCM")
-                    },
+                    title = if (isId) "Sumber" else "Source",
+                    detail = "${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels}ch" +
+                        if (snap.pcmDataRateKbps > 0) " · ${snap.pcmDataRateKbps} kbps" else "",
                     active = snap.isPlaying,
                     vaultHighlight = false,
                 )
                 SignalFlowStageRow(
                     step = "2",
-                    title = if (isId) "Dekoder & DSP" else "Decoder & DSP",
-                    detail = buildString {
-                        append("Symphonia PCM · EQ: ${snap.eqStatus.ifBlank { "Bypassed" }}")
-                        append("\n")
-                        append(
-                            if (snap.resampling) {
-                                str.pipelineActiveResampling(formatHzKhz(snap.sampleRate), formatHzKhz(snap.outputSampleRate))
-                            } else {
-                                str.pipelineNoResampling(formatHzKhz(snap.outputSampleRate))
-                            }
-                        )
-                    },
+                    title = "DSP",
+                    detail = "EQ: ${snap.eqStatus.ifBlank { "Bypass" }} · " +
+                        if (snap.resampling) "${formatHzKhz(snap.sampleRate)} → ${formatHzKhz(snap.outputSampleRate)}"
+                        else "1:1 ${formatHzKhz(snap.outputSampleRate)}",
                     active = snap.isPlaying,
                     vaultHighlight = snap.bitPerfectActive,
                 )
                 SignalFlowStageRow(
                     step = "3",
-                    title = if (isId) "Output Hardware (HAL)" else "Output Hardware (HAL)",
-                    detail = "${snap.outputApi} · ${snap.outputDevice.ifBlank { "Auto" }}\n${snap.outputFormat} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputChannels} ch",
+                    title = "Output",
+                    detail = "${snap.outputApi} · ${snap.outputFormat} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputChannels}ch",
                     active = snap.isPlaying,
                     vaultHighlight = snap.bitPerfectActive,
                 )
                 SignalFlowStageRow(
                     step = "4",
-                    title = if (isId) "Attenuator Volume" else "Volume Attenuator",
-                    detail = snap.volumeStatus,
+                    title = "Volume",
+                    detail = if (snap.uacHwVolume) "UAC2 Hardware" else snap.volumeStatus,
                     active = snap.isPlaying,
                     vaultHighlight = snap.uacHwVolume,
                 )
             }
 
-            // Live Stream Counters & Ring-Buffer Fill Meter
             val posText = if (durMs > 0) "${formatMs(snap.positionMs)} / ${formatMs(durMs)}" else formatMs(snap.positionMs)
-            val framesText = String.format(java.util.Locale.US, "%,d frames", snap.playedFrames)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isId) "Posisi Live" else "Live Position",
+                    text = if (isId) "Posisi" else "Position",
                     color = c.soft,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "$posText · $framesText",
+                    text = posText,
                     color = c.ink,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
             BanksalMeterBar(
-                label = if (isId) "Isi Buffer PCM Live" else "Live PCM Buffer Fill",
-                valueText = "${snap.bufferFillPct}% · ${snap.bufferMs} ms (${snap.bufferFrames} fr)",
+                label = "PCM Buffer",
+                valueText = "${snap.bufferFillPct}% · ${snap.bufferMs} ms",
                 ratio = (snap.bufferFillPct / 100f).coerceIn(0f, 1f),
                 fillColor = if (snap.bitPerfectActive) c.vault else c.accent,
             )
+            Button(
+                onClick = onOpenAudio,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+            ) {
+                Text(str.openAudioDacSettingsBtn, fontWeight = FontWeight.Bold)
+            }
         }
     }
 
@@ -1148,61 +1144,17 @@ private fun SettingsPipelinePage(
         }
     }
 
-    // ── 3. Spesifikasi Lengkap Tanpa Terpotong ──────────────────────────────
+    // ── 3. Ringkasan Tambahan (tanpa duplikasi) ──────────────────────────────
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = if (isId) "Spesifikasi Jalur Sinyal Lengkap" else "Full Signal Path Specifications",
-                color = c.ink,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            HorizontalDivider(color = c.border)
             DetailedPipelineSpecRow(
-                label = str.pipelineSource,
-                value = "${snap.codecName} · ${snap.sourceBitDepth}-bit / ${formatHzKhz(snap.sampleRate)} · ${snap.channels} ch",
-            )
-            DetailedPipelineSpecRow(
-                label = str.pipelineBitrate,
-                value = if (snap.pcmDataRateKbps > 0) "${snap.pcmDataRateKbps} kbps (PCM Uncompressed)" else "—",
-            )
-            DetailedPipelineSpecRow(
-                label = str.pipelineOutputHal,
-                value = "${snap.outputApi} · ${snap.outputDevice.ifBlank { "Auto" }} · ${formatHzKhz(snap.outputSampleRate)} · ${snap.outputFormat}",
-                highlight = snap.bitPerfectActive,
-            )
-            DetailedPipelineSpecRow(
-                label = str.pipelineResampling,
-                value = if (snap.resampling) {
-                    str.pipelineActiveResampling(formatHzKhz(snap.sampleRate), formatHzKhz(snap.outputSampleRate))
-                } else {
-                    str.pipelineNoResampling(formatHzKhz(snap.outputSampleRate))
-                },
-                highlight = !snap.resampling && snap.outputSampleRate > 0,
-            )
-            DetailedPipelineSpecRow(
-                label = str.pipelineOsMixer,
-                value = snap.osMixerStatus,
-                highlight = snap.bitPerfectActive,
-            )
-            DetailedPipelineSpecRow(
-                label = str.pipelineVolume,
-                value = snap.volumeStatus,
-                highlight = snap.uacHwVolume,
-            )
-            DetailedPipelineSpecRow(
-                label = if (isId) "Mode Kanal" else "Channel Routing",
+                label = if (isId) "Mode Kanal" else "Channels",
                 value = "${snap.channelMode} (${snap.channels}ch → ${snap.outputChannels}ch)",
-            )
-            DetailedPipelineSpecRow(
-                label = "DSP Equalizer",
-                value = snap.eqStatus.ifBlank { "Bypassed" },
-                highlight = snap.bitPerfectActive,
             )
             DetailedPipelineSpecRow(
                 label = "ReplayGain",
@@ -1210,34 +1162,15 @@ private fun SettingsPipelinePage(
                 highlight = snap.bitPerfectActive,
             )
             DetailedPipelineSpecRow(
-                label = if (isId) "DSP Spasial & Crossfade" else "Spatial DSP & Crossfade",
-                value = snap.dspFxStatus.ifBlank { "Bypassed" },
+                label = "Spatial DSP",
+                value = snap.dspFxStatus.ifBlank { "Bypass" },
                 highlight = snap.bitPerfectActive,
             )
             DetailedPipelineSpecRow(
-                label = "Gapless Pre-Buffer",
-                value = if (snap.gaplessReady) {
-                    if (isId) "Siap · Dekoder lagu berikutnya terisi (Transisi 0 ms)" else "Ready · Next track decoder preloaded (0 ms transition)"
-                } else {
-                    if (isId) "Standby (otomatis aktif 15 detik sebelum akhir lagu)" else "Standby (engages automatically 15s before track end)"
-                },
+                label = "Gapless",
+                value = if (snap.gaplessReady) "Ready" else "Standby",
                 highlight = snap.gaplessReady,
             )
-            DetailedPipelineSpecRow(
-                label = str.pipelineBuffer,
-                value = "${snap.bufferMs} ms target · ${snap.bufferFrames} hardware frames · ${snap.bufferFillPct}% terisi",
-            )
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = onOpenAudio,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-            ) {
-                Text(str.openAudioDacSettingsBtn, fontWeight = FontWeight.Bold)
-            }
         }
     }
 }
@@ -2072,38 +2005,21 @@ private fun SettingsPlaybackPage(
 }
 
 @Composable
-private fun SettingsAboutPage(state: MainUiState) {
+private fun SettingsCrashReportsPage() {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val context = LocalContext.current
     var crashEnabled by remember { mutableStateOf(CrashLogStore.isEnabled(context)) }
     var crashLog by remember { mutableStateOf(CrashLogStore.readLastCrash(context)) }
-    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("BANKSAL Player", color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            Text(str.aboutVersionLine(state.appVersion), color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = c.border)
-            PipelineSpecRow(str.aboutUiLayer, "Kotlin Jetpack Compose + Material 3")
-            PipelineSpecRow(str.aboutAudioEngine, "Rust banksal-core (Symphonia FLAC/ALAC/WAV)")
-            PipelineSpecRow(str.aboutBitPerfect, "Pure Rust USB-OTG UAC1/UAC2 + Oboe/AAudio")
-            PipelineSpecRow(str.aboutBackground, "Android Foreground MediaSessionCompat")
-            PipelineSpecRow(str.aboutStorage, "SQLite Offline Downloads + SAF Local Scanner")
-        }
-    }
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(str.crashTitle, color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(str.crashTitle, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
             Text(str.crashSub, color = c.soft, fontSize = 12.sp, lineHeight = 17.sp)
             SettingSwitchRow(
                 title = str.crashToggleTitle,
@@ -2142,6 +2058,75 @@ private fun SettingsAboutPage(state: MainUiState) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsAboutPage(state: MainUiState) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    val isId = str.isIndonesian
+    val uriHandler = LocalUriHandler.current
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PipelineSpecRow(if (isId) "Nama Aplikasi" else "App Name", "BANKSAL Player")
+            HorizontalDivider(color = c.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { uriHandler.openUri("https://github.com/efzynx") },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isId) "Pengelola" else "Maintainer", color = c.soft, fontSize = 12.5.sp)
+                Text("efzynx", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+            HorizontalDivider(color = c.border)
+            PipelineSpecRow(if (isId) "Versi" else "Version", "v${state.appVersion}")
+            HorizontalDivider(color = c.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { uriHandler.openUri("https://github.com/efzynx/banksal-player") },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isId) "Repositori" else "Repository", color = c.soft, fontSize = 12.5.sp)
+                Text("github.com/efzynx/banksal-player", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            HorizontalDivider(color = c.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { uriHandler.openUri("https://banksal.my.id") },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isId) "Web Resmi" else "Official Web", color = c.soft, fontSize = 12.5.sp)
+                Text("banksal.my.id", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    Button(
+        onClick = { uriHandler.openUri("https://banksal.my.id/paket") },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+    ) {
+        Text(
+            text = if (isId) "Dukung & Donasi" else "Support & Donate",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 

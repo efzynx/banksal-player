@@ -8,6 +8,7 @@ data class ApiEnvelope<T>(
     val ok: Boolean = false,
     val data: T? = null,
     val error: String? = null,
+    val unauthorized: Boolean = false,
 )
 
 @Serializable
@@ -426,7 +427,18 @@ data class TopSongStat(
 )
 
 @Serializable
+data class ListeningChartPoint(
+    val key: String = "",
+    val label: String = "",
+    val plays: Long = 0,
+    @SerialName("listen_ms") val listenMs: Long = 0,
+    @SerialName("hires_plays") val hiresPlays: Long = 0,
+    @SerialName("hires_listen_ms") val hiresListenMs: Long = 0,
+)
+
+@Serializable
 data class ProfileStatsPayload(
+    val period: String = "",
     @SerialName("total_plays") val totalPlays: Long = 0,
     @SerialName("unique_tracks") val uniqueTracks: Long = 0,
     @SerialName("total_listen_ms") val totalListenMs: Long = 0,
@@ -437,6 +449,7 @@ data class ProfileStatsPayload(
     @SerialName("top_album_plays") val topAlbumPlays: Long = 0,
     @SerialName("top_artists") val topArtists: List<TopArtistStat> = emptyList(),
     @SerialName("top_songs") val topSongs: List<TopSongStat> = emptyList(),
+    val series: List<ListeningChartPoint> = emptyList(),
     @SerialName("history_capped") val historyCapped: Boolean = false,
 )
 

@@ -969,8 +969,8 @@ pub fn render_billing(
         );
     }
 
-    // Plan cards
-    let mut grid = div().flex().flex_wrap().gap(px(14.0));
+    // Plan cards (uniform height grid, bottom-aligned CTA)
+    let mut grid = div().w_full().flex().flex_wrap().items_stretch().gap(px(14.0));
     let yearly = app.billing_yearly;
     let enabled = app.billing_plans.billing_enabled;
     let has_active_order = active_ord.is_some();
@@ -1027,6 +1027,7 @@ pub fn render_billing(
                 p,
                 neu,
             )
+            .w_full()
         } else {
             primary_btn(
                 SharedString::from(format!("pick-plan-{}", plan.slug)),
@@ -1034,6 +1035,7 @@ pub fn render_billing(
                 p,
                 neu,
             )
+            .w_full()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !enabled || price <= 0 || this.active_billing_order().is_some() {
                     return;
@@ -1060,11 +1062,12 @@ pub fn render_billing(
         grid = grid.child(
             surface_card(p, neu)
                 .rounded(px(18.0))
-                .w(px(260.0))
-                .p(px(18.0))
+                .w(px(268.0))
+                .min_h(px(210.0))
+                .p(px(20.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .child(
                     div()
                         .text_size(px(16.0))
@@ -1074,113 +1077,172 @@ pub fn render_billing(
                 )
                 .child(
                     div()
-                        .text_size(px(20.0))
+                        .text_size(px(22.0))
                         .font_weight(FontWeight::EXTRA_BOLD)
                         .text_color(p.accent)
                         .child(if price > 0 { fmt_idr(price) } else { "-".into() }),
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
                         .text_size(px(12.0))
                         .text_color(p.soft)
+                        .child(format!("Vault: {vault_txt}"))
                         .child(format!(
-                            "Vault {vault_txt} · BYO R2: {} · Offline: {}",
+                            "BYO R2: {} · Offline: {}",
                             if plan.byo_enabled { "ON" } else { "OFF" },
                             if plan.can_download { "ON" } else { "OFF" }
                         )),
                 )
+                .child(div().flex_1())
                 .child(btn_el),
         );
     }
 
-    // Donation card
-    grid = grid.child(
-        surface_card(p, neu)
-            .rounded(px(18.0))
-            .w(px(280.0))
-            .p(px(18.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.ink)
-                    .child(if en {
-                        "Voluntary Donation"
-                    } else {
-                        "Donatur Sukarela"
-                    }),
-            )
-            .child(text_input_box(
-                app,
-                "billing-donation-amt",
-                ActiveInput::BillingDonationAmount,
-                "50000",
-                false,
+    body = body.child(grid);
+
+    // Separate full-width horizontal Voluntary Donation section
+    let presets: [i64; 4] = [20_000, 50_000, 100_000, 250_000];
+    let cur_amt = app.billing_donation_input.trim().parse::<i64>().unwrap_or(0);
+    let mut preset_row = div().flex().flex_wrap().items_center().gap(px(8.0));
+    for amt in presets {
+        preset_row = preset_row.child(
+            neu_pill(
+                SharedString::from(format!("donate-preset-{amt}")),
+                fmt_idr(amt),
+                cur_amt == amt,
                 p,
                 neu,
-                cx,
-            ))
-            .child(
-                if has_active_order || !enabled {
-                    neu_pill(
-                        "billing-donate-btn",
-                        if en { "Send Donation" } else { "Kirim Donasi" },
-                        false,
-                        p,
-                        neu,
-                    )
-                } else {
-                    primary_btn(
-                        "billing-donate-btn",
-                        if en { "Send Donation" } else { "Kirim Donasi" },
-                        p,
-                        neu,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !enabled || this.active_billing_order().is_some() {
-                            return;
-                        }
-                        let amt = this
-                            .billing_donation_input
-                            .trim()
-                            .parse::<i64>()
-                            .unwrap_or(0);
-                        let min_a = if this.billing_plans.donation_min_idr > 0 {
-                            this.billing_plans.donation_min_idr
-                        } else {
-                            10_000
-                        };
-                        let max_a = if this.billing_plans.donation_max_idr > 0 {
-                            this.billing_plans.donation_max_idr
-                        } else {
-                            10_000_000
-                        };
-                        if amt < min_a || amt > max_a {
-                            this.billing_error = format!("{} - {}", fmt_idr(min_a), fmt_idr(max_a));
-                            cx.notify();
-                            return;
-                        }
-                        this.billing_error.clear();
-                        this.billing_target = Some(BillingCheckoutTarget {
-                            kind: "donation".into(),
-                            title: if en {
-                                "Voluntary Donation".into()
-                            } else {
-                                "Donatur Sukarela".into()
-                            },
-                            tier_slug: None,
-                            billing_period: Some("once".into()),
-                            amount_idr: amt,
-                        });
-                        cx.notify();
-                    }))
-                },
-            ),
-    );
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.billing_donation_input = amt.to_string();
+                this.billing_error.clear();
+                cx.notify();
+            })),
+        );
+    }
 
-    body = body.child(grid);
+    let donation_card = surface_card(p, neu)
+        .w_full()
+        .rounded(px(18.0))
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.ink)
+                        .child(if en {
+                            "Voluntary Donation"
+                        } else {
+                            "Donatur Sukarela"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.soft)
+                        .child(if en {
+                            "Support BANKSAL with a one-time contribution of your choice."
+                        } else {
+                            "Dukung BANKSAL dengan kontribusi sekali bayar sesuai pilihan Anda."
+                        }),
+                ),
+        )
+        .child(preset_row)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.0))
+                        .max_w(px(320.0))
+                        .child(text_input_box(
+                            app,
+                            "billing-donation-amt",
+                            ActiveInput::BillingDonationAmount,
+                            "50000",
+                            false,
+                            p,
+                            neu,
+                            cx,
+                        )),
+                )
+                .child(
+                    if has_active_order || !enabled {
+                        neu_pill(
+                            "billing-donate-btn",
+                            if en { "Send Donation" } else { "Kirim Donasi" },
+                            false,
+                            p,
+                            neu,
+                        )
+                        .px(px(20.0))
+                    } else {
+                        primary_btn(
+                            "billing-donate-btn",
+                            if en { "Send Donation" } else { "Kirim Donasi" },
+                            p,
+                            neu,
+                        )
+                        .px(px(22.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !enabled || this.active_billing_order().is_some() {
+                                return;
+                            }
+                            let amt = this
+                                .billing_donation_input
+                                .trim()
+                                .parse::<i64>()
+                                .unwrap_or(0);
+                            let min_a = if this.billing_plans.donation_min_idr > 0 {
+                                this.billing_plans.donation_min_idr
+                            } else {
+                                10_000
+                            };
+                            let max_a = if this.billing_plans.donation_max_idr > 0 {
+                                this.billing_plans.donation_max_idr
+                            } else {
+                                10_000_000
+                            };
+                            if amt < min_a || amt > max_a {
+                                this.billing_error =
+                                    format!("{} - {}", fmt_idr(min_a), fmt_idr(max_a));
+                                cx.notify();
+                                return;
+                            }
+                            this.billing_error.clear();
+                            this.billing_target = Some(BillingCheckoutTarget {
+                                kind: "donation".into(),
+                                title: if en {
+                                    "Voluntary Donation".into()
+                                } else {
+                                    "Donatur Sukarela".into()
+                                },
+                                tier_slug: None,
+                                billing_period: Some("once".into()),
+                                amount_idr: amt,
+                            });
+                            cx.notify();
+                        }))
+                    },
+                ),
+        );
+
+    body = body.child(donation_card);
     body.into_any_element()
 }

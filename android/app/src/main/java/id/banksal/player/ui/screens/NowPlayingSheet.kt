@@ -2422,64 +2422,55 @@ private fun LyricsPanel(
                                     val syncPosMs = effectivePosMs - latencyCompMs
                                     if (line.words.isNotEmpty()) {
                                         val dimInk = c.ink.copy(alpha = 0.34f)
-                                        val maxGlowAlpha = if (c.isDark) 0.42f else 0.18f
-                                        val liftMaxPx = with(density) { 1.8.dp.toPx() }
+                                        val litInk = if (c.isDark) Color(0xFFFFFAF0) else c.ink
+                                        val maxGlowAlpha = if (c.isDark) 0.38f else 0.16f
+                                        val liftMaxPx = with(density) { 1.4.dp.toPx() }
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             line.words.forEach { w ->
-                                                val span = (w.endMs - w.startMs).coerceAtLeast(80L).toFloat()
-                                                val wordProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
-                                                val liftY = if (!state.settings.reduceMotion && wordProg > 0f && wordProg < 1f) {
-                                                    -(sin(wordProg * Math.PI).toFloat() * liftMaxPx)
+                                                val span = (w.endMs - w.startMs).coerceAtLeast(110L).toFloat()
+                                                val rawProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
+                                                // Smoothstep easing prevents harsh snap at word start & end
+                                                val eased = rawProg * rawProg * (3f - 2f * rawProg)
+                                                val liftY = if (!state.settings.reduceMotion) {
+                                                    -(sin(eased * Math.PI).toFloat() * liftMaxPx)
                                                 } else {
                                                     0f
                                                 }
-                                                val glowShadow = if (wordProg > 0.04f) {
-                                                    Shadow(
-                                                        color = c.accent.copy(alpha = (wordProg * maxGlowAlpha).coerceIn(0f, maxGlowAlpha)),
-                                                        blurRadius = 10f + 6f * wordProg,
-                                                    )
-                                                } else null
-                                                val wordStyle = when {
-                                                    wordProg <= 0.001f -> TextStyle(
-                                                        color = dimInk,
-                                                        fontSize = 25.sp,
-                                                        lineHeight = 33.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                    )
-                                                    wordProg >= 0.999f -> TextStyle(
-                                                        color = c.ink,
-                                                        fontSize = 25.sp,
-                                                        lineHeight = 33.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        shadow = glowShadow,
-                                                    )
-                                                    else -> {
-                                                        val softEdge = 0.16f
-                                                        val s0 = (wordProg - softEdge).coerceIn(0f, 1f)
-                                                        val s1 = (wordProg + softEdge).coerceIn(0f, 1f)
-                                                        TextStyle(
-                                                            brush = Brush.horizontalGradient(
-                                                                colorStops = arrayOf(
-                                                                    0.0f to c.ink,
-                                                                    s0 to c.ink,
-                                                                    s1 to dimInk,
-                                                                    1.0f to dimInk,
-                                                                ),
-                                                            ),
-                                                            fontSize = 25.sp,
-                                                            lineHeight = 33.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            shadow = glowShadow,
+                                                val glowAlpha = eased * maxGlowAlpha
+                                                // Keep one unified TextStyle/brush across 0..1 to avoid layer popping
+                                                val edge = 0.34f
+                                                val sweepHead = -edge + eased * (1f + edge * 2f)
+                                                val s0 = (sweepHead - edge).coerceIn(0f, 1f)
+                                                val s1 = (sweepHead + edge).coerceIn(0f, 1f)
+                                                val wordBrush = Brush.horizontalGradient(
+                                                    colorStops = if (s1 <= s0 + 0.001f) {
+                                                        val col = if (eased >= 0.5f) litInk else dimInk
+                                                        arrayOf(0.0f to col, 1.0f to col)
+                                                    } else {
+                                                        arrayOf(
+                                                            0.0f to litInk,
+                                                            s0 to litInk,
+                                                            s1 to dimInk,
+                                                            1.0f to dimInk,
                                                         )
-                                                    }
-                                                }
+                                                    },
+                                                )
                                                 Text(
                                                     text = w.text,
-                                                    style = wordStyle,
+                                                    style = TextStyle(
+                                                        brush = wordBrush,
+                                                        fontSize = 25.sp,
+                                                        lineHeight = 33.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        shadow = Shadow(
+                                                            color = c.accent.copy(alpha = glowAlpha),
+                                                            blurRadius = 6f + 12f * eased,
+                                                        ),
+                                                    ),
                                                     modifier = Modifier.graphicsLayer {
                                                         translationY = liftY
                                                     },
@@ -2719,15 +2710,6 @@ fun AudioPipelineModalCard(
                 )
             }
 
-            if (snapshot.bitPerfectReason.isNotBlank()) {
-                Text(
-                    text = snapshot.bitPerfectReason,
-                    color = c.soft,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-
             val bufferLabel = streamBufferLabel(snapshot, str.isIndonesian)
             if (bufferLabel != null) {
                 Text(
@@ -2745,50 +2727,36 @@ fun AudioPipelineModalCard(
                 value = "${snapshot.codecName} · ${snapshot.sourceBitDepth}-bit / ${formatHzKhz(snapshot.sampleRate)} · ${snapshot.channels}ch",
             )
             PipelineSpecRow(
-                label = str.pipelineBitrate,
-                value = if (snapshot.pcmDataRateKbps > 0) "${snapshot.pcmDataRateKbps} kbps (PCM Uncompressed)" else "—",
-            )
-            PipelineSpecRow(
                 label = str.pipelineOutputHal,
-                value = "${snapshot.outputApi} · ${snapshot.outputDevice.ifBlank { "Auto" }} · ${formatHzKhz(snapshot.outputSampleRate)} · ${snapshot.outputFormat}",
+                value = "${snapshot.outputApi} · ${formatHzKhz(snapshot.outputSampleRate)} · ${snapshot.outputFormat}",
                 highlight = snapshot.bitPerfectActive,
             )
             PipelineSpecRow(
                 label = str.pipelineResampling,
                 value = if (snapshot.resampling) {
-                    str.pipelineActiveResampling(formatHzKhz(snapshot.sampleRate), formatHzKhz(snapshot.outputSampleRate))
+                    "${formatHzKhz(snapshot.sampleRate)} → ${formatHzKhz(snapshot.outputSampleRate)}"
                 } else {
-                    str.pipelineNoResampling(formatHzKhz(snapshot.outputSampleRate))
+                    "1:1 ${formatHzKhz(snapshot.outputSampleRate)}"
                 },
                 highlight = !snapshot.resampling && snapshot.outputSampleRate > 0,
             )
             PipelineSpecRow(
-                label = str.pipelineOsMixer,
-                value = snapshot.osMixerStatus,
-                highlight = snapshot.bitPerfectActive,
-            )
-            PipelineSpecRow(
                 label = str.pipelineVolume,
-                value = snapshot.volumeStatus,
+                value = if (snapshot.uacHwVolume) {
+                    "UAC2 Hardware"
+                } else {
+                    snapshot.volumeStatus
+                },
                 highlight = snapshot.uacHwVolume,
             )
             PipelineSpecRow(
-                label = "DSP Equalizer",
-                value = snapshot.eqStatus.ifBlank { "Bypassed" },
+                label = "EQ",
+                value = snapshot.eqStatus.ifBlank { "Bypass" },
                 highlight = snapshot.bitPerfectActive,
             )
             PipelineSpecRow(
-                label = "Gapless",
-                value = if (snapshot.gaplessReady) {
-                    if (str.isIndonesian) "Pre-Buffered (0 ms)" else "Pre-Buffered (0 ms)"
-                } else {
-                    "Standby"
-                },
-                highlight = snapshot.gaplessReady,
-            )
-            PipelineSpecRow(
                 label = str.pipelineBuffer,
-                value = "${snapshot.bufferMs} ms (${snapshot.bufferFrames} frames)",
+                value = "${snapshot.bufferMs} ms",
             )
 
             Spacer(Modifier.height(2.dp))
@@ -2874,7 +2842,7 @@ fun AudioPipelineModalCard(
                 )
                 Spacer(Modifier.width(7.dp))
                 val sleepBtnLabel = when (sleepMode) {
-                    SleepTimerMode.OFF -> if (str.isIndonesian) "Sleep Timer (atau tahan tombol tengah roda)" else "Sleep Timer (or hold center wheel button)"
+                    SleepTimerMode.OFF -> "Sleep Timer"
                     SleepTimerMode.END_OF_TRACK -> if (str.isIndonesian) "Sleep Timer · Akhir Lagu Ini" else "Sleep Timer · End of Track"
                     SleepTimerMode.COUNTDOWN -> {
                         val m = sleepRemainingSecs / 60

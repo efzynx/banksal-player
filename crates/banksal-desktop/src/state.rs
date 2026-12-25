@@ -269,6 +269,11 @@ pub enum BgEvent {
         vault_tracks: Vec<PlayerTrack>,
         restored_session: Option<PlaybackSessionSnapshot>,
         accounts: Vec<SavedAccount>,
+        session_expired: bool,
+    },
+    SessionExpired {
+        gen: u64,
+        account_id: String,
     },
     StatsChartLoaded {
         gen: u64,
@@ -627,6 +632,8 @@ pub struct BanksalApp {
     pub stream_cache_mb: f64,
     pub stream_cache_entries: usize,
     pub stream_cache_last_applied_mb: Option<u32>,
+    pub crash_enabled: bool,
+    pub crash_last_log: Option<String>,
 
     // Profile & Login Form State
     pub profile_tab: String, // "overview" | "edit"
@@ -1036,6 +1043,8 @@ impl BanksalApp {
             stream_cache_mb: 0.0,
             stream_cache_entries: 0,
             stream_cache_last_applied_mb: Some(init_stream_cache_max_mb),
+            crash_enabled: crate::crash::is_enabled(),
+            crash_last_log: crate::crash::read_last_crash(),
             profile_tab: "overview".to_string(),
             profile_username_input: String::new(),
             profile_username_password_input: String::new(),
@@ -1430,9 +1439,11 @@ impl BanksalApp {
 
     pub fn settings_angle_for_sec(sec: &str) -> f32 {
         match sec {
-            "02" => 90.0,
-            "03" => 180.0,
-            "04" => 270.0,
+            "02" => 60.0,
+            "03" => 120.0,
+            "04" => 180.0,
+            "05" => 240.0,
+            "06" => 300.0,
             _ => 0.0,
         }
     }
@@ -1443,6 +1454,8 @@ impl BanksalApp {
             "02" => 3,
             "03" => 5,
             "04" => 7,
+            "05" => 9,
+            "06" => 11,
             _ => 1,
         };
         self.settings_tab = sec.to_string();
@@ -1683,6 +1696,17 @@ impl BanksalApp {
                 }
             }
 
+            let session_expired = prof_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || albums_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || tracks_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || fav_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || pl_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || hist_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || stats_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || chart_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || quota_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || vault_res.as_ref().err().is_some_and(|e| e.is_session_expired());
+
             let mut lib_tracks = tracks_res.map(|p| p.tracks).unwrap_or_default();
             store.apply_track_meta_overrides(&mut lib_tracks);
             let mut fav_tracks = fav_res.map(|p| p.tracks).unwrap_or_default();
@@ -1725,6 +1749,7 @@ impl BanksalApp {
                 vault_tracks: v_tracks,
                 restored_session,
                 accounts: accounts.clone(),
+                session_expired,
             });
 
             // Ambil avatar akun lain untuk Account Switcher popover
@@ -2039,6 +2064,29 @@ impl BanksalApp {
         self.account_id.clear();
         self.route = Route::Login;
         self.login_is_add_account = false;
+    }
+
+    pub fn handle_session_expired(&mut self, account_id: &str, cx: &mut Context<Self>) {
+        if self.account_id != account_id || account_id.is_empty() {
+            return;
+        }
+        let en = self.is_english();
+        self.remove_account(account_id, cx);
+        self.show_toast(if en {
+            "Password changed or session expired. Please sign in again."
+        } else {
+            "Kata sandi berubah atau sesi berakhir. Silakan masuk kembali."
+        });
+    }
+
+    pub fn set_crash_report_enabled(&mut self, enabled: bool) {
+        self.crash_enabled = enabled;
+        crate::crash::set_enabled(enabled);
+    }
+
+    pub fn clear_crash_log(&mut self) {
+        crate::crash::clear();
+        self.crash_last_log = None;
     }
 
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2450,11 +2498,18 @@ impl BanksalApp {
                         }
                     }
                 }
-                Err(err) => {
+                Err((err, session_expired)) => {
                     if pgen.load(Ordering::SeqCst) == gen && agen_ref.load(Ordering::SeqCst) == agen
                     {
                         audio.stop();
-                        let _ = tx.send(BgEvent::PlaybackError(err));
+                        if session_expired {
+                            let _ = tx.send(BgEvent::SessionExpired {
+                                gen: agen,
+                                account_id: acct_id_play,
+                            });
+                        } else {
+                            let _ = tx.send(BgEvent::PlaybackError(err));
+                        }
                     }
                 }
             }
@@ -4188,6 +4243,7 @@ impl BanksalApp {
             return;
         };
         let account_gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
         let period = self.stats_period.clone();
         let tz_offset = local_tz_offset_minutes();
         let tz_iana = local_iana_timezone();
@@ -4200,7 +4256,16 @@ impl BanksalApp {
             {
                 Ok(Some(s)) if !s.series.is_empty() => StatsChartState::Ready(s),
                 Ok(_) => StatsChartState::UnsupportedFallback,
-                Err(e) => StatsChartState::Error(e.to_string()),
+                Err(e) => {
+                    if e.is_session_expired() {
+                        let _ = tx.send(BgEvent::SessionExpired {
+                            gen: account_gen,
+                            account_id,
+                        });
+                        return;
+                    }
+                    StatsChartState::Error(e.to_string())
+                }
             };
             let _ = tx.send(BgEvent::StatsChartLoaded {
                 gen,
@@ -5725,9 +5790,22 @@ impl BanksalApp {
     }
 
     pub fn copy_share_text(&mut self, track: &PlayerTrack, cx: &mut Context<Self>) {
-        let text = format!("{} — {} ({})", track.title, track.artist, track.album);
+        let header = if track.album.trim().is_empty() {
+            format!("{} — {}", track.title, track.artist)
+        } else {
+            format!("{} — {} ({})", track.title, track.artist, track.album)
+        };
+        let text = match web_share_track_url(&self.server_url, &track.id) {
+            Some(url) => format!("{header}\n{url}\nPlayed with BANKSAL Player"),
+            None => format!("{header}\nPlayed with BANKSAL Player"),
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_toast("Info lagu disalin ke papan klip.");
+        let en = self.is_english();
+        self.show_toast(if en {
+            "Track link copied to clipboard."
+        } else {
+            "Tautan lagu disalin ke papan klip."
+        });
     }
 
     // ─── Main Tick Loop (33ms) ───────────────────────────────────────────────────
@@ -6194,13 +6272,18 @@ impl BanksalApp {
                 let vp_h = f32::from(vp.size.height);
                 if max_y > 1.0 && vp_h > 10.0 {
                     let best = if -offset_y >= max_y - 36.0 {
-                        "04"
+                        "06"
                     } else {
                         let threshold = vp_top + (vp_h * 0.28).min(180.0);
                         let mut chosen = "01";
-                        for &(sec_id, child_ix) in
-                            &[("01", 1usize), ("02", 3), ("03", 5), ("04", 7)]
-                        {
+                        for &(sec_id, child_ix) in &[
+                            ("01", 1usize),
+                            ("02", 3),
+                            ("03", 5),
+                            ("04", 7),
+                            ("05", 9),
+                            ("06", 11),
+                        ] {
                             if let Some(cb) = self.settings_scroll.bounds_for_item(child_ix) {
                                 let screen_top = f32::from(cb.top()) + offset_y;
                                 if screen_top <= threshold {
@@ -6414,8 +6497,13 @@ impl BanksalApp {
                 vault_tracks,
                 restored_session,
                 accounts,
+                session_expired,
             } => {
                 if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                if session_expired {
+                    self.handle_session_expired(&account_id, cx);
                     return;
                 }
                 self.accounts = accounts;
@@ -6512,6 +6600,12 @@ impl BanksalApp {
                         }
                     }
                 }
+            }
+            BgEvent::SessionExpired { gen, account_id } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                self.handle_session_expired(&account_id, cx);
             }
             BgEvent::StatsChartLoaded {
                 gen,
@@ -7101,6 +7195,7 @@ impl BanksalApp {
         let gen = self.billing_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
         self.billing_submitting = false;
+        let account_gen = self.account_gen.load(Ordering::SeqCst);
         let account_id = self.account_id.clone();
         let tx = self.bg_tx.clone();
         let en = self.is_english();
@@ -7108,10 +7203,19 @@ impl BanksalApp {
         self.billing_error.clear();
         self.billing_channels_error.clear();
         self.rt.spawn(async move {
-            let plans = cli.billing_plans().await.map_err(|e| e.user_message(en));
-            let channels = cli
-                .billing_channels()
-                .await
+            let plans_res = cli.billing_plans().await;
+            let channels_res = cli.billing_channels().await;
+            if plans_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || channels_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+            {
+                let _ = tx.send(BgEvent::SessionExpired {
+                    gen: account_gen,
+                    account_id,
+                });
+                return;
+            }
+            let plans = plans_res.map_err(|e| e.user_message(en));
+            let channels = channels_res
                 .map(|r| r.channels)
                 .map_err(|e| e.user_message(en));
             let subscription = cli.billing_subscription().await.ok();
@@ -8244,7 +8348,7 @@ async fn resolve_audio_input(
     store: &LocalStore,
     account_id: &str,
     client: Option<&BanksalClient>,
-) -> Result<AudioInput, String> {
+) -> Result<AudioInput, (String, bool)> {
     let codec_hint = if !trk.codec.trim().is_empty() {
         trk.codec.trim().to_ascii_lowercase()
     } else if !trk.container.trim().is_empty() {
@@ -8272,7 +8376,7 @@ async fn resolve_audio_input(
         let stream = cli
             .track_stream(&trk.id)
             .await
-            .map_err(|e| e.user_message(true))?;
+            .map_err(|e| (e.user_message(true), e.is_session_expired()))?;
         let url = cli.resolve_asset_url(&stream.url);
         let auth_header = cli.stream_auth_header(&stream);
         let bps = if trk.size_bytes > 0 && trk.duration_ms > 1000 {
@@ -8287,7 +8391,85 @@ async fn resolve_audio_input(
             auth_header,
         });
     }
-    Err("Tidak terhubung ke server BANKSAL.".to_string())
+    Err(("Tidak terhubung ke server BANKSAL.".to_string(), false))
+}
+
+pub(crate) fn web_portal_origin(server_url: &str) -> Option<String> {
+    let trimmed = server_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("https://") {
+            ("https", &trimmed[8..])
+        } else if lower.starts_with("http://") {
+            ("http", &trimmed[7..])
+        } else {
+            return None;
+        }
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host_only = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host_only == "api.banksal.my.id" {
+        return Some("https://banksal.my.id".to_string());
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+pub(crate) fn web_share_track_url(server_url: &str, track_id: &str) -> Option<String> {
+    let id = track_id.trim();
+    if id.is_empty() || id.starts_with("local::") {
+        return None;
+    }
+    let origin = web_portal_origin(server_url)?;
+    let encoded: String = id
+        .bytes()
+        .flat_map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                vec![b as char]
+            } else {
+                format!("%{b:02X}").chars().collect()
+            }
+        })
+        .collect();
+    Some(format!("{origin}/player?track={encoded}"))
+}
+
+#[cfg(test)]
+mod share_url_tests {
+    use super::{web_portal_origin, web_share_track_url};
+
+    #[test]
+    fn builds_direct_share_url_matching_mobile() {
+        assert_eq!(
+            web_portal_origin("https://api.banksal.my.id"),
+            Some("https://banksal.my.id".into())
+        );
+        assert_eq!(
+            web_share_track_url("https://api.banksal.my.id", "340289f6322fcb5d6cf2eaa3670dd2a6"),
+            Some("https://banksal.my.id/player?track=340289f6322fcb5d6cf2eaa3670dd2a6".into())
+        );
+        assert_eq!(
+            web_share_track_url("https://music.example.com/api", "abc def"),
+            Some("https://music.example.com/player?track=abc%20def".into())
+        );
+        assert_eq!(
+            web_share_track_url("https://api.banksal.my.id", "local::/tmp/a.flac"),
+            None
+        );
+    }
 }
 
 fn compute_top_songs_from_history(items: &[HistoryItem]) -> (Vec<PlayerTrack>, Vec<usize>) {

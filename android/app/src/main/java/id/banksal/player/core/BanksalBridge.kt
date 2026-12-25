@@ -70,6 +70,13 @@ open class BanksalBridge {
     open fun switchAccount(accountId: String): Result<SavedAccount> = BanksalNativeBridge.switchAccount(accountId)
     open fun removeAccount(accountId: String): Result<List<SavedAccount>> = BanksalNativeBridge.removeAccount(accountId)
     open fun getProfileStats(): Result<ProfileStatsPayload> = BanksalNativeBridge.getProfileStats()
+    open fun getProfileStatsForPeriod(
+        limit: Int,
+        period: String,
+        tzOffsetMinutes: Int,
+        tzIana: String,
+    ): Result<ProfileStatsPayload> = BanksalNativeBridge.getProfileStatsForPeriod(limit, period, tzOffsetMinutes, tzIana)
+    open fun consumeAuthExpiredAccount(): String? = BanksalNativeBridge.consumeAuthExpiredAccount()
     open fun uploadVaultFile(localPath: String, filename: String): Result<Boolean> = BanksalNativeBridge.uploadVaultFile(localPath, filename)
     open fun getUploadProgress(): UploadProgressItem? = BanksalNativeBridge.getUploadProgress()
     open fun removeQueueIndex(index: Int): Result<PlayerStatePayload> = BanksalNativeBridge.removeQueueIndex(index)

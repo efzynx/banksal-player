@@ -546,6 +546,7 @@ private fun BanksalRootApp(
             SettingsSubpage.LOCAL -> str.settingsLocalTitle
             SettingsSubpage.APPEARANCE -> str.settingsAppearanceTitle
             SettingsSubpage.PLAYBACK -> str.settingsPlaybackTitle
+            SettingsSubpage.CRASH_REPORTS -> str.crashTitle
             SettingsSubpage.ABOUT -> str.settingsAboutTitle
         }
     }
@@ -678,14 +679,6 @@ private fun BanksalRootApp(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(
-                                            text = activeAcct.serverUrl,
-                                            color = c.soft,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
                                         val menuTierName = state.profileUser?.tierName?.takeIf { it.isNotBlank() }
                                             ?: state.vaultQuota.tierName
                                         val menuTierColor = state.profileUser?.tierColor?.takeIf { it.isNotBlank() }
@@ -745,7 +738,7 @@ private fun BanksalRootApp(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = "${tierDisplayLabel(acc.tier, str)} · ${acc.serverUrl}",
+                                                text = tierDisplayLabel(acc.tier, str),
                                                 color = c.soft,
                                                 fontSize = 10.5.sp,
                                                 maxLines = 1,
@@ -1156,6 +1149,8 @@ private fun BanksalRootApp(
                 onSwitchAccount = vm::switchAccount,
                 onRemoveAccount = vm::removeSavedAccount,
                 onLogout = vm::logout,
+                onSelectStatsPeriod = vm::setStatsPeriod,
+                onSelectStatsMetric = vm::setStatsMetric,
                 onStartVaultConsumed = vm::consumeProfileStartVault,
             )
         }

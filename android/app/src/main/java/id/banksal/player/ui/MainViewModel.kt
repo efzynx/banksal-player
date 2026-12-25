@@ -65,6 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastHotplugKey: String? = null
     @Volatile
     private var suppressAutoRouteUntilMs: Long = 0L
+    private val sessionExpiredHandled = java.util.concurrent.atomic.AtomicBoolean(false)
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -73,10 +74,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        id.banksal.player.core.BanksalNativeBridge.onSessionExpired = {
+            handleSessionExpired()
+        }
         loadSavedSearchHistory()
         loadAutoSyncPrefs()
         bootstrap()
         startStatePolling()
+    }
+
+    private fun handleSessionExpired(targetAccountId: String? = null) {
+        val activeAcct = _ui.value.account ?: return
+        if (!targetAccountId.isNullOrBlank() && targetAccountId != activeAcct.id) return
+        if (!sessionExpiredHandled.compareAndSet(false, true)) return
+        val msg = if (uiStrings().isIndonesian) {
+            "Kata sandi berubah atau sesi berakhir. Silakan masuk kembali."
+        } else {
+            "Password changed or session expired. Please sign in again."
+        }
+        viewModelScope.launch(Dispatchers.Main) {
+            try {
+                removeSavedAccount(activeAcct.id)
+                _ui.update { it.copy(statusMessage = msg) }
+            } finally {
+                sessionExpiredHandled.set(false)
+            }
+        }
     }
 
     private fun bootstrap() {
@@ -117,6 +140,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startStatePolling() {
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
+                val expiredAcct = bridge.consumeAuthExpiredAccount()
+                if (!expiredAcct.isNullOrBlank()) {
+                    handleSessionExpired(expiredAcct)
+                }
                 val st = bridge.getPlayerState().getOrNull()
                 if (st != null) {
                     val curTrack = st.currentTrack
@@ -1103,11 +1130,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     vaultTracksLoading = false,
                 )
             }
+            refreshStatsForPeriod(_ui.value.statsPeriod, force = true)
             if (stats != null && stats.topSongs.isNotEmpty()) {
                 prefetchCovers(stats.topSongs.map { it.track.coverHash }.distinct())
             }
             if (vaultLib != null && vaultLib.tracks.isNotEmpty()) {
                 prefetchCovers(vaultLib.tracks.map { it.coverHash }.distinct().take(40))
+            }
+        }
+    }
+
+    fun setStatsPeriod(period: String) {
+        val norm = when (period.trim().lowercase()) {
+            "day", "week", "month", "year" -> period.trim().lowercase()
+            else -> "week"
+        }
+        if (_ui.value.statsPeriod == norm && _ui.value.statsPeriodPayload != null) return
+        _ui.update { it.copy(statsPeriod = norm) }
+        refreshStatsForPeriod(norm, force = true)
+    }
+
+    fun setStatsMetric(metric: String) {
+        val norm = if (metric == "time") "time" else "plays"
+        _ui.update { it.copy(statsMetric = norm) }
+    }
+
+    fun refreshStatsForPeriod(period: String = _ui.value.statsPeriod, force: Boolean = false) {
+        val norm = when (period.trim().lowercase()) {
+            "day", "week", "month", "year" -> period.trim().lowercase()
+            else -> "week"
+        }
+        if (!force && _ui.value.statsPeriodPayload?.period == norm) return
+        val gen = accountGen.get()
+        _ui.update { it.copy(statsPeriod = norm, statsChartLoading = true, statsChartError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val tz = java.util.TimeZone.getDefault()
+            val offsetMins = tz.getOffset(System.currentTimeMillis()) / 60_000
+            val tzId = tz.id.orEmpty()
+            val res = bridge.getProfileStatsForPeriod(5, norm, offsetMins, tzId)
+            if (accountGen.get() != gen || _ui.value.statsPeriod != norm) return@launch
+            res.onSuccess { payload ->
+                _ui.update {
+                    it.copy(
+                        statsPeriodPayload = payload,
+                        statsChartLoading = false,
+                        statsChartError = null,
+                    )
+                }
+                if (payload.topSongs.isNotEmpty()) {
+                    prefetchCovers(payload.topSongs.map { it.track.coverHash }.distinct())
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        statsChartLoading = false,
+                        statsChartError = err.message,
+                    )
+                }
             }
         }
     }

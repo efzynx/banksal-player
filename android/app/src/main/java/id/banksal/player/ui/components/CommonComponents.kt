@@ -31,13 +31,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -575,15 +581,59 @@ fun SettingSwitchRow(
     val c = BanksalTheme.colors
     val neu = BanksalTheme.isNeumorphism
     val activeTrack = if (accentVault) c.vault else c.primary
+    val collapseToInfo = !subtitle.isNullOrBlank() && subtitle.length > 46
+    var showInfoDialog by remember { mutableStateOf(false) }
+
+    if (showInfoDialog && !subtitle.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            containerColor = c.surface,
+            title = { Text(title, color = c.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = { Text(subtitle, color = c.soft, fontSize = 13.sp, lineHeight = 19.sp) },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) {
+                    Text(if (BanksalTheme.strings.isIndonesian) "Mengerti" else "Got it", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = c.soft, fontSize = 10.5.sp, lineHeight = 14.sp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    title,
+                    color = c.ink,
+                    fontSize = 14.2.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (collapseToInfo) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable { showInfoDialog = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = title,
+                            tint = c.placeholder,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            if (!subtitle.isNullOrBlank() && !collapseToInfo) {
+                Text(subtitle, color = c.soft, fontSize = 11.sp, lineHeight = 14.5.sp)
             }
         }
         if (neu) {

@@ -49,9 +49,11 @@ pub fn render_settings(
 
     let nav_sections: &[(&str, &str, f32)] = &[
         ("01", "Audio", 0.0),
-        ("02", if en { "Display" } else { "Tampilan" }, 90.0),
-        ("03", if en { "Playback & DSP" } else { "Pemutaran" }, 180.0),
-        ("04", if en { "Storage" } else { "Penyimpanan" }, 270.0),
+        ("02", if en { "Display" } else { "Tampilan" }, 60.0),
+        ("03", if en { "Playback & DSP" } else { "Pemutaran" }, 120.0),
+        ("04", if en { "Storage" } else { "Penyimpanan" }, 180.0),
+        ("05", if en { "Crash Reports" } else { "Laporan Crash" }, 240.0),
+        ("06", if en { "About" } else { "Tentang" }, 300.0),
     ];
     let dial_angle_deg = app.settings_dial_angle_deg;
 
@@ -280,6 +282,8 @@ pub fn render_settings(
                         "01" => "02",
                         "02" => "03",
                         "03" => "04",
+                        "04" => "05",
+                        "05" => "06",
                         _ => "01",
                     };
                     this.scroll_settings_to(next);
@@ -335,7 +339,15 @@ pub fn render_settings(
         // Child 6: Strong Hairline
         .child(wrap_center(hairline_strong(p)))
         // Child 7: 04 Storage
-        .child(wrap_center(render_sec_04_storage(app, p, neu, cx)));
+        .child(wrap_center(render_sec_04_storage(app, p, neu, cx)))
+        // Child 8: Strong Hairline
+        .child(wrap_center(hairline_strong(p)))
+        // Child 9: 05 Crash Reports
+        .child(wrap_center(render_sec_05_crash(app, p, neu, cx)))
+        // Child 10: Strong Hairline
+        .child(wrap_center(hairline_strong(p)))
+        // Child 11: 06 About
+        .child(wrap_center(render_sec_06_about(app, p, neu, cx)));
 
     if !show_right_sidebar {
         page_scroll = page_scroll
@@ -1873,6 +1885,264 @@ fn render_sec_04_storage(
                             cx.notify();
                         },
                     )),
+                ),
+        )
+}
+
+// ─── Section 05: Local Crash Reports (Opt-in) ──────────────────────────────────
+
+fn render_sec_05_crash(
+    app: &BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> Div {
+    let en = app.is_english();
+    let has_log = app.crash_last_log.as_ref().is_some_and(|s| !s.is_empty());
+    let log_for_copy = app.crash_last_log.clone().unwrap_or_default();
+    let mut section = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(sec_heading(
+            "05",
+            if en { "Crash Reports" } else { "Laporan Crash" },
+            p,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Save crash logs locally"
+                                } else {
+                                    "Simpan log crash secara lokal"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Opt-in only. Logs never leave your device unless you copy them."
+                                } else {
+                                    "Opt-in saja. Log tidak pernah dikirim otomatis ke jaringan."
+                                }),
+                        ),
+                )
+                .child(console_toggle("s05-crash-toggle", app.crash_enabled, false, p, neu).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set_crash_report_enabled(!this.crash_enabled);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    if has_log {
+        let preview: String = log_for_copy.lines().take(20).collect::<Vec<_>>().join("\n");
+        let copy_payload = log_for_copy;
+        section = section.child(
+            surface_card(p, neu)
+                .rounded(px(14.0))
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .id("s05-crash-preview")
+                        .max_h(px(180.0))
+                        .overflow_y_scroll()
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(p.lowest)
+                        .font_family(font_mono())
+                        .text_size(px(11.0))
+                        .text_color(p.soft)
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            hard_key(
+                                "s05-crash-copy",
+                                if en { "Copy log" } else { "Salin log" },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                                this.show_toast(if en {
+                                    "Crash log copied to clipboard."
+                                } else {
+                                    "Log crash disalin ke papan klip."
+                                });
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            hard_key_destructive(
+                                "s05-crash-clear",
+                                if en { "Clear" } else { "Hapus" },
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_crash_log();
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        );
+    } else {
+        section = section.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.placeholder)
+                .child(if en {
+                    "No crash reports recorded on this device."
+                } else {
+                    "Belum ada laporan crash yang tersimpan di perangkat ini."
+                }),
+        );
+    }
+    section
+}
+
+// ─── Section 06: About ──────────────────────────────────────────────────────────
+
+fn render_sec_06_about(
+    app: &BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> Div {
+    let en = app.is_english();
+    let row = |label: &'static str, val: &'static str, url: Option<&'static str>, id: &'static str| {
+        div()
+            .min_h(px(36.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(p.soft)
+                    .child(label),
+            )
+            .child(if let Some(u) = url {
+                div()
+                    .id(id)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(u);
+                    }))
+                    .child(val)
+                    .into_any_element()
+            } else {
+                div()
+                    .font_family(font_mono())
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .child(val)
+                    .into_any_element()
+            })
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(sec_heading("06", if en { "About" } else { "Tentang" }, p))
+        .child(
+            surface_card(p, neu)
+                .rounded(px(16.0))
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(row(
+                    if en { "App Name" } else { "Nama Aplikasi" },
+                    "BANKSAL Player",
+                    None,
+                    "s06-app",
+                ))
+                .child(hairline(p))
+                .child(row(
+                    if en { "Maintainer" } else { "Pengelola" },
+                    "efzynx",
+                    Some("https://github.com/efzynx"),
+                    "s06-maintainer",
+                ))
+                .child(hairline(p))
+                .child(row(
+                    if en { "Version" } else { "Versi" },
+                    env!("CARGO_PKG_VERSION"),
+                    None,
+                    "s06-version",
+                ))
+                .child(hairline(p))
+                .child(row(
+                    if en { "Repository" } else { "Repositori" },
+                    "github.com/efzynx/banksal-player",
+                    Some("https://github.com/efzynx/banksal-player"),
+                    "s06-repo",
+                ))
+                .child(hairline(p))
+                .child(row(
+                    if en { "Official Web" } else { "Web Resmi" },
+                    "banksal.my.id",
+                    Some("https://banksal.my.id"),
+                    "s06-web",
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    hard_key(
+                        "s06-donate-web",
+                        if en {
+                            "Support & Donate"
+                        } else {
+                            "Dukung & Donasi"
+                        },
+                        true,
+                        p,
+                        neu,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.open_url("https://banksal.my.id/paket");
+                    })),
                 ),
         )
 }

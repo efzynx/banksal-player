@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,6 +87,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import id.banksal.player.core.ListeningChartPoint
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.UserProfile
 import id.banksal.player.core.formatBytes
@@ -186,6 +191,8 @@ fun ProfileScreen(
     onSwitchAccount: (String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onLogout: () -> Unit,
+    onSelectStatsPeriod: (String) -> Unit = {},
+    onSelectStatsMetric: (String) -> Unit = {},
     onStartVaultConsumed: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
@@ -518,12 +525,34 @@ fun ProfileScreen(
                 }
 
                 ProfileSubpage.STATS -> {
+                    val periodStats = state.statsPeriodPayload?.takeIf { it.series.isNotEmpty() || it.totalPlays > 0L }
+                    val activeStats = periodStats ?: stats
+                    val periodLabel = when (state.statsPeriod) {
+                        "day" -> if (isEn) "Today" else "Hari ini"
+                        "week" -> if (isEn) "Last 7 days" else "7 hari terakhir"
+                        "month" -> if (isEn) "Last 30 days" else "30 hari terakhir"
+                        "year" -> if (isEn) "Last 12 months" else "12 bulan terakhir"
+                        else -> if (isEn) "Selected period" else "Periode dipilih"
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (stats.historyCapped) {
+                        item(key = "stats_activity_chart") {
+                            ListeningActivityChartCard(
+                                period = state.statsPeriod,
+                                metric = state.statsMetric,
+                                series = state.statsPeriodPayload?.series.orEmpty(),
+                                loading = state.statsChartLoading,
+                                errorMsg = state.statsChartError,
+                                isEn = isEn,
+                                onSelectPeriod = onSelectStatsPeriod,
+                                onSelectMetric = onSelectStatsMetric,
+                            )
+                        }
+
+                        if (activeStats.historyCapped) {
                             item(key = "stats_cap_notice") {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -565,16 +594,22 @@ fun ProfileScreen(
                                         .padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    if (state.profileStatsLoading) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = if (isEn) "Refreshing real stats..." else "Memperbarui statistik nyata...",
-                                                color = c.soft,
-                                                fontSize = 12.sp,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = periodLabel.uppercase(),
+                                            color = c.soft,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (state.profileStatsLoading || state.statsChartLoading) {
+                                            CircularProgressIndicator(
+                                                color = c.accent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
                                             )
                                         }
                                     }
@@ -584,15 +619,15 @@ fun ProfileScreen(
                                     ) {
                                         StatKpiTile(
                                             label = if (isEn) "Total Plays" else "Total Putar",
-                                            value = if (stats.historyCapped) "${stats.totalPlays}+" else "${stats.totalPlays}x",
-                                            sub = if (isEn) "${stats.uniqueTracks} unique songs" else "${stats.uniqueTracks} lagu unik",
+                                            value = if (activeStats.historyCapped) "${activeStats.totalPlays}+" else "${activeStats.totalPlays}x",
+                                            sub = if (isEn) "${activeStats.uniqueTracks} unique songs" else "${activeStats.uniqueTracks} lagu unik",
                                             accent = true,
                                             modifier = Modifier.weight(1f),
                                         )
                                         StatKpiTile(
                                             label = if (isEn) "Listen Time" else "Waktu Dengar",
-                                            value = formatListenDuration(stats.totalListenMs, isEn),
-                                            sub = if (isEn) "${stats.uniqueArtists} artists" else "${stats.uniqueArtists} artis unik",
+                                            value = formatListenDuration(activeStats.totalListenMs, isEn),
+                                            sub = if (isEn) "${activeStats.uniqueArtists} artists" else "${activeStats.uniqueArtists} artis unik",
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -602,15 +637,15 @@ fun ProfileScreen(
                                     ) {
                                         StatKpiTile(
                                             label = "Hi-Res Lossless",
-                                            value = "${stats.hiresPct}%",
+                                            value = "${activeStats.hiresPct}%",
                                             sub = if (isEn) "True >16-bit / >48 kHz" else "Asli >16-bit / >48 kHz",
                                             highlightVault = true,
                                             modifier = Modifier.weight(1f),
                                         )
                                         StatKpiTile(
                                             label = if (isEn) "Top Album" else "Album Terfavorit",
-                                            value = stats.topAlbum.ifBlank { "—" },
-                                            sub = if (stats.topAlbumPlays > 0L) "${stats.topAlbumPlays}x · ${stats.topAlbumArtist}" else "—",
+                                            value = activeStats.topAlbum.ifBlank { "—" },
+                                            sub = if (activeStats.topAlbumPlays > 0L) "${activeStats.topAlbumPlays}x · ${activeStats.topAlbumArtist}" else "—",
                                             compactValue = true,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -619,7 +654,7 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (stats.topArtists.isNotEmpty()) {
+                        if (activeStats.topArtists.isNotEmpty()) {
                             item(key = "top_artists") {
                                 BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                                     Column(
@@ -634,7 +669,7 @@ fun ProfileScreen(
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                         )
-                                        stats.topArtists.forEachIndexed { idx, art ->
+                                        activeStats.topArtists.forEachIndexed { idx, art ->
                                             BanksalMeterBar(
                                                 label = "${idx + 1}. ${art.artist}",
                                                 valueText = "${art.plays}x",
@@ -647,9 +682,9 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (stats.topSongs.isNotEmpty()) {
+                        if (activeStats.topSongs.isNotEmpty()) {
                             item(key = "top_songs") {
-                                val topTrackList = stats.topSongs.map { it.track }
+                                val topTrackList = activeStats.topSongs.map { it.track }
                                 BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                                     Column(
                                         modifier = Modifier
@@ -676,7 +711,7 @@ fun ProfileScreen(
                                                 primary = true,
                                             )
                                         }
-                                        stats.topSongs.forEachIndexed { idx, item ->
+                                        activeStats.topSongs.forEachIndexed { idx, item ->
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -926,7 +961,9 @@ private fun EditProfileContent(
     val needsEmailReauth = emailVerified && !email.trim().equals(curEmail.trim(), ignoreCase = true)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1303,6 +1340,8 @@ private fun EditProfileContent(
                                 maxLength = 6,
                                 keyboardType = KeyboardType.Number,
                             )
+                            val resetShort = resetNewPw.isNotEmpty() && resetNewPw.length < 8
+                            val resetMismatch = resetConfirmPw.isNotEmpty() && resetConfirmPw != resetNewPw
                             ProfileTextField(
                                 value = resetNewPw,
                                 onValueChange = { resetNewPw = it; resetLocalError = null },
@@ -1310,6 +1349,8 @@ private fun EditProfileContent(
                                 maxLength = 160,
                                 keyboardType = KeyboardType.Password,
                                 visualTransformation = PasswordVisualTransformation(),
+                                isError = resetShort,
+                                errorText = if (resetShort) str.passwordMinMsg else null,
                             )
                             ProfileTextField(
                                 value = resetConfirmPw,
@@ -1318,12 +1359,16 @@ private fun EditProfileContent(
                                 maxLength = 160,
                                 keyboardType = KeyboardType.Password,
                                 visualTransformation = PasswordVisualTransformation(),
+                                isError = resetMismatch,
+                                errorText = if (resetMismatch) str.passwordMismatchMsg else null,
                             )
                         }
                         val shownErr = resetLocalError ?: state.resetError
                         if (!shownErr.isNullOrBlank()) {
                             Text(text = shownErr, color = c.error, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
+                        val resetInvalid = state.resetStep == "confirm" &&
+                            (resetNewPw.length < 8 || resetConfirmPw != resetNewPw || resetCode.trim().length != 6)
                         Button(
                             onClick = {
                                 if (state.resetStep == "confirm") {
@@ -1336,7 +1381,7 @@ private fun EditProfileContent(
                                     onRequestPasswordReset(resetEmail)
                                 }
                             },
-                            enabled = !state.resetBusy,
+                            enabled = !state.resetBusy && !resetInvalid,
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
@@ -1381,6 +1426,10 @@ private fun EditProfileContent(
                         color = c.soft,
                         fontSize = 11.5.sp,
                     )
+                    val pwShort = newPassword.isNotEmpty() && newPassword.length < 8
+                    val pwMismatch = confirmPassword.isNotEmpty() && confirmPassword != newPassword
+                    val pwInvalid = currentPassword.isEmpty() || newPassword.length < 8 || confirmPassword != newPassword ||
+                        (emailVerified && passwordOtpCode.trim().length != 6)
                     ProfileTextField(
                         value = currentPassword,
                         onValueChange = {
@@ -1402,6 +1451,8 @@ private fun EditProfileContent(
                         maxLength = 160,
                         keyboardType = KeyboardType.Password,
                         visualTransformation = PasswordVisualTransformation(),
+                        isError = pwShort,
+                        errorText = if (pwShort) str.passwordMinMsg else null,
                     )
                     ProfileTextField(
                         value = confirmPassword,
@@ -1413,6 +1464,8 @@ private fun EditProfileContent(
                         maxLength = 160,
                         keyboardType = KeyboardType.Password,
                         visualTransformation = PasswordVisualTransformation(),
+                        isError = pwMismatch,
+                        errorText = if (pwMismatch) str.passwordMismatchMsg else null,
                     )
                     if (emailVerified) {
                         Row(
@@ -1476,7 +1529,7 @@ private fun EditProfileContent(
                                 passwordOtpCode = ""
                             }
                         },
-                        enabled = !state.passwordBusy,
+                        enabled = !state.passwordBusy && !pwInvalid,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
@@ -1508,6 +1561,289 @@ private fun EditProfileContent(
 }
 
 @Composable
+private fun ListeningActivityChartCard(
+    period: String,
+    metric: String,
+    series: List<ListeningChartPoint>,
+    loading: Boolean,
+    errorMsg: String?,
+    isEn: Boolean,
+    onSelectPeriod: (String) -> Unit,
+    onSelectMetric: (String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val values = remember(series, metric) {
+        series.map { pt ->
+            if (metric == "time") pt.listenMs.coerceAtLeast(0L) / 60_000f
+            else pt.plays.coerceAtLeast(0L).toFloat()
+        }
+    }
+    val maxVal = values.maxOrNull() ?: 0f
+    val defaultIdx = remember(values) {
+        var best = -1
+        var bestVal = 0f
+        values.forEachIndexed { idx, v ->
+            if (v > 0f && v >= bestVal) {
+                bestVal = v
+                best = idx
+            }
+        }
+        if (best >= 0) best else (values.size - 1).coerceAtLeast(0)
+    }
+    var selectedIdx by remember(period, series.size) { mutableIntStateOf(-1) }
+    val activeIdx = if (selectedIdx in series.indices) selectedIdx else defaultIdx
+
+    val totalHires = series.sumOf { it.hiresPlays.coerceAtLeast(0L) }
+    val totalHiresMs = series.sumOf { it.hiresListenMs.coerceAtLeast(0L) }
+    val timeSplitSupported = metric != "time" || totalHires == 0L || totalHiresMs > 0L
+
+    val periodOpts = listOf(
+        "day" to if (isEn) "Daily" else "Harian",
+        "week" to if (isEn) "Weekly" else "Mingguan",
+        "month" to if (isEn) "Monthly" else "Bulanan",
+        "year" to if (isEn) "Yearly" else "Tahunan",
+    )
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isEn) "Listening Activity" else "Aktivitas Mendengar",
+                    color = c.ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("plays" to if (isEn) "Plays" else "Putar", "time" to if (isEn) "Time" else "Durasi").forEach { (k, lbl) ->
+                        val active = metric == k
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) c.accentSoft else c.base,
+                            border = BorderStroke(1.dp, if (active) c.accentBorder else c.borderSolid),
+                            modifier = Modifier.clickable { onSelectMetric(k) },
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) c.accent else c.soft,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                periodOpts.forEach { (k, lbl) ->
+                    val active = period == k
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) c.accentSoft else c.base,
+                        border = BorderStroke(1.dp, if (active) c.accentBorder else c.borderSolid),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectPeriod(k) },
+                    ) {
+                        Text(
+                            text = lbl,
+                            color = if (active) c.accent else c.soft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+
+            if (loading && series.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                }
+            } else if (series.isEmpty()) {
+                Text(
+                    text = errorMsg ?: if (isEn) "No activity data for this period." else "Belum ada aktivitas untuk periode ini.",
+                    color = c.soft,
+                    fontSize = 12.sp,
+                )
+            } else {
+                val activePt = series.getOrNull(activeIdx)
+                if (activePt != null) {
+                    val activeValText = if (metric == "time") {
+                        formatListenDuration(activePt.listenMs, isEn)
+                    } else {
+                        "${activePt.plays}x"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activePt.label.ifBlank { activePt.key },
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = activeValText,
+                            color = c.accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+
+                // Stacked bar chart (Hi-Res = accent, Standard = vault) matching Desktop
+                val barGap = when (period) {
+                    "week" -> 8.dp
+                    "year" -> 5.dp
+                    else -> 2.dp
+                }
+                val topAxis = if (metric == "time") {
+                    val mins = maxVal.coerceAtLeast(1f)
+                    if (mins >= 60f) String.format(java.util.Locale.US, "%.1f%s", mins / 60f, if (isEn) "h" else "j")
+                    else "${kotlin.math.ceil(mins.toDouble()).toInt()}m"
+                } else {
+                    "${kotlin.math.ceil(maxVal.coerceAtLeast(1f).toDouble()).toInt()}"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(148.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(
+                        modifier = Modifier.width(34.dp).fillMaxSize().padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(topAxis, color = c.placeholder, fontSize = 9.5.sp, maxLines = 1)
+                        Text("0", color = c.placeholder, fontSize = 9.5.sp, maxLines = 1)
+                    }
+                    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(barGap),
+                        ) {
+                            series.forEachIndexed { idx, pt ->
+                                val v = values[idx]
+                                val hasVal = v > 0f && maxVal > 0f
+                                val ratio = if (hasVal) (v / maxVal).coerceIn(0.05f, 1f) else 0f
+                                val isSel = idx == activeIdx
+                                val hiresFrac = if (metric == "time") {
+                                    if (!timeSplitSupported) 1f
+                                    else if (pt.listenMs > 0L) (pt.hiresListenMs.coerceIn(0L, pt.listenMs).toFloat() / pt.listenMs.toFloat())
+                                    else 0f
+                                } else {
+                                    if (pt.plays > 0L) (pt.hiresPlays.coerceIn(0L, pt.plays).toFloat() / pt.plays.toFloat())
+                                    else 0f
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clickable { selectedIdx = idx },
+                                    contentAlignment = Alignment.BottomCenter,
+                                ) {
+                                    if (hasVal) {
+                                        val barH = (122f * ratio).coerceAtLeast(6f).dp
+                                        val hiH = barH * hiresFrac
+                                        val stdH = (barH - hiH).coerceAtLeast(0.dp)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)),
+                                        ) {
+                                            if (stdH > 0.5.dp) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(stdH)
+                                                        .background(c.vault.copy(alpha = if (isSel) 1f else 0.65f)),
+                                                )
+                                            }
+                                            if (hiH > 0.5.dp) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(hiH)
+                                                        .background(c.accent.copy(alpha = if (isSel) 1f else 0.82f)),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.dp)
+                                                .background(c.borderSolid.copy(alpha = if (isSel) 0.95f else 0.45f)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(barGap),
+                        ) {
+                            series.forEachIndexed { idx, pt ->
+                                val showTick = when (period) {
+                                    "week" -> true
+                                    "year" -> idx % 2 == 0 || idx == series.lastIndex
+                                    "day" -> idx % 4 == 0 || idx == series.lastIndex
+                                    else -> idx == 0 || idx % 6 == 0 || idx == series.lastIndex
+                                }
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    if (showTick) {
+                                        Text(
+                                            text = pt.label.ifBlank { pt.key.takeLast(2) }.take(4),
+                                            color = if (idx == activeIdx) c.accent else c.placeholder,
+                                            fontSize = 8.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                        Text("Hi-Res", color = c.soft, fontSize = 10.5.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(c.vault))
+                        Text(if (isEn) "Standard" else "Standar", color = c.soft, fontSize = 10.5.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProfileTextField(
     value: String,
     onValueChange: (String) -> Unit,
@@ -1518,27 +1854,60 @@ private fun ProfileTextField(
     minLines: Int = 1,
     keyboardType: KeyboardType = KeyboardType.Text,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    isError: Boolean = false,
+    errorText: String? = null,
 ) {
     val c = BanksalTheme.colors
-    OutlinedTextField(
-        value = value,
-        onValueChange = { next -> if (next.length <= maxLength) onValueChange(next) },
-        label = { Text(label) },
-        singleLine = singleLine,
-        minLines = if (singleLine) 1 else minLines,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = visualTransformation,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = c.accent,
-            unfocusedBorderColor = c.borderSolid,
-            focusedTextColor = c.ink,
-            unfocusedTextColor = c.ink,
-            focusedLabelColor = c.accent,
-            unfocusedLabelColor = c.soft,
-            cursorColor = c.accent,
-        ),
-        modifier = modifier.fillMaxWidth(),
-    )
+    val isPassword = keyboardType == KeyboardType.Password
+    var revealed by remember { mutableStateOf(false) }
+    val effectiveVisual = if (isPassword) {
+        if (revealed) VisualTransformation.None else PasswordVisualTransformation()
+    } else {
+        visualTransformation
+    }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { next -> if (next.length <= maxLength) onValueChange(next) },
+            label = { Text(label) },
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else minLines,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            visualTransformation = effectiveVisual,
+            isError = isError,
+            trailingIcon = if (isPassword) {
+                {
+                    IconButton(onClick = { revealed = !revealed }) {
+                        Icon(
+                            imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (revealed) "Hide password" else "Show password",
+                            tint = if (revealed) c.accent else c.soft,
+                        )
+                    }
+                }
+            } else null,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = if (isError) c.error else c.accent,
+                unfocusedBorderColor = if (isError) c.error else c.borderSolid,
+                errorBorderColor = c.error,
+                errorLabelColor = c.error,
+                focusedTextColor = c.ink,
+                unfocusedTextColor = c.ink,
+                focusedLabelColor = if (isError) c.error else c.accent,
+                unfocusedLabelColor = if (isError) c.error else c.soft,
+                cursorColor = c.accent,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (!errorText.isNullOrBlank()) {
+            Text(
+                text = errorText,
+                color = c.error,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
 }
 
 @Composable

@@ -106,6 +106,28 @@ struct PlaybackState {
 
 static CORE: OnceLock<Arc<MobileCore>> = OnceLock::new();
 static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+static AUTH_EXPIRED_ACCOUNT_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn auth_expired_slot() -> &'static Mutex<Option<String>> {
+    AUTH_EXPIRED_ACCOUNT_ID.get_or_init(|| Mutex::new(None))
+}
+
+fn record_auth_expired(account_id: &str) {
+    if account_id.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = auth_expired_slot().lock() {
+        *guard = Some(account_id.to_string());
+    }
+}
+
+pub fn op_consume_auth_expired_account() -> String {
+    let id = auth_expired_slot()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    ok_json(id)
+}
 
 #[derive(Serialize)]
 struct ApiEnvelope<T: Serialize> {
@@ -114,6 +136,8 @@ struct ApiEnvelope<T: Serialize> {
     data: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unauthorized: bool,
 }
 
 fn ok_json<T: Serialize>(data: T) -> String {
@@ -121,6 +145,7 @@ fn ok_json<T: Serialize>(data: T) -> String {
         ok: true,
         data: Some(data),
         error: None,
+        unauthorized: false,
     })
     .unwrap_or_else(|e| err_json(e.to_string()))
 }
@@ -130,6 +155,17 @@ fn err_json(msg: impl Into<String>) -> String {
         ok: false,
         data: None,
         error: Some(msg.into()),
+        unauthorized: false,
+    })
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
+}
+
+fn err_json_api(err: &banksal_core::ApiError, en: bool) -> String {
+    serde_json::to_string(&ApiEnvelope::<()> {
+        ok: false,
+        data: None,
+        error: Some(err.user_message(en)),
+        unauthorized: err.is_session_expired(),
     })
     .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
 }
@@ -871,6 +907,7 @@ fn start_track_on_engine(
     let core_clone = core.clone();
 
     let cli_stream = cli.clone();
+    let acct_id_stream = acct_id.clone();
     core.rt.spawn(async move {
         match cli_stream.track_stream(&tid).await {
             Ok(stream) => {
@@ -894,6 +931,10 @@ fn start_track_on_engine(
                 );
             }
             Err(err) => {
+                let still_current = core_clone.playback.lock().unwrap().generation == gen;
+                if still_current && err.is_session_expired() {
+                    record_auth_expired(&acct_id_stream);
+                }
                 tracing::warn!("Gagal mengambil stream track {tid}: {err}");
             }
         }
@@ -1236,9 +1277,10 @@ pub fn op_vault_quota() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return ok_json(VaultQuota::default());
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.vault_quota()) {
         Ok(q) => ok_json(q),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -1254,6 +1296,7 @@ pub fn op_load_library(scope: &str, query: &str) -> String {
             albums: Vec::new(),
         });
     };
+    let en = core_is_english(&core);
     let api_scope = if scope == "global" || scope == "personal" {
         scope.to_string()
     } else {
@@ -1266,7 +1309,7 @@ pub fn op_load_library(scope: &str, query: &str) -> String {
             cli.list_artists(&api_scope, &q, 200),
             cli.list_albums(&api_scope, &q, "recent", 200, 0)
         );
-        Ok::<_, anyhow::Error>(LibraryPayload {
+        Ok::<_, banksal_core::ApiError>(LibraryPayload {
             tracks: tracks_r?.tracks,
             artists: artists_r?.artists,
             albums: albums_r?.albums,
@@ -1277,7 +1320,7 @@ pub fn op_load_library(scope: &str, query: &str) -> String {
             core.store.apply_track_meta_overrides(&mut p.tracks);
             ok_json(p)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2336,9 +2379,10 @@ pub fn op_list_favorites() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return ok_json(Vec::<PlayerTrack>::new());
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.list_favorites()) {
         Ok(res) => ok_json(res.tracks),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2350,9 +2394,10 @@ pub fn op_list_playlists() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return ok_json(Vec::<PlaylistSummary>::new());
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.list_playlists()) {
         Ok(res) => ok_json(res.playlists),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2521,6 +2566,7 @@ pub fn op_get_profile() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.get_me_profile()) {
         Ok(user) => {
             if let Ok(Some(acct)) = core.store.active_account() {
@@ -2533,7 +2579,7 @@ pub fn op_get_profile() -> String {
             }
             ok_json(user)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2943,6 +2989,47 @@ pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> Str
     }
 }
 
+pub fn op_get_profile_stats_period(
+    limit: i64,
+    period: &str,
+    tz_offset_minutes: i32,
+    tz_iana: &str,
+) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return ok_json(banksal_core::ProfileStatsResponse::default());
+    };
+    let en = core_is_english(&core);
+    let norm_period = match period.trim().to_ascii_lowercase().as_str() {
+        "day" | "week" | "month" | "year" => period.trim().to_ascii_lowercase(),
+        _ => "week".to_string(),
+    };
+    let tz_opt = {
+        let t = tz_iana.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    };
+    match core.rt.block_on(cli.get_me_stats_for_period(
+        limit.clamp(1, 20) as u32,
+        &norm_period,
+        tz_offset_minutes,
+        tz_opt,
+    )) {
+        Ok(Some(stats)) => ok_json(stats),
+        Ok(None) => ok_json(banksal_core::ProfileStatsResponse {
+            period: norm_period,
+            ..Default::default()
+        }),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
 pub fn op_get_profile_stats() -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -2951,13 +3038,16 @@ pub fn op_get_profile_stats() -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return ok_json(ProfileStatsPayload::default());
     };
+    let en = core_is_english(&core);
     // Gunakan endpoint agregasi SQL penuh (/api/v1/me/stats) bila server sudah mendukungnya.
-    if let Ok(Some(stats)) = core.rt.block_on(cli.get_me_stats(10)) {
-        return ok_json(stats);
+    match core.rt.block_on(cli.get_me_stats(10)) {
+        Ok(Some(stats)) => return ok_json(stats),
+        Err(e) if e.is_session_expired() => return err_json_api(&e, en),
+        _ => {}
     }
     let items = match core.rt.block_on(cli.list_history(500)) {
         Ok(resp) => resp.history,
-        Err(e) => return err_json(e.to_string()),
+        Err(e) => return err_json_api(&e, en),
     };
 
     let total_plays = items.len() as i64;
@@ -4033,6 +4123,31 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetProfileStatsPeriod(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        limit: jni::sys::jint,
+        period: JString<'_>,
+        tz_offset_minutes: jni::sys::jint,
+        tz_iana: JString<'_>,
+    ) -> jstring {
+        let p = jstr(&mut env, period);
+        let tz = jstr(&mut env, tz_iana);
+        ret_str(
+            &env,
+            op_get_profile_stats_period(limit as i64, &p, tz_offset_minutes, &tz),
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeConsumeAuthExpiredAccount(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_consume_auth_expired_account())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetProfile(
         env: JNIEnv<'_>,
         _cls: JClass<'_>,
@@ -4596,9 +4711,10 @@ pub fn op_billing_plans() -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_plans()) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4610,9 +4726,10 @@ pub fn op_billing_channels() -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_channels()) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 

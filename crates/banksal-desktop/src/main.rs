@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod components;
+mod crash;
 mod i18n;
 mod icons;
 mod media;
@@ -258,6 +259,7 @@ impl Render for BanksalApp {
 }
 
 fn main() {
+    crash::install_panic_hook();
     let _instance_guard = match single_instance::acquire() {
         single_instance::AcquireResult::Primary(guard) => Some(guard),
         single_instance::AcquireResult::Secondary => return,

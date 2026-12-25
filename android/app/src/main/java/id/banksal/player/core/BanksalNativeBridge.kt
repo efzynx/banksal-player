@@ -82,6 +82,16 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeSwitchAccount(accountId: String): String
     @JvmStatic private external fun nativeRemoveAccount(accountId: String): String
     @JvmStatic private external fun nativeGetProfileStats(): String
+    @JvmStatic private external fun nativeGetProfileStatsPeriod(
+        limit: Int,
+        period: String,
+        tzOffsetMinutes: Int,
+        tzIana: String,
+    ): String
+    @JvmStatic private external fun nativeConsumeAuthExpiredAccount(): String
+
+    @Volatile
+    var onSessionExpired: (() -> Unit)? = null
     @JvmStatic private external fun nativeGetProfile(): String
     @JvmStatic private external fun nativeUpdateProfile(displayName: String, bio: String, email: String): String
     @JvmStatic private external fun nativeSetResolvedLocale(isEnglish: Boolean): String
@@ -158,6 +168,9 @@ object BanksalNativeBridge {
             if (env.ok && env.data != null) {
                 Result.success(env.data)
             } else {
+                if (env.unauthorized) {
+                    onSessionExpired?.invoke()
+                }
                 Result.failure(IllegalStateException(env.error ?: "Kesalahan Rust Core"))
             }
         } catch (t: Throwable) {
@@ -293,6 +306,16 @@ object BanksalNativeBridge {
     fun switchAccount(accountId: String): Result<SavedAccount> = decode(nativeSwitchAccount(accountId))
     fun removeAccount(accountId: String): Result<List<SavedAccount>> = decode(nativeRemoveAccount(accountId))
     fun getProfileStats(): Result<ProfileStatsPayload> = decode(nativeGetProfileStats())
+
+    fun getProfileStatsForPeriod(
+        limit: Int,
+        period: String,
+        tzOffsetMinutes: Int,
+        tzIana: String,
+    ): Result<ProfileStatsPayload> =
+        decode(nativeGetProfileStatsPeriod(limit, period, tzOffsetMinutes, tzIana))
+
+    fun consumeAuthExpiredAccount(): String? = decodeNullableString(nativeConsumeAuthExpiredAccount())
     fun uploadVaultFile(localPath: String, filename: String): Result<Boolean> =
         decode(nativeUploadVaultFile(localPath, filename))
     fun getUploadProgress(): UploadProgressItem? {

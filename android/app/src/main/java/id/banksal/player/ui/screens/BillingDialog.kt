@@ -570,12 +570,22 @@ fun BillingDialog(
 
     Dialog(
         onDismissRequest = { if (!submitting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .fillMaxHeight(0.86f),
+                .fillMaxWidth()
+                .fillMaxHeight(0.92f),
             shape = RoundedCornerShape(22.dp),
             color = c.surface,
             tonalElevation = 6.dp,
@@ -1217,6 +1227,7 @@ fun BillingDialog(
                     }
                 }
             }
+        }
         }
     }
 }
