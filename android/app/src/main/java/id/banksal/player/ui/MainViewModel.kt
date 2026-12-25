@@ -2060,6 +2060,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ids = tracks.map { it.id }.distinct().filter { it.isNotBlank() }
         if (ids.isEmpty() || _ui.value.vaultBulkBusy) return
         val str = uiStrings()
+        if (vis == "public_stream" && tracks.any { !it.storageId.isNullOrBlank() }) {
+            _ui.update { it.copy(statusMessage = str.vaultByoStreamOnlyNote) }
+            return
+        }
         _ui.update { it.copy(vaultBulkBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             var updatedTotal = 0

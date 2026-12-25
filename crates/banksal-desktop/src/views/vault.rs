@@ -994,6 +994,7 @@ pub fn render_vault(
         format!("{sel_count} dipilih")
     };
 
+    let has_byo_sel = app.vault_selected_has_byo();
     let vis_card = recessed_box(p, neu)
         .w_full()
         .p(px(16.0))
@@ -1032,22 +1033,26 @@ pub fn render_vault(
                     neu_pill("ve-v-priv", tr("private", en), edit_vis == "private", p, neu)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.vault_edit_vis = "private".into();
+                            this.vault_confirm_public_download = false;
                             cx.notify();
                         })),
                 )
-                .child(
-                    neu_pill(
-                        "ve-v-stream",
-                        tr("public_stream", en),
-                        edit_vis == "public_stream",
-                        p,
-                        neu,
+                .when(!has_byo_sel, |el| {
+                    el.child(
+                        neu_pill(
+                            "ve-v-stream",
+                            tr("public_stream", en),
+                            edit_vis == "public_stream",
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.vault_edit_vis = "public_stream".into();
+                            this.vault_confirm_public_download = false;
+                            cx.notify();
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.vault_edit_vis = "public_stream".into();
-                        cx.notify();
-                    })),
-                )
+                })
                 .child(
                     neu_pill(
                         "ve-v-dl",
@@ -1058,30 +1063,104 @@ pub fn render_vault(
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.vault_edit_vis = "public_download".into();
+                        this.vault_confirm_public_download = false;
                         cx.notify();
                     })),
                 ),
         )
-        .child(
-            div().pt(px(2.0)).child(
-                secondary_btn(
-                    "ve-apply-vis",
-                    if en {
-                        "Apply visibility"
+        .when(has_byo_sel, |el| {
+            el.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(p.soft)
+                    .child(if en {
+                        "Stream-only is unavailable for BYO R2 tracks (choose Private or Public download)."
                     } else {
-                        "Terapkan visibilitas"
-                    },
-                    false,
-                    p,
-                    neu,
-                )
-                .when(sel_count == 0, |el| el.opacity(0.55))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.apply_vault_visibility_selected();
-                    cx.notify();
-                })),
-            ),
-        );
+                        "Stream-only tidak tersedia untuk lagu BYO R2 (pilih Private atau Public download)."
+                    }),
+            )
+        })
+        .when(app.vault_confirm_public_download, |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(p.error.opacity(0.10))
+                    .border_1()
+                    .border_color(p.error.opacity(0.45))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.ink)
+                            .child(if en {
+                                "This will expose the selected file(s) publicly and allow anyone to download the original audio. Continue?"
+                            } else {
+                                "File terpilih akan terbuka untuk publik dan siapa pun dapat mengunduh file aslinya. Lanjutkan?"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                secondary_btn(
+                                    "ve-cancel-pub-dl",
+                                    if en { "Cancel" } else { "Batal" },
+                                    false,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault_confirm_public_download = false;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                primary_btn(
+                                    "ve-confirm-pub-dl",
+                                    if en {
+                                        "Yes, publish for download"
+                                    } else {
+                                        "Ya, buka untuk publik"
+                                    },
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_vault_public_download();
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            )
+        })
+        .when(!app.vault_confirm_public_download, |el| {
+            el.child(
+                div().pt(px(2.0)).child(
+                    secondary_btn(
+                        "ve-apply-vis",
+                        if en {
+                            "Apply visibility"
+                        } else {
+                            "Terapkan visibilitas"
+                        },
+                        false,
+                        p,
+                        neu,
+                    )
+                    .when(sel_count == 0, |el| el.opacity(0.55))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.apply_vault_visibility_selected();
+                        cx.notify();
+                    })),
+                ),
+            )
+        });
 
     let meta_card = recessed_box(p, neu)
         .w_full()

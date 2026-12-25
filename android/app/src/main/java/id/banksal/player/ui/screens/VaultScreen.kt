@@ -162,6 +162,7 @@ fun VaultScreen(
     var expandedArtists by remember { mutableStateOf(setOf<String>()) }
     var expandedAlbums by remember { mutableStateOf(setOf<String>()) }
     var showVisibilityDialog by remember { mutableStateOf(false) }
+    var pendingPublicDownloadTracks by remember { mutableStateOf<List<PlayerTrack>?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var editTrack by remember { mutableStateOf<PlayerTrack?>(null) }
 
@@ -641,6 +642,14 @@ fun VaultScreen(
     }
 
     if (showVisibilityDialog) {
+        val hasByoSelection = selectedTracks.any { !it.storageId.isNullOrBlank() }
+        val options = buildList {
+            add(Triple("private", str.vaultVisibilityPrivate, Icons.Rounded.Lock))
+            if (!hasByoSelection) {
+                add(Triple("public_stream", str.vaultVisibilityPublicStream, Icons.Rounded.Public))
+            }
+            add(Triple("public_download", str.vaultVisibilityPublicDownload, Icons.Rounded.Download))
+        }
         AlertDialog(
             onDismissRequest = { showVisibilityDialog = false },
             containerColor = c.surface,
@@ -654,11 +663,7 @@ fun VaultScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        Triple("private", str.vaultVisibilityPrivate, Icons.Rounded.Lock),
-                        Triple("public_stream", str.vaultVisibilityPublicStream, Icons.Rounded.Public),
-                        Triple("public_download", str.vaultVisibilityPublicDownload, Icons.Rounded.Download),
-                    ).forEach { (key, label, ic) ->
+                    options.forEach { (key, label, ic) ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = c.base,
@@ -667,9 +672,13 @@ fun VaultScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     showVisibilityDialog = false
-                                    val target = selectedTracks
-                                    selectedIds = emptySet()
-                                    onUpdateVaultVisibility(target, key)
+                                    if (key == "public_download") {
+                                        pendingPublicDownloadTracks = selectedTracks
+                                    } else {
+                                        val target = selectedTracks
+                                        selectedIds = emptySet()
+                                        onUpdateVaultVisibility(target, key)
+                                    }
                                 },
                         ) {
                             Row(
@@ -682,10 +691,58 @@ fun VaultScreen(
                             }
                         }
                     }
+                    if (hasByoSelection) {
+                        Text(
+                            text = str.vaultByoStreamOnlyNote,
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showVisibilityDialog = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+
+    pendingPublicDownloadTracks?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { pendingPublicDownloadTracks = null },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = str.vaultPublicDownloadConfirmTitle,
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = str.vaultPublicDownloadConfirmBody(targets.size),
+                    color = c.soft,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingPublicDownloadTracks = null
+                        selectedIds = emptySet()
+                        onUpdateVaultVisibility(targets, "public_download")
+                    },
+                ) {
+                    Text(str.vaultPublicDownloadConfirmBtn, color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPublicDownloadTracks = null }) {
                     Text(str.cancelBtn, color = c.soft)
                 }
             },

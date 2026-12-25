@@ -556,6 +556,7 @@ pub struct BanksalApp {
     pub vault_edit_artist: String,
     pub vault_edit_album: String,
     pub vault_edit_vis: String,
+    pub vault_confirm_public_download: bool,
     pub vault_upload_path: String,
     pub upload_selected_paths: Vec<PathBuf>,
     pub upload_progress: Option<UploadProgress>,
@@ -975,6 +976,7 @@ impl BanksalApp {
             vault_edit_artist: String::new(),
             vault_edit_album: String::new(),
             vault_edit_vis: "private".to_string(),
+            vault_confirm_public_download: false,
             vault_upload_path: String::new(),
             upload_selected_paths: Vec::new(),
             upload_progress: None,
@@ -4500,6 +4502,23 @@ impl BanksalApp {
                 };
             }
         }
+        self.vault_confirm_public_download = false;
+    }
+
+    pub fn vault_selected_has_byo(&self) -> bool {
+        self.vault_tracks.iter().any(|t| {
+            self.vault_selected.contains(&t.id)
+                && t.storage_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+        })
+    }
+
+    pub fn confirm_vault_public_download(&mut self) {
+        let ids: Vec<String> = self.vault_selected.iter().cloned().collect();
+        self.vault_confirm_public_download = false;
+        if ids.is_empty() {
+            return;
+        }
+        self.set_vault_visibility(ids, "public_download");
     }
 
     pub fn apply_vault_visibility_selected(&mut self) {
@@ -4522,6 +4541,20 @@ impl BanksalApp {
             });
             return;
         }
+        if vis == "public_stream" && self.vault_selected_has_byo() {
+            self.vault_edit_vis = "private".into();
+            self.show_toast(if en {
+                "BYO R2 tracks only support Private or Public download."
+            } else {
+                "Lagu BYO R2 hanya mendukung Private atau Public download."
+            });
+            return;
+        }
+        if vis == "public_download" {
+            self.vault_confirm_public_download = true;
+            return;
+        }
+        self.vault_confirm_public_download = false;
         self.set_vault_visibility(ids, &vis);
     }
 
