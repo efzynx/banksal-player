@@ -1,4 +1,3 @@
-pub mod admin;
 pub mod billing;
 pub mod browse;
 pub mod collections;

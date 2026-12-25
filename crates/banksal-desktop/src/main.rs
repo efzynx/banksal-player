@@ -89,7 +89,6 @@ impl Render for BanksalApp {
             Route::Offline => views::offline::render_offline(self, &p, neu, cx),
             Route::Player => views::player::render_player(self, &p, neu, cx),
             Route::Settings => views::settings::render_settings(self, &p, neu, cx),
-            Route::Admin => views::admin::render_admin(self, &p, neu, cx),
             Route::Profile => views::profile::render_profile(self, &p, neu, cx),
             Route::Billing => views::billing::render_billing(self, &p, neu, cx),
             Route::Login => views::login::render_login(self, &p, neu, cx),
@@ -310,7 +309,6 @@ fn main() {
                             let ent = h.0.clone();
                             ent.update(cx, |this, _| {
                                 this.persist_playback_session();
-                                this.revoke_admin_token_sync_for_quit();
                                 this.audio.stop_and_release_sync();
                             });
                         }
