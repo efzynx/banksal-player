@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1230,10 +1231,23 @@ fun BillingDialog(
                                 "blocked_downgrade" -> str.billingDowngradeBlocked
                                 else -> "${str.billingChoosePlan} · ${plan.name}"
                             }
-                            val vaultLabel = if (plan.vaultUnlimited) {
-                                if (isEn) "Unlimited Vault Storage" else "Penyimpanan Vault Tanpa Batas"
-                            } else {
-                                if (isEn) "${plan.vaultQuotaGb} GB Vault Storage" else "Penyimpanan Vault ${plan.vaultQuotaGb} GB"
+                            val vaultOk = plan.vaultUnlimited || plan.vaultQuotaGb > 0
+                            val vaultLabel = when {
+                                plan.vaultUnlimited -> if (isEn) "Unlimited Vault Storage" else "Penyimpanan Vault Tanpa Batas"
+                                plan.vaultQuotaGb > 0 -> if (isEn) "${plan.vaultQuotaGb} GB Personal Vault" else "Vault Pribadi ${plan.vaultQuotaGb} GB"
+                                else -> if (isEn) "Server Vault Storage" else "Penyimpanan Vault Server"
+                            }
+                            val dlLabel = when {
+                                !plan.canDownload && plan.byoEnabled -> if (isEn) "Offline Download (streaming only)" else "Unduh Offline (khusus streaming)"
+                                isEn -> "Offline Download"
+                                else -> "Unduh Offline"
+                            }
+                            val stdDaily = plansPayload.standardDailyTracks
+                            val quotaRowLabel = when {
+                                plan.exemptStreamQuota -> if (isEn) "Unlimited Daily Streaming" else "Streaming Harian Tanpa Batas"
+                                stdDaily > 0 -> if (isEn) "$stdDaily Tracks / Day (Global Catalog)" else "$stdDaily Lagu / Hari (Katalog Global)"
+                                isEn -> "Unlimited Daily Streaming"
+                                else -> "Streaming Harian Tanpa Batas"
                             }
                             val borderColor = when {
                                 isCurrent -> c.vaultBorder
@@ -1292,7 +1306,14 @@ fun BillingDialog(
                                     }
 
                                     if (plan.description.isNotBlank()) {
-                                        Text(plan.description, color = c.soft, fontSize = 12.sp, lineHeight = 16.sp)
+                                        Text(
+                                            text = plan.description.trim(),
+                                            color = c.soft,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
 
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1330,27 +1351,19 @@ fun BillingDialog(
                                     HorizontalDivider(color = c.border)
 
                                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        PlanBenefitRow(true, vaultLabel, storageBadge)
+                                        PlanBenefitRow(vaultOk, vaultLabel, storageBadge)
                                         PlanBenefitRow(
                                             plan.canStream,
                                             if (isEn) "Catalog Streaming Access" else "Akses Streaming Katalog",
                                             null,
                                         )
-                                        PlanBenefitRow(
-                                            plan.canDownload,
-                                            if (isEn) "Offline Download" else "Unduh Offline",
-                                            if (plan.canDownload && prevPlan?.canDownload == false) (if (isEn) "NEW" else "BARU") else null,
-                                        )
+                                        PlanBenefitRow(plan.canDownload, dlLabel, null)
                                         PlanBenefitRow(
                                             plan.byoEnabled,
                                             if (isEn) "Bring Your Own R2 Storage" else "BYO R2 Storage Pribadi",
-                                            if (plan.byoEnabled && prevPlan?.byoEnabled == false) (if (isEn) "NEW" else "BARU") else null,
+                                            null,
                                         )
-                                        PlanBenefitRow(
-                                            plan.exemptStreamQuota,
-                                            if (isEn) "Unlimited Daily Stream Quota" else "Bebas Kuota Streaming Harian",
-                                            if (plan.exemptStreamQuota && prevPlan?.exemptStreamQuota == false) (if (isEn) "NEW" else "BARU") else null,
-                                        )
+                                        PlanBenefitRow(plan.exemptStreamQuota, quotaRowLabel, null)
                                     }
 
                                     Button(
@@ -1420,10 +1433,11 @@ fun BillingDialog(
                                         HorizontalDivider(color = c.border)
                                         PlanMatrixRow(
                                             label = if (isEn) "Vault" else "Vault",
-                                            cells = sortedPlans.mapIndexed { i, pl ->
+                                            cells = sortedPlans.map { pl ->
                                                 when {
                                                     pl.vaultUnlimited -> (if (isEn) "Unlimited" else "Tanpa batas") to true
-                                                    baseQuotaGb != null && i > 0 && pl.vaultQuotaGb > baseQuotaGb -> {
+                                                    pl.vaultQuotaGb <= 0 -> (if (pl.byoEnabled) "BYO" else "—") to pl.byoEnabled
+                                                    baseQuotaGb != null && pl.vaultQuotaGb > baseQuotaGb -> {
                                                         val r = pl.vaultQuotaGb.toDouble() / baseQuotaGb.toDouble()
                                                         val m = if (kotlin.math.abs(r - kotlin.math.round(r)) < 0.05) "${kotlin.math.round(r).toInt()}×" else String.format(Locale.US, "%.1f×", r)
                                                         "${pl.vaultQuotaGb} GB ($m)" to true
@@ -1443,8 +1457,12 @@ fun BillingDialog(
                                         PlanMatrixRow(
                                             label = if (isEn) "Quota" else "Kuota",
                                             cells = sortedPlans.map {
-                                                if (it.exemptStreamQuota) (if (isEn) "Unlimited" else "Tanpa batas") to true
-                                                else (if (isEn) "Standard" else "Standar") to false
+                                                val std = plansPayload.standardDailyTracks
+                                                when {
+                                                    it.exemptStreamQuota -> (if (isEn) "Unlimited" else "Tanpa batas") to true
+                                                    std > 0 -> (if (isEn) "$std / day" else "$std / hari") to false
+                                                    else -> (if (isEn) "Standard" else "Standar") to false
+                                                }
                                             },
                                         )
                                     }

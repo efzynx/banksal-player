@@ -943,6 +943,8 @@ pub struct BillingPlansResponse {
     #[serde(default)]
     pub donation_max_idr: i64,
     #[serde(default)]
+    pub standard_daily_tracks: i32,
+    #[serde(default)]
     pub plans: Vec<BillingPlan>,
 }
 

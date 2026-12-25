@@ -604,6 +604,7 @@ data class BillingPlansPayload(
     @SerialName("billing_enabled") val billingEnabled: Boolean = false,
     @SerialName("donation_min_idr") val donationMinIdr: Long = 10_000L,
     @SerialName("donation_max_idr") val donationMaxIdr: Long = 10_000_000L,
+    @SerialName("standard_daily_tracks") val standardDailyTracks: Int = 0,
     val plans: List<BillingPlan> = emptyList(),
 )
 
