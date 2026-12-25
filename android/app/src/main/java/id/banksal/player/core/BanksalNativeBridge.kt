@@ -91,7 +91,7 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeConsumeAuthExpiredAccount(): String
 
     @Volatile
-    var onSessionExpired: (() -> Unit)? = null
+    var onSessionExpired: ((String?) -> Unit)? = null
     @JvmStatic private external fun nativeGetProfile(): String
     @JvmStatic private external fun nativeUpdateProfile(displayName: String, bio: String, email: String): String
     @JvmStatic private external fun nativeSetResolvedLocale(isEnglish: Boolean): String
@@ -169,7 +169,7 @@ object BanksalNativeBridge {
                 Result.success(env.data)
             } else {
                 if (env.unauthorized) {
-                    onSessionExpired?.invoke()
+                    onSessionExpired?.invoke(env.accountId)
                 }
                 Result.failure(IllegalStateException(env.error ?: "Kesalahan Rust Core"))
             }

@@ -469,46 +469,59 @@ fn render_liner_overview(
     let playing = app.is_playing();
     let tick = app.tick_counter;
 
+    let is_period_ready = matches!(&app.stats_chart_state, StatsChartState::Ready(_));
     let period_stats = match &app.stats_chart_state {
         StatsChartState::Ready(st) => Some(st),
         _ => app.profile_stats.as_ref(),
     };
-    let period_lbl = match app.stats_period.as_str() {
-        "day" => {
-            if en {
-                "Today"
-            } else {
-                "Hari ini"
+    let period_lbl = if is_period_ready {
+        match app.stats_period.as_str() {
+            "day" => {
+                if en {
+                    "Today"
+                } else {
+                    "Hari ini"
+                }
+            }
+            "week" => {
+                if en {
+                    "Last 7 days"
+                } else {
+                    "7 hari terakhir"
+                }
+            }
+            "month" => {
+                if en {
+                    "Last 30 days"
+                } else {
+                    "30 hari terakhir"
+                }
+            }
+            "year" => {
+                if en {
+                    "Last 12 months"
+                } else {
+                    "12 bulan terakhir"
+                }
+            }
+            _ => {
+                if en {
+                    "Selected period"
+                } else {
+                    "Periode dipilih"
+                }
             }
         }
-        "week" => {
-            if en {
-                "Last 7 days"
-            } else {
-                "7 hari terakhir"
-            }
+    } else if app.profile_stats.is_some() {
+        if en {
+            "All time"
+        } else {
+            "Sepanjang waktu"
         }
-        "month" => {
-            if en {
-                "Last 30 days"
-            } else {
-                "30 hari terakhir"
-            }
-        }
-        "year" => {
-            if en {
-                "Last 12 months"
-            } else {
-                "12 bulan terakhir"
-            }
-        }
-        _ => {
-            if en {
-                "Selected period"
-            } else {
-                "Periode dipilih"
-            }
-        }
+    } else if en {
+        "Latest history"
+    } else {
+        "Riwayat terbaru"
     };
 
     let (total_plays, listen_mins, hires_pct, top_album) =

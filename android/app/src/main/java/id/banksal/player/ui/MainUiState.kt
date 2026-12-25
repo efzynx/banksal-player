@@ -116,7 +116,7 @@ data class MainUiState(
     val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
     val nowPlayingOpen: Boolean = false,
     val profileOpen: Boolean = false,
-    val profileStartVault: Boolean = false,
+    val vaultOpen: Boolean = false,
     val addAccountOpen: Boolean = false,
     val detailSheet: DetailSheetState? = null,
 

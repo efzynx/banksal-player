@@ -61,6 +61,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
@@ -131,6 +132,7 @@ import id.banksal.player.ui.screens.LoginScreen
 import id.banksal.player.ui.screens.NowPlayingSheet
 import id.banksal.player.ui.screens.OfflineScreen
 import id.banksal.player.ui.screens.ProfileScreen
+import id.banksal.player.ui.screens.VaultScreen
 import id.banksal.player.ui.screens.SettingsScreen
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalPlayerTheme
@@ -474,6 +476,7 @@ private fun BanksalRootApp(
         enabled = !state.addAccountOpen &&
             !state.nowPlayingOpen &&
             !state.profileOpen &&
+            !state.vaultOpen &&
             state.detailSheet == null &&
             !(state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT) &&
             state.settings.backgroundPlayback &&
@@ -486,12 +489,14 @@ private fun BanksalRootApp(
         enabled = state.addAccountOpen ||
             state.nowPlayingOpen ||
             state.profileOpen ||
+            state.vaultOpen ||
             state.detailSheet != null ||
             (state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT),
     ) {
         when {
             state.addAccountOpen -> vm.setAddAccountOpen(false)
             state.nowPlayingOpen -> vm.setNowPlayingOpen(false)
+            state.vaultOpen -> vm.setVaultOpen(false)
             state.profileOpen -> vm.setProfileOpen(false)
             state.detailSheet != null -> vm.closeDetailSheet()
             state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT ->
@@ -694,7 +699,7 @@ private fun BanksalRootApp(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (str.isIndonesian) "Kelola Profil & Vault" else "Manage Profile & Vault",
+                                        text = if (str.isIndonesian) "Kelola Profil" else "Manage Profile",
                                         color = c.accent,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
@@ -711,6 +716,28 @@ private fun BanksalRootApp(
                                 onClick = {
                                     profileMenuOpen = false
                                     vm.setProfileOpen(true)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = str.vaultStorageTitle,
+                                        color = c.vault,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudUpload,
+                                        contentDescription = null,
+                                        tint = c.vault,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                },
+                                onClick = {
+                                    profileMenuOpen = false
+                                    vm.openVaultManager()
                                 },
                             )
                             HorizontalDivider(color = c.border)
@@ -920,7 +947,7 @@ private fun BanksalRootApp(
                             )
                         },
                         onOpenOffline = { vm.setDockTab(DockTab.OFFLINE) },
-                        onOpenVault = { vm.openBrowseShortcut(scope = "personal", tab = BrowseTab.TRACKS) },
+                        onOpenVault = vm::openVaultManager,
                         onOpenLocal = { vm.openBrowseShortcut(scope = "local", tab = BrowseTab.TRACKS) },
                         onOpenPipelineSettings = {
                             vm.setDockTab(DockTab.SETTINGS)
@@ -1099,7 +1126,7 @@ private fun BanksalRootApp(
             )
         }
 
-        // ── Full-screen Profile, Listening Stats, Multi-Account & Vault Upload ─
+        // ── Full-screen Profile, Listening Stats & Multi-Account ────────────
         AnimatedVisibility(
             visible = state.profileOpen,
             enter = slideInVertically(tween(240)) { it / 4 } + fadeIn(tween(200)),
@@ -1109,13 +1136,7 @@ private fun BanksalRootApp(
                 state = state,
                 onClose = { vm.setProfileOpen(false) },
                 onRefresh = vm::refreshProfileData,
-                onPickVaultFiles = {
-                    vaultUploadPicker.launch(
-                        arrayOf("audio/flac", "audio/mp4", "audio/x-m4a", "audio/*", "application/octet-stream"),
-                    )
-                },
-                onDismissUpload = vm::dismissUploadTask,
-                onRetryUpload = vm::retryVaultUpload,
+                onOpenVault = vm::openVaultManager,
                 onSaveProfile = vm::saveProfile,
                 onUsernameDraftChanged = vm::onUsernameDraftChanged,
                 onChangeUsername = vm::changeUsername,
@@ -1137,10 +1158,6 @@ private fun BanksalRootApp(
                 },
                 onPickAvatar = { avatarPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
                 onDeleteAvatar = vm::deleteAvatar,
-                onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },
-                onUpdateVaultVisibility = vm::updateVaultVisibility,
-                onDeleteVaultTrack = { t -> vm.deleteVaultTrack(t, deleteFile = true) },
-                onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },
                 onPlayTracks = { list, idx ->
                     vm.playTracks(list, idx)
                     vm.setProfileOpen(false)
@@ -1151,7 +1168,33 @@ private fun BanksalRootApp(
                 onLogout = vm::logout,
                 onSelectStatsPeriod = vm::setStatsPeriod,
                 onSelectStatsMetric = vm::setStatsMetric,
-                onStartVaultConsumed = vm::consumeProfileStartVault,
+            )
+        }
+
+        // ── Standalone Full-screen Personal Vault Screen ────────────────────
+        AnimatedVisibility(
+            visible = state.vaultOpen,
+            enter = slideInVertically(tween(240)) { it / 4 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(180)),
+        ) {
+            VaultScreen(
+                state = state,
+                onClose = { vm.setVaultOpen(false) },
+                onRefresh = vm::refreshProfileData,
+                onPickVaultFiles = {
+                    vaultUploadPicker.launch(
+                        arrayOf("audio/flac", "audio/mp4", "audio/x-m4a", "audio/*", "application/octet-stream"),
+                    )
+                },
+                onDismissUpload = vm::dismissUploadTask,
+                onRetryUpload = vm::retryVaultUpload,
+                onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },
+                onUpdateVaultVisibility = vm::updateVaultVisibility,
+                onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },
+                onPlayTracks = { list, idx ->
+                    vm.playTracks(list, idx)
+                    vm.setVaultOpen(false)
+                },
             )
         }
 

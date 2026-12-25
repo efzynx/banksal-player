@@ -138,6 +138,8 @@ struct ApiEnvelope<T: Serialize> {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unauthorized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
 }
 
 fn ok_json<T: Serialize>(data: T) -> String {
@@ -146,6 +148,7 @@ fn ok_json<T: Serialize>(data: T) -> String {
         data: Some(data),
         error: None,
         unauthorized: false,
+        account_id: None,
     })
     .unwrap_or_else(|e| err_json(e.to_string()))
 }
@@ -156,16 +159,31 @@ fn err_json(msg: impl Into<String>) -> String {
         data: None,
         error: Some(msg.into()),
         unauthorized: false,
+        account_id: None,
     })
     .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
 }
 
 fn err_json_api(err: &banksal_core::ApiError, en: bool) -> String {
+    let unauthorized = err.is_session_expired();
+    let account_id = if unauthorized {
+        CORE.get().and_then(|c| {
+            let aid = current_account_id(c);
+            if aid.is_empty() {
+                None
+            } else {
+                Some(aid)
+            }
+        })
+    } else {
+        None
+    };
     serde_json::to_string(&ApiEnvelope::<()> {
         ok: false,
         data: None,
         error: Some(err.user_message(en)),
-        unauthorized: err.is_session_expired(),
+        unauthorized,
+        account_id,
     })
     .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
 }
@@ -1332,6 +1350,7 @@ pub fn op_load_album_detail(artist: &str, album: &str, scope: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let api_scope = if scope == "global" || scope == "personal" {
         scope
     } else {
@@ -1348,7 +1367,7 @@ pub fn op_load_album_detail(artist: &str, album: &str, scope: &str) -> String {
             core.store.apply_track_meta_overrides(&mut d.tracks);
             ok_json(d.tracks)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -1360,6 +1379,7 @@ pub fn op_load_artist_tracks(artist: &str, scope: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let api_scope = if scope == "global" || scope == "personal" {
         scope
     } else {
@@ -1380,7 +1400,7 @@ pub fn op_load_artist_tracks(artist: &str, scope: &str) -> String {
             });
             ok_json(p.tracks)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2273,6 +2293,7 @@ pub fn op_toggle_favorite(track_id: &str, favorite: bool) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.set_favorite(track_id, favorite)) {
         Ok(_) => {
             let mut pb = core.playback.lock().unwrap();
@@ -2283,7 +2304,7 @@ pub fn op_toggle_favorite(track_id: &str, favorite: bool) -> String {
             }
             ok_json(favorite)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2409,12 +2430,13 @@ pub fn op_get_playlist(id: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.get_playlist(id)) {
         Ok(detail) => ok_json(PlaylistDetailResponse {
             playlist: detail.playlist,
             tracks: detail.tracks,
         }),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2426,12 +2448,13 @@ pub fn op_create_playlist(name: &str, description: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     if name.trim().is_empty() {
         return err_json("Nama playlist tidak boleh kosong");
     }
     match core.rt.block_on(cli.create_playlist(name, description)) {
         Ok(pl) => ok_json(pl),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2443,9 +2466,10 @@ pub fn op_delete_playlist(id: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.delete_playlist(id)) {
         Ok(()) => ok_json(true),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2457,9 +2481,10 @@ pub fn op_add_track_to_playlist(playlist_id: &str, track_id: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.add_track_to_playlist(playlist_id, track_id)) {
         Ok(()) => ok_json(true),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2471,6 +2496,7 @@ pub fn op_remove_track_from_playlist(playlist_id: &str, position: i32) -> String
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     if position < 0 {
         return err_json("Posisi lagu tidak valid");
     }
@@ -2479,7 +2505,7 @@ pub fn op_remove_track_from_playlist(playlist_id: &str, position: i32) -> String
         .block_on(cli.remove_track_from_playlist(playlist_id, position as usize))
     {
         Ok(()) => ok_json(true),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2591,12 +2617,13 @@ pub fn op_update_profile(display_name: &str, bio: &str, email: &str) -> String {
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let display = display_name.trim();
     let bio = bio.trim();
     let email = email.trim();
     match core.rt.block_on(cli.update_me_profile(Some(display), Some(bio), Some(email))) {
         Ok(user) => ok_json(user),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2951,6 +2978,7 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
     let Some((cli, acct_id)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let ids = match parse_track_ids(track_ids_json) {
         Ok(v) => v,
         Err(e) => return err_json(e),
@@ -2963,7 +2991,7 @@ pub fn op_delete_vault_tracks(track_ids_json: &str, delete_file: bool) -> String
             }
             ok_json(resp)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -2975,6 +3003,7 @@ pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> Str
     let Some(cli) = core.client.lock().unwrap().clone() else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let ids = match parse_track_ids(track_ids_json) {
         Ok(v) => v,
         Err(e) => return err_json(e),
@@ -2985,7 +3014,7 @@ pub fn op_update_vault_visibility(track_ids_json: &str, visibility: &str) -> Str
     }
     match core.rt.block_on(cli.update_vault_visibility(&ids, &vis)) {
         Ok(resp) => ok_json(resp),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -3040,10 +3069,11 @@ pub fn op_get_profile_stats() -> String {
     };
     let en = core_is_english(&core);
     // Gunakan endpoint agregasi SQL penuh (/api/v1/me/stats) bila server sudah mendukungnya.
+    // Hanya Ok(None) (HTTP 404/405 dari server lama) yang boleh jatuh ke fallback list_history.
     match core.rt.block_on(cli.get_me_stats(10)) {
         Ok(Some(stats)) => return ok_json(stats),
-        Err(e) if e.is_session_expired() => return err_json_api(&e, en),
-        _ => {}
+        Ok(None) => {}
+        Err(e) => return err_json_api(&e, en),
     }
     let items = match core.rt.block_on(cli.list_history(500)) {
         Ok(resp) => resp.history,
@@ -4741,9 +4771,10 @@ pub fn op_billing_subscription() -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_subscription()) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4755,13 +4786,14 @@ pub fn op_billing_checkout(req_json: &str) -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let input: banksal_core::BillingCheckoutInput = match serde_json::from_str(req_json) {
         Ok(v) => v,
         Err(e) => return err_json(format!("Payload checkout tidak valid: {e}")),
     };
     match core.rt.block_on(cli.billing_checkout(&input)) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4773,9 +4805,10 @@ pub fn op_billing_orders() -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_orders()) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4787,9 +4820,10 @@ pub fn op_billing_order(order_id: &str) -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_order(order_id.trim())) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4801,12 +4835,13 @@ pub fn op_billing_confirm(order_id: &str, payer_note: &str) -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core
         .rt
         .block_on(cli.billing_confirm(order_id.trim(), payer_note))
     {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4818,9 +4853,10 @@ pub fn op_billing_cancel(order_id: &str) -> String {
     let Some((cli, _)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     match core.rt.block_on(cli.billing_cancel(order_id.trim())) {
         Ok(v) => ok_json(v),
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4848,6 +4884,7 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
     let Some((cli, acct_id)) = session_snapshot(&core) else {
         return err_json("Belum login");
     };
+    let en = core_is_english(&core);
     let id = track_id.trim().to_string();
     if id.is_empty() {
         return err_json("ID lagu kosong");
@@ -4858,7 +4895,7 @@ pub fn op_delete_vault_track(track_id: &str, delete_file: bool) -> String {
             let _ = core.store.delete_track_meta_override(&id);
             ok_json(resp)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => err_json_api(&e, en),
     }
 }
 

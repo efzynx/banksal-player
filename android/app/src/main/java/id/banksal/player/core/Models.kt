@@ -9,6 +9,7 @@ data class ApiEnvelope<T>(
     val data: T? = null,
     val error: String? = null,
     val unauthorized: Boolean = false,
+    @SerialName("account_id") val accountId: String? = null,
 )
 
 @Serializable

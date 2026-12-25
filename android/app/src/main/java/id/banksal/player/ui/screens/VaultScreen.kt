@@ -1,0 +1,952 @@
+package id.banksal.player.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import id.banksal.player.core.PlayerTrack
+import id.banksal.player.core.formatBytes
+import id.banksal.player.core.formatBytesPrecise
+import id.banksal.player.ui.MainUiState
+import id.banksal.player.ui.UploadStage
+import id.banksal.player.ui.VaultUploadTask
+import id.banksal.player.ui.components.BanksalCard
+import id.banksal.player.ui.components.BanksalMeterBar
+import id.banksal.player.ui.components.RoundIconButton
+import id.banksal.player.ui.components.VaultMetadataEditDialog
+import id.banksal.player.ui.components.tierDisplayLabel
+import id.banksal.player.ui.theme.BanksalStrings
+import id.banksal.player.ui.theme.BanksalTheme
+
+private data class VaultAlbumGroup(
+    val album: String,
+    val tracks: List<PlayerTrack>,
+)
+
+private data class VaultArtistGroup(
+    val artist: String,
+    val albums: List<VaultAlbumGroup>,
+    val tracks: List<PlayerTrack>,
+)
+
+private fun groupVaultTracks(
+    tracks: List<PlayerTrack>,
+    unknownArtist: String,
+    noAlbum: String,
+): List<VaultArtistGroup> {
+    val byArtist = LinkedHashMap<String, LinkedHashMap<String, MutableList<PlayerTrack>>>()
+    tracks.forEach { t ->
+        val artist = t.artist.ifBlank { unknownArtist }
+        val album = t.album.ifBlank { noAlbum }
+        byArtist.getOrPut(artist) { LinkedHashMap() }
+            .getOrPut(album) { mutableListOf() }
+            .add(t)
+    }
+    return byArtist.map { (artist, albums) ->
+        val albumGroups = albums.map { (album, list) -> VaultAlbumGroup(album, list) }
+        VaultArtistGroup(artist, albumGroups, albumGroups.flatMap { it.tracks })
+    }
+}
+
+private fun visibilityShortLabel(visibility: String, str: BanksalStrings): String = when (visibility) {
+    "public_stream" -> str.vaultVisibilityPublicStreamShort
+    "public_download" -> str.vaultVisibilityPublicDownloadShort
+    else -> str.vaultVisibilityPrivateShort
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun VaultScreen(
+    state: MainUiState,
+    onClose: () -> Unit,
+    onRefresh: () -> Unit,
+    onPickVaultFiles: () -> Unit,
+    onDismissUpload: (String) -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onDeleteVaultTracks: (List<PlayerTrack>) -> Unit,
+    onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit,
+    onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit,
+    onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
+    val isEn = !str.isIndonesian
+    val quota = state.vaultQuota
+    val tracks = state.vaultTracks
+    val isQuotaUnlimited = quota.quotaUnlimited || state.profileUser?.role.equals("owner", ignoreCase = true)
+    val quotaRatio = if (!isQuotaUnlimited && quota.quotaBytes > 0L) {
+        (quota.usedBytes.toFloat() / quota.quotaBytes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val unknownArtist = if (isEn) "Unknown Artist" else "Artis Tidak Dikenal"
+    val groups = remember(tracks, isEn) {
+        groupVaultTracks(tracks, unknownArtist, str.singleNoAlbumLabel)
+    }
+
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var expandedArtists by remember { mutableStateOf(setOf<String>()) }
+    var expandedAlbums by remember { mutableStateOf(setOf<String>()) }
+    var showVisibilityDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var editTrack by remember { mutableStateOf<PlayerTrack?>(null) }
+
+    LaunchedEffect(tracks) {
+        val validIds = tracks.mapTo(HashSet()) { it.id }
+        selectedIds = selectedIds.intersect(validIds)
+    }
+
+    val selectedTracks = remember(tracks, selectedIds) { tracks.filter { it.id in selectedIds } }
+    val allSelected = tracks.isNotEmpty() && selectedIds.size == tracks.size
+    val selectionMode = selectedIds.isNotEmpty()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // Compact Top Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RoundIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = str.backDesc,
+                    onClick = {
+                        if (selectionMode) selectedIds = emptySet() else onClose()
+                    },
+                    size = 38.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = str.vaultStorageTitle,
+                        color = c.ink,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${tierDisplayLabel(state.userTier, str, quota.tierName)} · ${str.vaultTrackCount(tracks.size)}",
+                        color = c.soft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+                RoundIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = str.refreshDesc,
+                    onClick = onRefresh,
+                    size = 36.dp,
+                )
+                Button(
+                    onClick = onPickVaultFiles,
+                    enabled = !state.vaultBulkBusy,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.primary,
+                        contentColor = c.onPrimary,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (isEn) "Upload" else "Unggah",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = if (selectionMode) 96.dp else 28.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "vault_quota_compact") {
+                    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BanksalMeterBar(
+                                label = if (isEn) "Vault Usage" else "Pemakaian Vault",
+                                valueText = if (isQuotaUnlimited) {
+                                    "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
+                                } else if (quota.quotaBytes > 0L) {
+                                    "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
+                                } else {
+                                    formatBytesPrecise(quota.usedBytes)
+                                },
+                                ratio = if (isQuotaUnlimited) 0f else quotaRatio,
+                                fillColor = c.vault,
+                            )
+                            if (tracks.isNotEmpty() && !selectionMode) {
+                                Text(
+                                    text = if (isEn) "Long-press a track or folder to select." else "Tekan lama lagu atau folder untuk memilih.",
+                                    color = c.placeholder,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.vaultUploads.isNotEmpty()) {
+                    item(key = "vault_uploads_list") {
+                        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = str.uploadQueueTitle,
+                                    color = c.ink,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                state.vaultUploads.forEach { task ->
+                                    VaultUploadProgressRow(
+                                        task = task,
+                                        isEnglish = isEn,
+                                        onDismiss = { onDismissUpload(task.id) },
+                                        onRetry = { onRetryUpload(task.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (tracks.isEmpty()) {
+                    item(key = "vault_empty") {
+                        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 18.dp) {
+                            Text(
+                                text = str.vaultEmptyState,
+                                color = c.soft,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    groups.forEach { artistGroup ->
+                        val artistExpanded = artistGroup.artist in expandedArtists
+                        val artistIds = artistGroup.tracks.map { it.id }
+                        val artistAllSelected = artistIds.isNotEmpty() && artistIds.all { it in selectedIds }
+                        val singleAlbum = artistGroup.albums.singleOrNull()
+                        val artistSummary = if (singleAlbum != null) {
+                            val albumPrefix = singleAlbum.album.takeIf {
+                                !it.equals(artistGroup.artist, ignoreCase = true)
+                            }
+                            if (albumPrefix != null) {
+                                "$albumPrefix · ${str.vaultTrackCount(artistGroup.tracks.size)}"
+                            } else {
+                                str.vaultTrackCount(artistGroup.tracks.size)
+                            }
+                        } else {
+                            str.vaultFolderSummary(artistGroup.albums.size, artistGroup.tracks.size)
+                        }
+                        item(key = "vault_artist_${artistGroup.artist}") {
+                            VaultGroupHeaderRow(
+                                label = artistGroup.artist,
+                                summary = artistSummary,
+                                expanded = artistExpanded,
+                                checked = artistAllSelected,
+                                selectionMode = selectionMode,
+                                enabled = !state.vaultBulkBusy,
+                                indent = 0.dp,
+                                primary = true,
+                                tint = c.accent,
+                                onToggleCheck = {
+                                    selectedIds = if (artistAllSelected) {
+                                        selectedIds - artistIds.toSet()
+                                    } else {
+                                        selectedIds + artistIds
+                                    }
+                                },
+                                onToggleExpand = {
+                                    if (selectionMode) {
+                                        selectedIds = if (artistAllSelected) {
+                                            selectedIds - artistIds.toSet()
+                                        } else {
+                                            selectedIds + artistIds
+                                        }
+                                    } else {
+                                        expandedArtists = if (artistExpanded) {
+                                            expandedArtists - artistGroup.artist
+                                        } else {
+                                            expandedArtists + artistGroup.artist
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (artistExpanded) {
+                            val showAlbumHeaders = artistGroup.albums.size > 1
+                            artistGroup.albums.forEach { albumGroup ->
+                                val albumKey = "${artistGroup.artist}\u0000${albumGroup.album}"
+                                val albumExpanded = !showAlbumHeaders || albumKey in expandedAlbums
+                                val albumIds = albumGroup.tracks.map { it.id }
+                                val albumAllSelected = albumIds.isNotEmpty() && albumIds.all { it in selectedIds }
+                                if (showAlbumHeaders) {
+                                    item(key = "vault_album_$albumKey") {
+                                        VaultGroupHeaderRow(
+                                            label = albumGroup.album,
+                                            summary = str.vaultTrackCount(albumGroup.tracks.size),
+                                            expanded = albumExpanded,
+                                            checked = albumAllSelected,
+                                            selectionMode = selectionMode,
+                                            enabled = !state.vaultBulkBusy,
+                                            indent = 14.dp,
+                                            primary = false,
+                                            tint = c.vault,
+                                            onToggleCheck = {
+                                                selectedIds = if (albumAllSelected) {
+                                                    selectedIds - albumIds.toSet()
+                                                } else {
+                                                    selectedIds + albumIds
+                                                }
+                                            },
+                                            onToggleExpand = {
+                                                if (selectionMode) {
+                                                    selectedIds = if (albumAllSelected) {
+                                                        selectedIds - albumIds.toSet()
+                                                    } else {
+                                                        selectedIds + albumIds
+                                                    }
+                                                } else {
+                                                    expandedAlbums = if (albumExpanded) {
+                                                        expandedAlbums - albumKey
+                                                    } else {
+                                                        expandedAlbums + albumKey
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                                if (albumExpanded) {
+                                    val trackIndent = if (showAlbumHeaders) 26.dp else 10.dp
+                                    items(albumGroup.tracks, key = { "vault_track_${it.id}" }) { track ->
+                                        val checked = track.id in selectedIds
+                                        val trkIdx = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                        VaultTrackManagerRow(
+                                            track = track,
+                                            checked = checked,
+                                            selectionMode = selectionMode,
+                                            str = str,
+                                            indent = trackIndent,
+                                            onToggleSelect = {
+                                                selectedIds = if (checked) selectedIds - track.id else selectedIds + track.id
+                                            },
+                                            onPlay = {
+                                                onPlayTracks(tracks, trkIdx)
+                                            },
+                                            onEdit = { editTrack = track },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact Floating Action Bar (1 slim row, 3 actions: All · Visibility · Delete)
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = c.surface,
+                shadowElevation = 14.dp,
+                border = BorderStroke(1.dp, c.accentBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = { selectedIds = emptySet() },
+                        enabled = !state.vaultBulkBusy,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = str.vaultClearSelection, tint = c.soft, modifier = Modifier.size(19.dp))
+                    }
+                    Text(
+                        text = "${selectedIds.size}",
+                        color = c.accent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.vaultBulkBusy) {
+                        CircularProgressIndicator(
+                            color = c.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        IconButton(
+                            onClick = {
+                                selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SelectAll,
+                                contentDescription = str.vaultSelectAll,
+                                tint = if (allSelected) c.accent else c.ink,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showVisibilityDialog = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = str.vaultVisibilityLabel,
+                                tint = c.vault,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = str.vaultDeleteSelectedBtn,
+                                tint = c.error,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showVisibilityDialog) {
+        AlertDialog(
+            onDismissRequest = { showVisibilityDialog = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = "${str.vaultVisibilityLabel} (${selectedTracks.size})",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        Triple("private", str.vaultVisibilityPrivate, Icons.Rounded.Lock),
+                        Triple("public_stream", str.vaultVisibilityPublicStream, Icons.Rounded.Public),
+                        Triple("public_download", str.vaultVisibilityPublicDownload, Icons.Rounded.Download),
+                    ).forEach { (key, label, ic) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = c.base,
+                            border = BorderStroke(1.dp, c.borderSolid),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showVisibilityDialog = false
+                                    val target = selectedTracks
+                                    selectedIds = emptySet()
+                                    onUpdateVaultVisibility(target, key)
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(ic, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                                Text(label, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVisibilityDialog = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = str.vaultDeleteConfirmTitle,
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Text(
+                    text = str.vaultDeleteConfirmBody(selectedTracks.size),
+                    color = c.soft,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        val target = selectedTracks
+                        selectedIds = emptySet()
+                        onDeleteVaultTracks(target)
+                    },
+                ) {
+                    Text(str.vaultDeleteConfirmBtn, color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+
+    val pendingEdit = editTrack
+    if (pendingEdit != null) {
+        VaultMetadataEditDialog(
+            track = pendingEdit,
+            isEnglish = isEn,
+            onDismiss = { editTrack = null },
+            onSave = { title, artist, album, trackNo ->
+                editTrack = null
+                onEditVaultMetadata(pendingEdit, title, artist, album, trackNo)
+            },
+        )
+    }
+}
+
+@Composable
+private fun VaultSelectionBox(
+    checked: Boolean,
+    enabled: Boolean,
+    tint: Color,
+    onToggle: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(17.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(if (checked) tint else Color.Transparent)
+                .border(1.5.dp, if (checked) tint else c.soft, RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = c.onPrimary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VaultGroupHeaderRow(
+    label: String,
+    summary: String,
+    expanded: Boolean,
+    checked: Boolean,
+    selectionMode: Boolean,
+    enabled: Boolean,
+    indent: Dp,
+    primary: Boolean,
+    tint: Color,
+    onToggleCheck: () -> Unit,
+    onToggleExpand: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (checked) c.accentSoft else if (primary) c.base else Color.Transparent)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onToggleExpand,
+                onLongClick = onToggleCheck,
+            )
+            .padding(horizontal = if (primary) 8.dp else 4.dp, vertical = if (primary) 6.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (selectionMode || checked) {
+            VaultSelectionBox(
+                checked = checked,
+                enabled = enabled,
+                tint = tint,
+                onToggle = onToggleCheck,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier
+                .size(if (primary) 18.dp else 16.dp)
+                .rotate(if (expanded) 90f else 0f),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = c.ink,
+                fontSize = if (primary) 13.5.sp else 12.5.sp,
+                fontWeight = if (primary) FontWeight.ExtraBold else FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = summary,
+                color = c.soft,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VaultTrackManagerRow(
+    track: PlayerTrack,
+    checked: Boolean,
+    selectionMode: Boolean,
+    str: BanksalStrings,
+    indent: Dp,
+    onToggleSelect: () -> Unit,
+    onPlay: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val vis = visibilityShortLabel(track.visibility, str)
+    val (badgeBg, badgeFg) = when (track.visibility) {
+        "public_stream" -> c.accentSoft to c.accent
+        "public_download" -> c.vaultSoft to c.vault
+        else -> c.lowest to c.soft
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (checked) c.accentSoft else Color.Transparent)
+            .combinedClickable(
+                onClick = if (selectionMode) onToggleSelect else onPlay,
+                onLongClick = onToggleSelect,
+            )
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (selectionMode || checked) {
+            VaultSelectionBox(
+                checked = checked,
+                enabled = true,
+                tint = c.accent,
+                onToggle = onToggleSelect,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = track.title,
+                color = c.ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${track.artist.ifBlank { "—" }} · ${if (track.sizeBytes > 0L) formatBytes(track.sizeBytes) else track.shortSpec}",
+                    color = c.soft,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = vis,
+                        color = badgeFg,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (!selectionMode) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = str.editMetadataBtn,
+                    tint = c.soft,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VaultUploadProgressRow(
+    task: VaultUploadTask,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    val c = BanksalTheme.colors
+    val frac = task.progressFraction
+    val pct = frac?.let { (it * 100f).toInt().coerceIn(0, 100) }
+    val statusText = when (task.stage) {
+        UploadStage.QUEUED -> if (isEnglish) "Queued..." else "Menunggu antrean..."
+        UploadStage.PREPARING -> if (isEnglish) "Reading file..." else "Menyiapkan berkas..."
+        UploadStage.UPLOADING -> buildString {
+            if (pct != null && task.totalBytes > 0L) {
+                append("$pct% · ${formatBytesPrecise(task.uploadedBytes)} / ${formatBytesPrecise(task.totalBytes)}")
+            } else {
+                append(if (isEnglish) "Uploading..." else "Mengunggah...")
+            }
+            if (task.bytesPerSec > 1024L) {
+                append(" · ${formatBytesPrecise(task.bytesPerSec)}/s")
+            }
+        }
+        UploadStage.PROCESSING -> if (isEnglish) "Indexing lossless metadata..." else "Memproses & mengindeks di server..."
+        UploadStage.DONE -> if (isEnglish) "Uploaded to Vault" else "Tersimpan di Vault"
+        UploadStage.FAILED -> task.errorMessage ?: if (isEnglish) "Upload failed" else "Gagal mengunggah"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.base)
+            .border(
+                width = 1.dp,
+                color = when (task.stage) {
+                    UploadStage.FAILED -> c.error.copy(alpha = 0.5f)
+                    UploadStage.DONE -> c.vaultBorder
+                    else -> c.border
+                },
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = task.filename,
+                    color = c.ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statusText,
+                    color = when (task.stage) {
+                        UploadStage.FAILED -> c.error
+                        UploadStage.DONE -> c.vault
+                        UploadStage.PROCESSING -> c.accent
+                        else -> c.soft
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (task.stage == UploadStage.FAILED && task.localPath.isNotBlank()) {
+                IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = if (isEnglish) "Retry upload" else "Ulangi unggah",
+                        tint = c.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (task.stage == UploadStage.DONE || task.stage == UploadStage.FAILED) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = if (isEnglish) "Dismiss" else "Tutup",
+                        tint = c.soft,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        if (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PROCESSING || task.stage == UploadStage.PREPARING) {
+            if (frac != null && task.stage == UploadStage.UPLOADING) {
+                LinearProgressIndicator(
+                    progress = { frac },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = c.vault,
+                    trackColor = c.lowest,
+                    strokeCap = StrokeCap.Round,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = if (task.stage == UploadStage.PROCESSING) c.accent else c.vault,
+                    trackColor = c.lowest,
+                    strokeCap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}

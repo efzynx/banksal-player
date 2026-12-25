@@ -2080,13 +2080,27 @@ impl BanksalApp {
     }
 
     pub fn set_crash_report_enabled(&mut self, enabled: bool) {
-        self.crash_enabled = enabled;
-        crate::crash::set_enabled(enabled);
+        let en = self.is_english();
+        match crate::crash::set_enabled(enabled) {
+            Ok(()) => self.crash_enabled = enabled,
+            Err(e) => self.show_toast(if en {
+                format!("Failed to update crash report setting: {e}")
+            } else {
+                format!("Gagal menyimpan setelan laporan crash: {e}")
+            }),
+        }
     }
 
     pub fn clear_crash_log(&mut self) {
-        crate::crash::clear();
-        self.crash_last_log = None;
+        let en = self.is_english();
+        match crate::crash::clear() {
+            Ok(()) => self.crash_last_log = None,
+            Err(e) => self.show_toast(if en {
+                format!("Failed to clear crash log: {e}")
+            } else {
+                format!("Gagal menghapus log crash: {e}")
+            }),
+        }
     }
 
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -5795,16 +5809,27 @@ impl BanksalApp {
         } else {
             format!("{} — {} ({})", track.title, track.artist, track.album)
         };
-        let text = match web_share_track_url(&self.server_url, &track.id) {
-            Some(url) => format!("{header}\n{url}\nPlayed with BANKSAL Player"),
-            None => format!("{header}\nPlayed with BANKSAL Player"),
+        let is_shareable = is_shareable_web_track(track);
+        let text = if is_shareable {
+            match web_share_track_url(&self.server_url, &track.id) {
+                Some(url) => format!("{header}\n{url}\nPlayed with BANKSAL Player"),
+                None => format!("{header}\nPlayed with BANKSAL Player"),
+            }
+        } else {
+            format!("{header}\nPlayed with BANKSAL Player")
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         let en = self.is_english();
-        self.show_toast(if en {
-            "Track link copied to clipboard."
+        self.show_toast(if is_shareable {
+            if en {
+                "Track link copied to clipboard."
+            } else {
+                "Tautan lagu disalin ke papan klip."
+            }
+        } else if en {
+            "Track info copied (private/local track has no public link)."
         } else {
-            "Tautan lagu disalin ke papan klip."
+            "Info lagu disalin (lagu privat/lokal tanpa tautan publik)."
         });
     }
 
@@ -7205,8 +7230,12 @@ impl BanksalApp {
         self.rt.spawn(async move {
             let plans_res = cli.billing_plans().await;
             let channels_res = cli.billing_channels().await;
+            let sub_res = cli.billing_subscription().await;
+            let orders_res = cli.billing_orders().await;
             if plans_res.as_ref().err().is_some_and(|e| e.is_session_expired())
                 || channels_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || sub_res.as_ref().err().is_some_and(|e| e.is_session_expired())
+                || orders_res.as_ref().err().is_some_and(|e| e.is_session_expired())
             {
                 let _ = tx.send(BgEvent::SessionExpired {
                     gen: account_gen,
@@ -7218,8 +7247,8 @@ impl BanksalApp {
             let channels = channels_res
                 .map(|r| r.channels)
                 .map_err(|e| e.user_message(en));
-            let subscription = cli.billing_subscription().await.ok();
-            let orders = cli.billing_orders().await.unwrap_or_default();
+            let subscription = sub_res.ok();
+            let orders = orders_res.unwrap_or_default();
             let _ = tx.send(BgEvent::BillingLoaded {
                 gen,
                 account_id,
@@ -8447,9 +8476,25 @@ pub(crate) fn web_share_track_url(server_url: &str, track_id: &str) -> Option<St
     Some(format!("{origin}/player?track={encoded}"))
 }
 
+pub(crate) fn is_shareable_web_track(track: &PlayerTrack) -> bool {
+    let id = track.id.trim();
+    if id.is_empty() || id.starts_with("local::") {
+        return false;
+    }
+    if track.scope.eq_ignore_ascii_case("local") {
+        return false;
+    }
+    if track.scope.eq_ignore_ascii_case("personal") {
+        let vis = track.visibility.trim().to_ascii_lowercase();
+        return matches!(vis.as_str(), "public" | "public_stream" | "public_download");
+    }
+    true
+}
+
 #[cfg(test)]
 mod share_url_tests {
-    use super::{web_portal_origin, web_share_track_url};
+    use super::{is_shareable_web_track, web_portal_origin, web_share_track_url};
+    use banksal_core::PlayerTrack;
 
     #[test]
     fn builds_direct_share_url_matching_mobile() {
@@ -8469,6 +8514,19 @@ mod share_url_tests {
             web_share_track_url("https://api.banksal.my.id", "local::/tmp/a.flac"),
             None
         );
+
+        let mut trk = PlayerTrack {
+            id: "t1".into(),
+            scope: "personal".into(),
+            visibility: "private".into(),
+            ..Default::default()
+        };
+        assert!(!is_shareable_web_track(&trk));
+        trk.visibility = "public_stream".into();
+        assert!(is_shareable_web_track(&trk));
+        trk.scope = "global".into();
+        trk.visibility = String::new();
+        assert!(is_shareable_web_track(&trk));
     }
 }
 

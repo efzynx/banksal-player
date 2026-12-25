@@ -36,11 +36,12 @@ pub fn is_enabled() -> bool {
     on
 }
 
-pub fn set_enabled(enabled: bool) {
-    CRASH_ENABLED.store(enabled, Ordering::Relaxed);
+pub fn set_enabled(enabled: bool) -> std::io::Result<()> {
     let dir = crash_dir();
-    let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(flag_path(), if enabled { "1" } else { "0" });
+    fs::create_dir_all(&dir)?;
+    fs::write(flag_path(), if enabled { "1" } else { "0" })?;
+    CRASH_ENABLED.store(enabled, Ordering::Relaxed);
+    Ok(())
 }
 
 pub fn read_last_crash() -> Option<String> {
@@ -53,8 +54,12 @@ pub fn read_last_crash() -> Option<String> {
     }
 }
 
-pub fn clear() {
-    let _ = fs::remove_file(report_path());
+pub fn clear() -> std::io::Result<()> {
+    match fs::remove_file(report_path()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn install_panic_hook() {
