@@ -2321,6 +2321,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelUploadTask(taskId: String) {
         uploadAutoDismissJobs.remove(taskId)?.cancel()
         val target = _ui.value.vaultUploads.firstOrNull { it.id == taskId } ?: return
+        if (target.stage == UploadStage.PROCESSING) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Sedang memproses di server — tidak dapat dibatalkan."
+                    } else {
+                        "Finalizing on server — cannot cancel now."
+                    },
+                )
+            }
+            return
+        }
         if (target.stage == UploadStage.DONE || target.stage == UploadStage.FAILED || target.stage == UploadStage.CANCELLED) {
             dismissUploadTask(taskId)
             return
@@ -2350,10 +2362,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.stage == UploadStage.QUEUED ||
                 it.stage == UploadStage.PREPARING ||
                 it.stage == UploadStage.UPLOADING ||
-                it.stage == UploadStage.PAUSED ||
-                it.stage == UploadStage.PROCESSING
+                it.stage == UploadStage.PAUSED
         }
-        if (active.isEmpty()) return
+        val hasProcessing = _ui.value.vaultUploads.any { it.stage == UploadStage.PROCESSING }
+        if (active.isEmpty()) {
+            if (hasProcessing) {
+                _ui.update {
+                    it.copy(
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Berkas sedang diproses di server dan tetap diselesaikan."
+                        } else {
+                            "Finalizing file on server — cannot cancel now."
+                        },
+                    )
+                }
+            }
+            return
+        }
         val ids = active.mapTo(HashSet()) { it.id }
         cancelledUploadIds.addAll(ids)
         pausedUploadIds.clear()
@@ -2369,6 +2394,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (it.id in ids) {
                         it.copy(stage = UploadStage.CANCELLED, bytesPerSec = 0L, localPath = "", errorMessage = null)
                     } else it
+                },
+                statusMessage = if (hasProcessing) {
+                    if (uiStrings().isIndonesian) {
+                        "Antrean dibatalkan. Berkas yang sedang diproses tetap diselesaikan."
+                    } else {
+                        "Pending uploads cancelled. Finalizing file cannot be cancelled."
+                    }
+                } else {
+                    s.statusMessage
                 },
             )
         }
@@ -2524,14 +2558,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val tmpDir = File(app.cacheDir, "vault_upload_tmp").apply { mkdirs() }
             var successCount = 0
-            for ((taskId, uri, initialTask) in tasks) {
+            val workQueue = ArrayDeque(tasks)
+            while (workQueue.isNotEmpty()) {
+                val entry = workQueue.removeFirst()
+                val (taskId, uri, initialTask) = entry
                 if (accountGen.get() != startGen) break
                 if (taskId in cancelledUploadIds) {
                     cancelledUploadIds.remove(taskId)
                     pausedUploadIds.remove(taskId)
                     continue
                 }
-                while ((uploadsPausedAll || taskId in pausedUploadIds) && taskId !in cancelledUploadIds && accountGen.get() == startGen) {
+                val isPausedNow = uploadsPausedAll || taskId in pausedUploadIds
+                if (isPausedNow) {
+                    val hasRunnableAhead = !uploadsPausedAll && workQueue.any { (id, _, _) ->
+                        id !in pausedUploadIds && id !in cancelledUploadIds
+                    }
+                    if (hasRunnableAhead) {
+                        workQueue.addLast(entry)
+                        continue
+                    }
                     _ui.update { s ->
                         s.copy(
                             vaultUploads = s.vaultUploads.map {
@@ -2541,7 +2586,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             },
                         )
                     }
+                    workQueue.addLast(entry)
                     delay(120L)
+                    continue
                 }
                 if (accountGen.get() != startGen) break
                 if (taskId in cancelledUploadIds) {

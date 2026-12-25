@@ -24,9 +24,9 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
   - USB DAC hotplug detection (`UsbDacHotplugManager`) and `MediaStore` offline export (`OfflineMusicStorage` -> `Music/banksal/`)
   - Compose UI (`ui/screens/`, `ui/components/`, `ui/theme/`)
 
-## Completed Roadmap & Key Invariants
+## Key Invariants
 
-All planned phases **0 through 12** in `ROADMAP.md` are implemented. Preserve these invariants when modifying the codebase:
+Preserve these invariants when modifying the codebase:
 
 ### Audio, USB DAC & Account Isolation
 - **Exclusive USB DAC release on exit:** Clearing the app from Recents (`onTaskRemoved`) or receiving `AUDIOFOCUS_LOSS` must stop playback and synchronously release/reset the USB DAC (`USBDEVFS_CONNECT` + `USBDEVFS_RESET`) so shared OS audio recovers without unplugging the dongle.
@@ -62,7 +62,7 @@ All planned phases **0 through 12** in `ROADMAP.md` are implemented. Preserve th
    `git fetch origin beta && git checkout beta && git pull --ff-only origin beta`
    (or create the focused branch directly from `origin/beta`).
 2. Create a focused branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`).
-3. Keep `ROADMAP.md` and `docs/phases/` accurate when completing new phases.
+3. Keep repository documentation (`README.md`, `AGENTS.md`) accurate; internal development process notes (`ROADMAP.md`, `docs/phases/`) are excluded from version control via `.gitignore`.
 4. Keep `.github/workflows/ci.yml` triggered for both `main` and `beta` pull requests and pushes.
 5. Keep Android CI and beta preview artifacts APK-only; do not add `bundleRelease`/AAB to workflows.
 6. Keep `.github/workflows/beta-preview.yml` OS/artifact selection explicit and do not re-enable macOS build targets unless requested.

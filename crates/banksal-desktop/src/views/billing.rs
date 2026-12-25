@@ -1427,9 +1427,9 @@ pub fn render_billing(
                     .child(feature_row(
                         plan.can_stream,
                         if en {
-                            "Lossless & Hi-Res Streaming".to_string()
+                            "Catalog Streaming Access".to_string()
                         } else {
-                            "Streaming Lossless & Hi-Res".to_string()
+                            "Akses Streaming Katalog".to_string()
                         },
                         None,
                     ))
@@ -1590,6 +1590,27 @@ pub fn render_billing(
             })
             .collect();
 
+        let cmp_min_w = 210.0 + (sorted_plans.len() as f32) * 124.0;
+        let cmp_table = div()
+            .w_full()
+            .min_w(px(cmp_min_w))
+            .flex()
+            .flex_col()
+            .child(header_row)
+            .child(make_cmp_row(
+                if en { "Vault Storage" } else { "Penyimpanan Vault" },
+                storage_cells,
+            ))
+            .child(make_cmp_row(
+                if en { "Offline Download" } else { "Unduh Offline" },
+                dl_cells,
+            ))
+            .child(make_cmp_row("BYO R2 Storage", byo_cells))
+            .child(make_cmp_row(
+                if en { "Daily Stream Quota" } else { "Kuota Stream Harian" },
+                quota_cells,
+            ));
+
         inner = inner.child(
             surface_card(p, neu)
                 .w_full()
@@ -1610,20 +1631,13 @@ pub fn render_billing(
                             "Perbandingan Paket Otomatis"
                         }),
                 )
-                .child(header_row)
-                .child(make_cmp_row(
-                    if en { "Vault Storage" } else { "Penyimpanan Vault" },
-                    storage_cells,
-                ))
-                .child(make_cmp_row(
-                    if en { "Offline Download" } else { "Unduh Offline" },
-                    dl_cells,
-                ))
-                .child(make_cmp_row("BYO R2 Storage", byo_cells))
-                .child(make_cmp_row(
-                    if en { "Daily Stream Quota" } else { "Kuota Stream Harian" },
-                    quota_cells,
-                )),
+                .child(
+                    div()
+                        .id("billing-cmp-scroll")
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(cmp_table),
+                ),
         );
     }
 

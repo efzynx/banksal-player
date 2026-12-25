@@ -15,6 +15,25 @@ use crate::i18n::tr;
 use crate::icons::icon;
 use crate::state::{find_active_lyric_index, format_ms, ActiveInput, BanksalApp, Route};
 use crate::theme::{font_mono, Palette};
+use unicode_segmentation::UnicodeSegmentation;
+
+fn requires_word_shaping(word: &str) -> bool {
+    word.chars().any(|ch| {
+        let c = ch as u32;
+        matches!(
+            c,
+            0x0600..=0x074F // Arabic, Syriac
+                | 0x0750..=0x077F // Arabic Supplement
+                | 0x08A0..=0x08FF // Arabic Extended-A
+                | 0x0900..=0x0DFF // Indic & Sinhala
+                | 0x0E00..=0x0EFF // Thai & Lao
+                | 0x1000..=0x109F // Myanmar
+                | 0x1780..=0x17FF // Khmer
+                | 0xFB50..=0xFDFF // Arabic Presentation Forms-A
+                | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+        )
+    })
+}
 
 pub fn render_player(
     app: &mut BanksalApp,
@@ -42,11 +61,11 @@ pub fn render_player(
     let win_h = app.viewport_h;
     let stage_h = (win_h - 120.0).max(380.0);
     // Responsive half-bleed Turntable geometry:
-    // Baseline 100% stays balanced (~446px at 1360x840) so 130%-160% visibly scales up
-    // instead of hitting the height clamp around 105%.
-    let max_by_h = (stage_h - 24.0) * 1.06;
+    // Reserve room for the seek arc (~0.507*diam), knob, and tonearm pivot so 160% never clips,
+    // while lowering baseline slightly so 85% < 100% < 130% < 160% all scale visibly.
+    let max_by_h = ((stage_h - 48.0) / 1.04).max(220.0);
     let max_by_w = (win_w * 0.50 - 48.0).max(260.0) / 0.59;
-    let base_diam = 460.0_f32.min(stage_h * 0.62).min(win_w * 0.36);
+    let base_diam = 400.0_f32.min(stage_h * 0.55).min(win_w * 0.30);
     let platter_diam = (base_diam * tt_scale)
         .min(max_by_h)
         .min(max_by_w)
@@ -1585,15 +1604,15 @@ fn render_lyrics_viewport(
                     } else {
                         p.accent
                     };
-                    if char_mode {
-                        let chars: Vec<char> = w.text.chars().collect();
-                        let total_c = chars.len().max(1) as f32;
+                    if char_mode && !requires_word_shaping(&w.text) {
+                        let graphemes: Vec<&str> = w.text.graphemes(true).collect();
+                        let total_c = graphemes.len().max(1) as f32;
                         let mut word_group = div()
                             .relative()
                             .top(px(word_lift))
                             .flex()
                             .items_center();
-                        for (ci, ch) in chars.into_iter().enumerate() {
+                        for (ci, g) in graphemes.into_iter().enumerate() {
                             let c_raw = (raw_prog * total_c - ci as f32).clamp(0.0, 1.0);
                             let c_eased = c_raw * c_raw * (3.0 - 2.0 * c_raw);
                             let g_p = if glow_mode == "char" { c_eased } else { w_eased };
@@ -1639,7 +1658,7 @@ fn render_lyrics_viewport(
                                             },
                                         ])
                                     })
-                                    .child(ch.to_string()),
+                                    .child(g.to_string()),
                             );
                         }
                         row = row.child(word_group);

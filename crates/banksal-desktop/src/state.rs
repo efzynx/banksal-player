@@ -3762,16 +3762,30 @@ impl BanksalApp {
 
     pub fn cancel_upload_item(&mut self, item_id: u64) {
         let mut abort_now = false;
+        let mut blocked_processing = false;
         if let Some(item) = self.upload_queue.iter_mut().find(|u| u.id == item_id) {
             if matches!(item.stage.as_str(), "done" | "cancelled" | "failed") {
                 self.upload_queue.retain(|u| u.id != item_id);
                 return;
             }
-            item.cancel.store(true, Ordering::SeqCst);
-            item.pause.store(false, Ordering::SeqCst);
-            abort_now = item.stage == "uploading" || item.stage == "paused";
-            item.stage = "cancelled".into();
-            item.done_at = Some(Instant::now());
+            if item.stage == "processing" {
+                blocked_processing = true;
+            } else {
+                item.cancel.store(true, Ordering::SeqCst);
+                item.pause.store(false, Ordering::SeqCst);
+                abort_now = item.stage == "uploading" || item.stage == "paused";
+                item.stage = "cancelled".into();
+                item.done_at = Some(Instant::now());
+            }
+        }
+        if blocked_processing {
+            let en = self.is_english();
+            self.show_toast(if en {
+                "Finalizing upload on server — cannot cancel now."
+            } else {
+                "Sedang menyelesaikan indeks di server — tidak dapat dibatalkan."
+            });
+            return;
         }
         if abort_now {
             self.cancel_current_upload();
@@ -3829,43 +3843,75 @@ impl BanksalApp {
         }
     }
 
-    pub fn cancel_all_uploads_silent(&mut self) {
-        self.upload_run_gen.fetch_add(1, Ordering::SeqCst);
-        self.upload_cancel_all.store(true, Ordering::SeqCst);
-        self.upload_cancel_file.store(true, Ordering::SeqCst);
-        for item in &mut self.upload_queue {
-            if matches!(item.stage.as_str(), "queued" | "uploading" | "paused" | "processing") {
+    fn cancel_all_uploads_inner(&mut self, clear_queue: bool) {
+        let has_processing = self.upload_queue.iter().any(|u| u.stage == "processing");
+        if clear_queue {
+            self.upload_run_gen.fetch_add(1, Ordering::SeqCst);
+            self.upload_cancel_all.store(true, Ordering::SeqCst);
+            self.upload_cancel_file.store(true, Ordering::SeqCst);
+            for item in &mut self.upload_queue {
                 item.cancel.store(true, Ordering::SeqCst);
                 item.pause.store(false, Ordering::SeqCst);
-                item.stage = "cancelled".into();
-                item.done_at = Some(Instant::now());
+            }
+            self.upload_queue.clear();
+            self.upload_progress = None;
+        } else {
+            for item in &mut self.upload_queue {
+                if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
+                    item.cancel.store(true, Ordering::SeqCst);
+                    item.pause.store(false, Ordering::SeqCst);
+                    item.stage = "cancelled".into();
+                    item.done_at = Some(Instant::now());
+                }
+            }
+            if !has_processing {
+                self.upload_run_gen.fetch_add(1, Ordering::SeqCst);
+                self.upload_cancel_all.store(true, Ordering::SeqCst);
+                self.upload_cancel_file.store(true, Ordering::SeqCst);
+                self.upload_progress = None;
             }
         }
         self.upload_paused_all = false;
-        let active_id = self
-            .upload_active_id
-            .write()
-            .ok()
-            .and_then(|mut g| g.take());
-        if let Ok(mut ab) = self.upload_active_abort.lock() {
-            if let Some(handle) = ab.take() {
-                handle.abort();
+        if clear_queue || !has_processing {
+            let active_id = self
+                .upload_active_id
+                .write()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Ok(mut ab) = self.upload_active_abort.lock() {
+                if let Some(handle) = ab.take() {
+                    handle.abort();
+                }
+            }
+            if let (Some(cli), Some(uid)) = (self.client.clone(), active_id) {
+                self.rt.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = cli.cancel_vault_upload(&uid).await;
+                });
             }
         }
-        if let (Some(cli), Some(uid)) = (self.client.clone(), active_id) {
-            self.rt.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let _ = cli.cancel_vault_upload(&uid).await;
-            });
-        }
-        self.upload_progress = None;
+    }
+
+    pub fn cancel_all_uploads_silent(&mut self) {
+        self.cancel_all_uploads_inner(true);
     }
 
     pub fn cancel_all_uploads(&mut self) {
-        let had = self.upload_progress.is_some();
-        self.cancel_all_uploads_silent();
-        if had {
-            self.show_toast(if self.is_english() {
+        let had_cancellable = self
+            .upload_queue
+            .iter()
+            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused"));
+        let had_processing = self.upload_queue.iter().any(|u| u.stage == "processing");
+        self.cancel_all_uploads_inner(false);
+        if had_cancellable || had_processing {
+            let en = self.is_english();
+            self.show_toast(if had_processing {
+                if en {
+                    "Pending uploads cancelled. Finalizing file cannot be cancelled."
+                } else {
+                    "Antrean dibatalkan. Berkas yang sedang diindeks tetap diselesaikan."
+                }
+            } else if en {
                 "All uploads cancelled."
             } else {
                 "Semua unggahan dibatalkan."
@@ -3950,8 +3996,10 @@ impl BanksalApp {
         self.rt.spawn(async move {
             let mut ok_cnt = 0usize;
             let mut cancelled_cnt = 0usize;
-            for (idx, (item_id, p, fname, item_size, item_pause, item_cancel)) in
-                job_specs.into_iter().enumerate()
+            let mut idx = 0usize;
+            let mut work_queue = std::collections::VecDeque::from(job_specs);
+            while let Some((item_id, p, fname, item_size, item_pause, item_cancel)) =
+                work_queue.pop_front()
             {
                 if run_gen_arc.load(Ordering::SeqCst) != run_gen
                     || cancel_all.load(Ordering::SeqCst)
@@ -3970,17 +4018,37 @@ impl BanksalApp {
                     });
                     continue;
                 }
+                // If this item is paused and another queued item is unpaused, let it run first
+                if item_pause.load(Ordering::SeqCst)
+                    && work_queue
+                        .iter()
+                        .any(|j| !j.4.load(Ordering::SeqCst) && !j.5.load(Ordering::SeqCst))
+                {
+                    work_queue.push_back((item_id, p, fname, item_size, item_pause, item_cancel));
+                    continue;
+                }
+                if item_pause.load(Ordering::SeqCst) {
+                    let _ = tx.send(BgEvent::UploadItemUpdate {
+                        gen: run_gen,
+                        item_id,
+                        sent_bytes: 0,
+                        total_bytes: item_size,
+                        stage: "paused".into(),
+                        error: None,
+                    });
+                    work_queue.push_back((item_id, p, fname, item_size, item_pause, item_cancel));
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    continue;
+                }
+                idx += 1;
+                let cur_idx = idx;
                 cancel_file.store(false, Ordering::SeqCst);
                 let _ = tx.send(BgEvent::UploadItemUpdate {
                     gen: run_gen,
                     item_id,
                     sent_bytes: 0,
                     total_bytes: item_size,
-                    stage: if item_pause.load(Ordering::SeqCst) {
-                        "paused".into()
-                    } else {
-                        "uploading".into()
-                    },
+                    stage: "uploading".into(),
                     error: None,
                 });
                 let cli_f = cli.clone();
@@ -4025,8 +4093,8 @@ impl BanksalApp {
                                 let _ = tx_p.send(BgEvent::UploadUpdate {
                                     gen: run_gen,
                                     progress: Some(UploadProgress {
-                                        filename: format!("[{}/{}] {}", idx + 1, total_files, fname_c),
-                                        index: idx + 1,
+                                        filename: format!("[{cur_idx}/{total_files}] {fname_c}"),
+                                        index: cur_idx,
                                         total_files,
                                         sent_bytes: sent,
                                         total_bytes: total,
@@ -7036,6 +7104,17 @@ impl BanksalApp {
             } => {
                 if gen == self.upload_run_gen.load(Ordering::SeqCst) {
                     if let Some(item) = self.upload_queue.iter_mut().find(|u| u.id == item_id) {
+                        let is_terminal_incoming =
+                            matches!(stage.as_str(), "done" | "cancelled" | "failed");
+                        let locally_cancelled = item.stage == "cancelled"
+                            || item.cancel.load(Ordering::SeqCst);
+                        // Guard against stale queued progress events overwriting terminal states
+                        if item.stage == "done" {
+                            return;
+                        }
+                        if locally_cancelled && !is_terminal_incoming {
+                            return;
+                        }
                         item.sent_bytes = sent_bytes;
                         if total_bytes > 0 {
                             item.total_bytes = total_bytes;
@@ -7050,7 +7129,7 @@ impl BanksalApp {
                         if let Some(err) = error {
                             item.error = err;
                         }
-                        if matches!(stage.as_str(), "done" | "cancelled" | "failed") {
+                        if is_terminal_incoming {
                             item.done_at = Some(Instant::now());
                         }
                         item.stage = stage;

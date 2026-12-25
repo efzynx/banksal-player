@@ -294,7 +294,7 @@ fun VaultScreen(
                                 it.stage == UploadStage.UPLOADING ||
                                 it.stage == UploadStage.PAUSED
                         }
-                        val hasAnyActive = pausableActive.isNotEmpty() || state.vaultUploads.any { it.stage == UploadStage.PROCESSING }
+                        val hasCancellable = pausableActive.isNotEmpty()
                         val allActivePaused = pausableActive.isNotEmpty() && pausableActive.all { it.stage == UploadStage.PAUSED }
                         val finishedCount = state.vaultUploads.count {
                             it.stage == UploadStage.DONE ||
@@ -354,7 +354,7 @@ fun VaultScreen(
                                             }
                                         }
                                     }
-                                    if (hasAnyActive) {
+                                    if (hasCancellable) {
                                         Surface(
                                             onClick = onCancelAllUploads,
                                             shape = RoundedCornerShape(999.dp),
@@ -980,11 +980,11 @@ internal fun VaultUploadProgressRow(
         UploadStage.FAILED -> task.errorMessage ?: if (isEnglish) "Upload failed" else "Gagal mengunggah"
     }
 
-    val isActive = task.stage == UploadStage.QUEUED ||
+    val isCancellable = task.stage == UploadStage.QUEUED ||
         task.stage == UploadStage.PREPARING ||
         task.stage == UploadStage.UPLOADING ||
-        task.stage == UploadStage.PAUSED ||
-        task.stage == UploadStage.PROCESSING
+        task.stage == UploadStage.PAUSED
+    val isActive = isCancellable || task.stage == UploadStage.PROCESSING
 
     Column(
         modifier = Modifier
@@ -1062,20 +1062,22 @@ internal fun VaultUploadProgressRow(
                     )
                 }
             }
-            IconButton(
-                onClick = if (isActive) onCancel else onDismiss,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = if (isActive) {
-                        if (isEnglish) "Cancel upload" else "Batalkan unggahan"
-                    } else {
-                        if (isEnglish) "Dismiss" else "Tutup"
-                    },
-                    tint = if (isActive) c.error else c.soft,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (isCancellable || !isActive) {
+                IconButton(
+                    onClick = if (isCancellable) onCancel else onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = if (isCancellable) {
+                            if (isEnglish) "Cancel upload" else "Batalkan unggahan"
+                        } else {
+                            if (isEnglish) "Dismiss" else "Tutup"
+                        },
+                        tint = if (isCancellable) c.error else c.soft,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
         if (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PAUSED || task.stage == UploadStage.PROCESSING || task.stage == UploadStage.PREPARING) {

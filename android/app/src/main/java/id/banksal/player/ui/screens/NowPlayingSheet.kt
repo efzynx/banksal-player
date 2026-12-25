@@ -2443,21 +2443,31 @@ private fun LyricsPanel(
                                                 val rawProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
                                                 // Smoothstep easing prevents harsh snap at word start & end
                                                 val eased = rawProg * rawProg * (3f - 2f * rawProg)
-                                                if (liftMode == "char") {
-                                                    val chars = w.text.toList()
+                                                val perChar = glowMode == "char" || liftMode == "char"
+                                                val usePerChar = perChar && !requiresWordShaping(w.text)
+                                                val wordLiftY = if (liftMode == "word" && !state.settings.reduceMotion) {
+                                                    -(sin(eased * Math.PI).toFloat() * liftMaxPx)
+                                                } else {
+                                                    0f
+                                                }
+                                                if (usePerChar) {
+                                                    val chars = splitGraphemeClusters(w.text)
                                                     val count = chars.size.coerceAtLeast(1)
                                                     val pad = 0.25f / count
                                                     Row(
                                                         horizontalArrangement = Arrangement.Start,
                                                         verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.graphicsLayer {
+                                                            translationY = wordLiftY
+                                                        },
                                                     ) {
-                                                        chars.forEachIndexed { ci, ch ->
+                                                        chars.forEachIndexed { ci, grapheme ->
                                                             val cStart = (ci.toFloat() / count) - pad
                                                             val cEnd = ((ci + 1).toFloat() / count) + pad
                                                             val cSpan = (cEnd - cStart).coerceAtLeast(0.08f)
                                                             val cRaw = ((rawProg - cStart) / cSpan).coerceIn(0f, 1f)
                                                             val cEased = cRaw * cRaw * (3f - 2f * cRaw)
-                                                            val cLiftY = if (!state.settings.reduceMotion) {
+                                                            val cLiftY = if (liftMode == "char" && !state.settings.reduceMotion) {
                                                                 -(sin(cEased * Math.PI).toFloat() * liftMaxPx)
                                                             } else {
                                                                 0f
@@ -2472,7 +2482,7 @@ private fun LyricsPanel(
                                                                 Shadow.None
                                                             }
                                                             Text(
-                                                                text = ch.toString(),
+                                                                text = grapheme,
                                                                 style = TextStyle(
                                                                     color = androidx.compose.ui.graphics.lerp(dimInk, litInk, tColor),
                                                                     fontSize = 25.sp,
@@ -2487,7 +2497,7 @@ private fun LyricsPanel(
                                                         }
                                                     }
                                                 } else {
-                                                    val liftY = if (liftMode == "word" && !state.settings.reduceMotion) {
+                                                    val liftY = if (liftMode != "off" && !state.settings.reduceMotion) {
                                                         -(sin(eased * Math.PI).toFloat() * liftMaxPx)
                                                     } else {
                                                         0f
@@ -3185,4 +3195,38 @@ private fun SleepTimerModalCard(
             }
         }
     }
+}
+
+private fun requiresWordShaping(word: String): Boolean {
+    var i = 0
+    while (i < word.length) {
+        val cp = word.codePointAt(i)
+        val joined = cp in 0x0600..0x074F || // Arabic, Syriac
+            cp in 0x0750..0x077F || // Arabic Supplement
+            cp in 0x08A0..0x08FF || // Arabic Extended-A
+            cp in 0x0900..0x0DFF || // Indic & Sinhala
+            cp in 0x0E00..0x0EFF || // Thai & Lao
+            cp in 0x1000..0x109F || // Myanmar
+            cp in 0x1780..0x17FF || // Khmer
+            cp in 0xFB50..0xFDFF || // Arabic Presentation Forms-A
+            cp in 0xFE70..0xFEFF    // Arabic Presentation Forms-B
+        if (joined) return true
+        i += Character.charCount(cp)
+    }
+    return false
+}
+
+private fun splitGraphemeClusters(word: String): List<String> {
+    if (word.isEmpty()) return emptyList()
+    val it = java.text.BreakIterator.getCharacterInstance()
+    it.setText(word)
+    val result = mutableListOf<String>()
+    var start = it.first()
+    var end = it.next()
+    while (end != java.text.BreakIterator.DONE) {
+        result.add(word.substring(start, end))
+        start = end
+        end = it.next()
+    }
+    return if (result.isEmpty()) listOf(word) else result
 }

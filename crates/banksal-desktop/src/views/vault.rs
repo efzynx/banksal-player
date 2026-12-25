@@ -543,24 +543,26 @@ pub fn render_vault(
                                             })),
                                         )
                                     })
-                                    .child(
-                                        hard_key_destructive(
-                                            SharedString::from(format!("up-cancel-{item_id}")),
-                                            if is_active {
-                                                if en { "Cancel" } else { "Batal" }
-                                            } else if en {
-                                                "Clear"
-                                            } else {
-                                                "Hapus"
-                                            },
-                                            p,
-                                            neu,
+                                    .when(up.stage != "processing", |el| {
+                                        el.child(
+                                            hard_key_destructive(
+                                                SharedString::from(format!("up-cancel-{item_id}")),
+                                                if is_active {
+                                                    if en { "Cancel" } else { "Batal" }
+                                                } else if en {
+                                                    "Clear"
+                                                } else {
+                                                    "Hapus"
+                                                },
+                                                p,
+                                                neu,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.cancel_upload_item(item_id);
+                                                cx.notify();
+                                            })),
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cancel_upload_item(item_id);
-                                            cx.notify();
-                                        })),
-                                    ),
+                                    }),
                             ),
                     )
                     .when(is_active || up.stage == "processing", |el| {

@@ -81,6 +81,8 @@ struct MobileCore {
     download_progress: Mutex<HashMap<String, DownloadProgressItem>>,
     upload_progress: Mutex<Option<UploadProgressItem>>,
     upload_controls: Mutex<HashMap<String, UploadTaskControl>>,
+    pending_upload_pauses: Mutex<HashSet<String>>,
+    pending_upload_cancels: Mutex<HashSet<String>>,
     /// Cache key lagu yang sudah pernah dicoba upgrade word-synced di sesi ini (hindari retry/stall berulang).
     word_sync_attempted: Mutex<HashSet<String>>,
 }
@@ -89,6 +91,7 @@ struct MobileCore {
 struct UploadTaskControl {
     pause: Arc<std::sync::atomic::AtomicBool>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    stage_processing: Arc<std::sync::atomic::AtomicBool>,
     active_upload_id: Arc<std::sync::RwLock<Option<String>>>,
 }
 
@@ -318,6 +321,8 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
             download_progress: Mutex::new(HashMap::new()),
             upload_progress: Mutex::new(None),
             upload_controls: Mutex::new(HashMap::new()),
+            pending_upload_pauses: Mutex::new(HashSet::new()),
+            pending_upload_cancels: Mutex::new(HashSet::new()),
             word_sync_attempted: Mutex::new(HashSet::new()),
         });
         let _ = CORE.set(created.clone());
@@ -3219,22 +3224,45 @@ pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) 
     let ctrl = UploadTaskControl {
         pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stage_processing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         active_upload_id: Arc::new(std::sync::RwLock::new(None)),
     };
-    if let Ok(mut map) = core.upload_controls.lock() {
-        map.insert(tid.clone(), ctrl.clone());
+    let pre_cancelled = {
+        let mut map = core.upload_controls.lock().unwrap();
+        let mut pauses = core.pending_upload_pauses.lock().unwrap();
+        let mut cancels = core.pending_upload_cancels.lock().unwrap();
+        let is_paused = pauses.remove(&tid);
+        let is_cancelled = cancels.remove(&tid);
+        if is_paused && !is_cancelled {
+            ctrl.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if is_cancelled {
+            ctrl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            map.insert(tid.clone(), ctrl.clone());
+        }
+        is_cancelled
+    };
+    if pre_cancelled {
+        return err_json("CANCELLED");
     }
+    let initial_stage = if ctrl.pause.load(std::sync::atomic::Ordering::SeqCst) {
+        "paused"
+    } else {
+        "uploading"
+    };
     let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if let Ok(mut up) = core.upload_progress.lock() {
         *up = Some(UploadProgressItem {
             filename: fname.clone(),
             uploaded_bytes: 0,
             total_bytes: total_hint,
-            stage: "uploading".to_string(),
+            stage: initial_stage.to_string(),
         });
     }
     let core_prog = core.clone();
     let fname_prog = fname.clone();
+    let stage_proc = ctrl.stage_processing.clone();
     let en = core_is_english(&core);
     let res = core.rt.block_on(cli.upload_vault_file_with_progress_pausable(
         &path,
@@ -3243,6 +3271,9 @@ pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) 
         ctrl.cancel.clone(),
         Some(ctrl.active_upload_id.clone()),
         |sent, tot, stage| {
+            if stage == "processing" {
+                stage_proc.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if let Ok(mut up) = core_prog.upload_progress.lock() {
                 *up = Some(UploadProgressItem {
                     filename: fname_prog.clone(),
@@ -3262,7 +3293,9 @@ pub fn op_upload_vault_file_v2(task_id: &str, local_path: &str, filename: &str) 
     match res {
         Ok(()) => ok_json(true),
         Err(e) => {
-            if ctrl.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            if ctrl.cancel.load(std::sync::atomic::Ordering::SeqCst)
+                && !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst)
+            {
                 err_json("CANCELLED")
             } else {
                 err_json_api(&e, en)
@@ -3278,15 +3311,31 @@ pub fn op_set_upload_paused(task_id: &str, paused: bool) -> String {
     };
     let target = task_id.trim();
     let mut updated = false;
-    if let Ok(map) = core.upload_controls.lock() {
+    {
+        let map = core.upload_controls.lock().unwrap();
+        let mut pauses = core.pending_upload_pauses.lock().unwrap();
         if target.is_empty() {
+            if !paused {
+                pauses.clear();
+            }
             for ctrl in map.values() {
+                if !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst) {
+                    ctrl.pause.store(paused, std::sync::atomic::Ordering::SeqCst);
+                    updated = true;
+                }
+            }
+        } else if let Some(ctrl) = map.get(target) {
+            if !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst) {
                 ctrl.pause.store(paused, std::sync::atomic::Ordering::SeqCst);
                 updated = true;
             }
-        } else if let Some(ctrl) = map.get(target) {
-            ctrl.pause.store(paused, std::sync::atomic::Ordering::SeqCst);
+        } else if paused {
+            if pauses.len() < 256 {
+                pauses.insert(target.to_string());
+            }
             updated = true;
+        } else {
+            updated = pauses.remove(target);
         }
     }
     if updated {
@@ -3311,9 +3360,16 @@ pub fn op_cancel_upload(task_id: &str) -> String {
     let target = task_id.trim();
     let mut upload_ids = Vec::new();
     let mut cancelled = false;
-    if let Ok(map) = core.upload_controls.lock() {
+    {
+        let map = core.upload_controls.lock().unwrap();
+        let mut pauses = core.pending_upload_pauses.lock().unwrap();
+        let mut cancels = core.pending_upload_cancels.lock().unwrap();
         if target.is_empty() {
+            pauses.clear();
             for ctrl in map.values() {
+                if ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
                 ctrl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                 ctrl.pause.store(false, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut g) = ctrl.active_upload_id.write() {
@@ -3324,12 +3380,21 @@ pub fn op_cancel_upload(task_id: &str) -> String {
                 cancelled = true;
             }
         } else if let Some(ctrl) = map.get(target) {
-            ctrl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            ctrl.pause.store(false, std::sync::atomic::Ordering::SeqCst);
-            if let Ok(mut g) = ctrl.active_upload_id.write() {
-                if let Some(uid) = g.take() {
-                    upload_ids.push(uid);
+            pauses.remove(target);
+            if !ctrl.stage_processing.load(std::sync::atomic::Ordering::SeqCst) {
+                ctrl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                ctrl.pause.store(false, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut g) = ctrl.active_upload_id.write() {
+                    if let Some(uid) = g.take() {
+                        upload_ids.push(uid);
+                    }
                 }
+                cancelled = true;
+            }
+        } else {
+            pauses.remove(target);
+            if cancels.len() < 256 {
+                cancels.insert(target.to_string());
             }
             cancelled = true;
         }
