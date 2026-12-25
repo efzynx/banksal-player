@@ -346,6 +346,29 @@ pub fn render_profile(
                         }))
                         .child(if en { "Plans" } else { "Paket" }),
                 )
+                .when(app.is_owner(), |row| {
+                    let admin_url = format!("{}/admin", app.server_url.trim().trim_end_matches('/'));
+                    let valid_http = admin_url.starts_with("https://") || admin_url.starts_with("http://");
+                    if !valid_http {
+                        return row;
+                    }
+                    row.child(
+                        div()
+                            .id("prof-open-web-admin")
+                            .pb(px(4.0))
+                            .border_b_2()
+                            .border_color(p.border)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.soft)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.78))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.open_url(&admin_url);
+                            }))
+                            .child(if en { "Web Admin" } else { "Web Admin" }),
+                    )
+                })
                 .child(
                     div()
                         .id("prof-logout-link")

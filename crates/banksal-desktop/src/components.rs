@@ -627,10 +627,6 @@ pub fn tier_badge_styled(slug: &str, name: &str, color: &str, p: &Palette) -> Di
     render_tier_badge_impl(slug, name, color, false, p)
 }
 
-pub fn tier_badge_styled_sm(slug: &str, name: &str, color: &str, p: &Palette) -> Div {
-    render_tier_badge_impl(slug, name, color, true, p)
-}
-
 fn render_tier_badge_impl(tier: &str, custom_name: &str, custom_color: &str, sm: bool, p: &Palette) -> Div {
     let norm = tier.trim().to_ascii_uppercase();
     let col = custom_color.trim().to_ascii_lowercase();
@@ -2358,7 +2354,7 @@ pub fn render_sidebar(
     };
     let dl_pct = (dl_ratio * 100.0).round() as u32;
 
-    let mut nav_items: Vec<(Route, &'static str)> = vec![
+    let nav_items: Vec<(Route, &'static str)> = vec![
         (Route::Home, "home"),
         (Route::Browse, "library_music"),
         (Route::Collections, "favorite"),
@@ -2366,9 +2362,6 @@ pub fn render_sidebar(
         (Route::Offline, "offline_pin"),
         (Route::Settings, "tune"),
     ];
-    if app.is_owner() {
-        nav_items.push((Route::Admin, "shield_star"));
-    }
 
     let is_unlimited = app.is_owner() || app.vault_quota.quota_unlimited;
     let quota_ratio = if !is_unlimited && app.vault_quota.quota_bytes > 0 {
