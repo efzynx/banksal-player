@@ -53,7 +53,7 @@ enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
 enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, CRASH_REPORTS, ABOUT }
 enum class SleepTimerMode { OFF, COUNTDOWN, END_OF_TRACK }
 enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
-enum class UploadStage { QUEUED, PREPARING, UPLOADING, PROCESSING, DONE, FAILED }
+enum class UploadStage { QUEUED, PREPARING, UPLOADING, PAUSED, PROCESSING, DONE, CANCELLED, FAILED }
 
 data class VaultUploadTask(
     val id: String,
@@ -67,7 +67,7 @@ data class VaultUploadTask(
 ) {
     val progressFraction: Float?
         get() = when (stage) {
-            UploadStage.UPLOADING -> if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+            UploadStage.UPLOADING, UploadStage.PAUSED -> if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
             UploadStage.PROCESSING, UploadStage.DONE -> 1f
             else -> null
         }

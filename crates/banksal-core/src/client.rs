@@ -1478,6 +1478,30 @@ impl BanksalClient {
         filename: &str,
         cancel: Arc<AtomicBool>,
         active_upload_id: Option<Arc<RwLock<Option<String>>>>,
+        on_progress: F,
+    ) -> Result<(), ApiError>
+    where
+        F: FnMut(u64, u64, &'static str),
+    {
+        self.upload_vault_file_with_progress_pausable(
+            file_path,
+            filename,
+            Arc::new(AtomicBool::new(false)),
+            cancel,
+            active_upload_id,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Varian unggah Vault dengan dukungan jeda (pause/resume) serta pembatalan sesi di server.
+    pub async fn upload_vault_file_with_progress_pausable<F>(
+        &self,
+        file_path: &std::path::Path,
+        filename: &str,
+        pause: Arc<AtomicBool>,
+        cancel: Arc<AtomicBool>,
+        active_upload_id: Option<Arc<RwLock<Option<String>>>>,
         mut on_progress: F,
     ) -> Result<(), ApiError>
     where
@@ -1573,6 +1597,15 @@ impl BanksalClient {
         on_progress(0, total_size, "uploading");
 
         while offset < total_size {
+            if pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                on_progress(offset, total_size, "paused");
+                while pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+                if !cancel.load(Ordering::SeqCst) {
+                    on_progress(offset, total_size, "uploading");
+                }
+            }
             if cancel.load(Ordering::SeqCst) {
                 if let Err(err) = self.cancel_vault_upload(&init_resp.upload_id).await {
                     tracing::warn!(

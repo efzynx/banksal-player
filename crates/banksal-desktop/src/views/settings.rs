@@ -977,7 +977,7 @@ fn render_sec_02_display(
             tr("turntable_size", en),
             app.turntable_scale_pct,
             tt_norm,
-            &[85, 100, 115, 130],
+            &[85, 100, 130, 160],
             ActiveInput::TurntableScaleInput,
             SettingsDrag::TurntableScale,
             app.tt_slider_bounds.clone(),
@@ -1042,6 +1042,157 @@ fn render_sec_02_display(
             neu,
             cx,
         ))
+        // Lyric glow sweep mode (Per word / Per letter)
+        .child(
+            div()
+                .min_h(px(38.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Lyric glow style"
+                                } else {
+                                    "Efek glow lirik"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family(font_mono())
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Highlight sweep per word or letter"
+                                } else {
+                                    "Sapuan cahaya per kata atau per huruf"
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            hard_key(
+                                "s02-lglow-word",
+                                if en { "Word" } else { "Per kata" },
+                                app.settings.lyric_glow_mode != "char",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_glow_mode("word");
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            hard_key(
+                                "s02-lglow-char",
+                                if en { "Letter" } else { "Per huruf" },
+                                app.settings.lyric_glow_mode == "char",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_glow_mode("char");
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        // Lyric popup/lift animation mode (Off / Per word / Per letter)
+        .child(
+            div()
+                .min_h(px(38.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Lyric popup lift"
+                                } else {
+                                    "Animasi angkat lirik"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family(font_mono())
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Lift motion as glow passes across"
+                                } else {
+                                    "Efek naik halus saat dilewati glow"
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            hard_key(
+                                "s02-llift-off",
+                                if en { "Off" } else { "Mati" },
+                                app.settings.lyric_lift_mode == "off",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_lift_mode("off");
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            hard_key(
+                                "s02-llift-word",
+                                if en { "Word" } else { "Per kata" },
+                                app.settings.lyric_lift_mode == "word",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_lift_mode("word");
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            hard_key(
+                                "s02-llift-char",
+                                if en { "Letter" } else { "Per huruf" },
+                                app.settings.lyric_lift_mode == "char",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_lift_mode("char");
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
 }
 
 // ─── Section 03: Playback & DSP + Interactive 10-Band EQ (1:1 Gambar 3 & 4!) ────
