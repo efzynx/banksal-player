@@ -1055,7 +1055,6 @@ pub fn render_billing(
         .iter()
         .find(|b| !b.vault_unlimited && b.vault_quota_gb > 0)
         .map(|b| b.vault_quota_gb);
-    let std_daily_tracks = app.billing_plans.standard_daily_tracks;
     let recommended_slug = sorted_plans.last().map(|pl| pl.slug.clone());
 
     let feature_row = |ok: bool, text: String, badge: Option<String>| {
@@ -1432,9 +1431,9 @@ pub fn render_billing(
 
         let dl_label = if !plan.can_download && plan.byo_enabled {
             if en {
-                "Offline Download (streaming only)".to_string()
+                "Catalog Offline Download (Vault allowed)".to_string()
             } else {
-                "Unduh Offline (khusus streaming)".to_string()
+                "Unduh Katalog Offline (Vault tetap bisa)".to_string()
             }
         } else if en {
             "Offline Download".to_string()
@@ -1447,16 +1446,16 @@ pub fn render_billing(
             } else {
                 "Streaming Harian Tanpa Batas".to_string()
             }
-        } else if std_daily_tracks > 0 {
+        } else if plan.daily_track_quota > 0 {
             if en {
-                format!("{std_daily_tracks} Tracks / Day (Global Catalog)")
+                format!("{} Tracks / Day (Global Catalog)", plan.daily_track_quota)
             } else {
-                format!("{std_daily_tracks} Lagu / Hari (Katalog Global)")
+                format!("{} Lagu / Hari (Katalog Global)", plan.daily_track_quota)
             }
         } else if en {
-            "Unlimited Daily Streaming".to_string()
+            "Standard Daily Quota (Global Catalog)".to_string()
         } else {
-            "Streaming Harian Tanpa Batas".to_string()
+            "Kuota Harian Standar (Katalog Global)".to_string()
         };
 
         card = card
@@ -1487,11 +1486,7 @@ pub fn render_billing(
                         },
                         None,
                     ))
-                    .child(feature_row(
-                        plan.exempt_stream_quota,
-                        quota_row_label,
-                        None,
-                    )),
+                    .child(feature_row(plan.can_stream, quota_row_label, None)),
             )
             .child(div().flex_1())
             .child(btn_el);
@@ -1621,12 +1616,12 @@ pub fn render_billing(
             .map(|pl| {
                 if pl.exempt_stream_quota {
                     (if en { "Unlimited".into() } else { "Tanpa Batas".into() }, true)
-                } else if std_daily_tracks > 0 {
+                } else if pl.daily_track_quota > 0 {
                     (
                         if en {
-                            format!("{std_daily_tracks} / day")
+                            format!("{} / day", pl.daily_track_quota)
                         } else {
-                            format!("{std_daily_tracks} / hari")
+                            format!("{} / hari", pl.daily_track_quota)
                         },
                         false,
                     )

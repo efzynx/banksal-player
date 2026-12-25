@@ -594,6 +594,7 @@ data class BillingPlan(
     @SerialName("can_stream") val canStream: Boolean = true,
     @SerialName("can_download") val canDownload: Boolean = false,
     @SerialName("exempt_stream_quota") val exemptStreamQuota: Boolean = false,
+    @SerialName("daily_track_quota") val dailyTrackQuota: Int = 0,
     @SerialName("byo_enabled") val byoEnabled: Boolean = false,
     @SerialName("vault_quota_gb") val vaultQuotaGb: Int = 0,
     @SerialName("vault_unlimited") val vaultUnlimited: Boolean = false,
@@ -604,7 +605,6 @@ data class BillingPlansPayload(
     @SerialName("billing_enabled") val billingEnabled: Boolean = false,
     @SerialName("donation_min_idr") val donationMinIdr: Long = 10_000L,
     @SerialName("donation_max_idr") val donationMaxIdr: Long = 10_000_000L,
-    @SerialName("standard_daily_tracks") val standardDailyTracks: Int = 0,
     val plans: List<BillingPlan> = emptyList(),
 )
 

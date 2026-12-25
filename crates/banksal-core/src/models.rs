@@ -927,6 +927,8 @@ pub struct BillingPlan {
     #[serde(default)]
     pub exempt_stream_quota: bool,
     #[serde(default)]
+    pub daily_track_quota: i32,
+    #[serde(default)]
     pub byo_enabled: bool,
     #[serde(default)]
     pub vault_quota_gb: i32,
@@ -942,8 +944,6 @@ pub struct BillingPlansResponse {
     pub donation_min_idr: i64,
     #[serde(default)]
     pub donation_max_idr: i64,
-    #[serde(default)]
-    pub standard_daily_tracks: i32,
     #[serde(default)]
     pub plans: Vec<BillingPlan>,
 }

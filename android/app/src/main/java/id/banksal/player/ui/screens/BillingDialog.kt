@@ -1238,16 +1238,15 @@ fun BillingDialog(
                                 else -> if (isEn) "Server Vault Storage" else "Penyimpanan Vault Server"
                             }
                             val dlLabel = when {
-                                !plan.canDownload && plan.byoEnabled -> if (isEn) "Offline Download (streaming only)" else "Unduh Offline (khusus streaming)"
+                                !plan.canDownload && plan.byoEnabled -> if (isEn) "Catalog Offline Download (Vault allowed)" else "Unduh Katalog Offline (Vault tetap bisa)"
                                 isEn -> "Offline Download"
                                 else -> "Unduh Offline"
                             }
-                            val stdDaily = plansPayload.standardDailyTracks
                             val quotaRowLabel = when {
                                 plan.exemptStreamQuota -> if (isEn) "Unlimited Daily Streaming" else "Streaming Harian Tanpa Batas"
-                                stdDaily > 0 -> if (isEn) "$stdDaily Tracks / Day (Global Catalog)" else "$stdDaily Lagu / Hari (Katalog Global)"
-                                isEn -> "Unlimited Daily Streaming"
-                                else -> "Streaming Harian Tanpa Batas"
+                                plan.dailyTrackQuota > 0 -> if (isEn) "${plan.dailyTrackQuota} Tracks / Day (Global Catalog)" else "${plan.dailyTrackQuota} Lagu / Hari (Katalog Global)"
+                                isEn -> "Standard Daily Quota (Global Catalog)"
+                                else -> "Kuota Harian Standar (Katalog Global)"
                             }
                             val borderColor = when {
                                 isCurrent -> c.vaultBorder
@@ -1363,7 +1362,7 @@ fun BillingDialog(
                                             if (isEn) "Bring Your Own R2 Storage" else "BYO R2 Storage Pribadi",
                                             null,
                                         )
-                                        PlanBenefitRow(plan.exemptStreamQuota, quotaRowLabel, null)
+                                        PlanBenefitRow(plan.canStream, quotaRowLabel, null)
                                     }
 
                                     Button(
@@ -1457,10 +1456,9 @@ fun BillingDialog(
                                         PlanMatrixRow(
                                             label = if (isEn) "Quota" else "Kuota",
                                             cells = sortedPlans.map {
-                                                val std = plansPayload.standardDailyTracks
                                                 when {
                                                     it.exemptStreamQuota -> (if (isEn) "Unlimited" else "Tanpa batas") to true
-                                                    std > 0 -> (if (isEn) "$std / day" else "$std / hari") to false
+                                                    it.dailyTrackQuota > 0 -> (if (isEn) "${it.dailyTrackQuota} / day" else "${it.dailyTrackQuota} / hari") to false
                                                     else -> (if (isEn) "Standard" else "Standar") to false
                                                 }
                                             },
