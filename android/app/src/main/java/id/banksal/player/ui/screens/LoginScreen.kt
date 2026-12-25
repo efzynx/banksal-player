@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -53,6 +54,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.banksal.player.core.SavedAccount
+import id.banksal.player.ui.ExpiredSessionInfo
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.RoundIconButton
@@ -75,6 +78,11 @@ fun LoginScreen(
     onCancelReset: () -> Unit = {},
     onRequestPasswordReset: (server: String, email: String) -> Unit = { _, _ -> },
     onConfirmPasswordReset: (server: String, email: String, code: String, newPassword: String) -> Unit = { _, _, _, _ -> },
+    savedAccounts: List<SavedAccount> = emptyList(),
+    expiredSession: ExpiredSessionInfo? = null,
+    onSwitchAccount: (String) -> Unit = {},
+    onRetryExpired: () -> Unit = {},
+    onDismissExpired: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -143,7 +151,160 @@ fun LoginScreen(
                     }
                 }
 
-                if (resetStep == "request" || resetStep == "confirm") {
+                if (expiredSession != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.accent.copy(alpha = 0.12f))
+                            .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = c.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (str.isIndonesian) {
+                                    "Sesi berakhir · @${expiredSession.username}"
+                                } else {
+                                    "Session expired · @${expiredSession.username}"
+                                },
+                                color = c.ink,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = expiredSession.message,
+                            color = c.soft,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+
+                    if (savedAccounts.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (str.isIndonesian) "Beralih ke akun tersimpan" else "Switch to a saved account",
+                                color = c.soft,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            savedAccounts.forEach { acct ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(c.lowest)
+                                        .border(1.dp, c.borderSolid, RoundedCornerShape(14.dp))
+                                        .clickable { onSwitchAccount(acct.id) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accent.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = acct.username.take(2).uppercase().ifEmpty { "BS" },
+                                            color = c.accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "@${acct.username}",
+                                            color = c.ink,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = acct.tier.uppercase(),
+                                            color = c.soft,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(c.primary)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (str.isIndonesian) "Pakai" else "Use",
+                                            color = c.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            serverUrl = expiredSession.serverUrl.ifBlank { serverUrl }
+                            username = expiredSession.username
+                            password = ""
+                            authMode = "password"
+                            onRetryExpired()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.primary,
+                            contentColor = c.onPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text(
+                            text = if (str.isIndonesian) {
+                                "Masuk lagi sebagai @${expiredSession.username}"
+                            } else {
+                                "Sign in again as @${expiredSession.username}"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, c.borderSolid, RoundedCornerShape(14.dp))
+                            .clickable {
+                                username = ""
+                                password = ""
+                                token = ""
+                                authMode = "password"
+                                onDismissExpired()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (str.isIndonesian) "Masuk dengan akun lain" else "Sign in with another account",
+                            color = c.soft,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else if (resetStep == "request" || resetStep == "confirm") {
                     Text(
                         text = str.resetPasswordTitle,
                         color = c.ink,
@@ -399,25 +560,27 @@ fun LoginScreen(
                 }
                 }
 
-                Text(
-                    text = if (showCustomServer) {
-                        if (str.isIndonesian) "Sembunyikan server kustom" else "Hide custom server"
-                    } else {
-                        if (str.isIndonesian) "Gunakan server kustom (self-hosted)" else "Use custom self-hosted server"
-                    },
-                    color = c.placeholder,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .clickable { showCustomServer = !showCustomServer }
-                        .padding(vertical = 2.dp),
-                )
+                if (expiredSession == null) {
+                    Text(
+                        text = if (showCustomServer) {
+                            if (str.isIndonesian) "Sembunyikan server kustom" else "Hide custom server"
+                        } else {
+                            if (str.isIndonesian) "Gunakan server kustom (self-hosted)" else "Use custom self-hosted server"
+                        },
+                        color = c.placeholder,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clickable { showCustomServer = !showCustomServer }
+                            .padding(vertical = 2.dp),
+                    )
+                }
 
-                if (!statusMessage.isNullOrBlank()) {
+                if (!statusMessage.isNullOrBlank() && (expiredSession == null || statusMessage != expiredSession.message)) {
                     Text(
                         text = statusMessage,
-                        color = c.soft,
+                        color = if (expiredSession == null) c.error else c.soft,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )

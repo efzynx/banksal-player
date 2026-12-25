@@ -209,6 +209,30 @@ fn err_json_api(err: &banksal_core::ApiError, en: bool) -> String {
     .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
 }
 
+fn err_json_anyhow(err: &anyhow::Error, en: bool) -> String {
+    if let Some(api) = err.downcast_ref::<banksal_core::ApiError>() {
+        return err_json_api(api, en);
+    }
+    let raw = err.to_string();
+    let lower = raw.to_ascii_lowercase();
+    let msg = if lower.contains("invalid credentials") || lower.contains("401 unauthorized") {
+        if en {
+            "Incorrect username or password."
+        } else {
+            "Username atau kata sandi salah."
+        }
+    } else if lower.contains("server response error") || lower.contains("http://") || lower.contains("https://") {
+        if en {
+            "Could not reach the server. Please try again."
+        } else {
+            "Permintaan ke server gagal. Silakan coba lagi."
+        }
+    } else {
+        return err_json(raw);
+    };
+    err_json(msg)
+}
+
 fn get_core() -> anyhow::Result<Arc<MobileCore>> {
     CORE.get()
         .cloned()
@@ -1223,7 +1247,10 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
             core.audio.set_stream_cache_account(&reconciled.id);
             ok_json(reconciled)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => {
+            let en = core_is_english(&core);
+            err_json_anyhow(&e, en)
+        }
     }
 }
 
@@ -1279,7 +1306,10 @@ pub fn op_login_token(server: &str, token: &str) -> String {
             core.audio.set_stream_cache_account(&reconciled.id);
             ok_json(reconciled)
         }
-        Err(e) => err_json(e.to_string()),
+        Err(e) => {
+            let en = core_is_english(&core);
+            err_json_anyhow(&e, en)
+        }
     }
 }
 
@@ -2851,7 +2881,15 @@ pub fn op_change_password_with_code(
         .rt
         .block_on(cli.change_password_with_code(current_password, new_password, code_opt))
     {
-        Ok(()) => ok_json(true),
+        Ok(Some(new_tok)) => {
+            if let Some(ref mut acct) = *core.account.lock().unwrap() {
+                let _ = core.store.update_account_token(&acct.id, &new_tok);
+                acct.token_hint = new_tok.chars().take(10).collect::<String>() + "…";
+                acct.token = new_tok;
+            }
+            ok_json(true)
+        }
+        Ok(None) => ok_json(false),
         Err(e) => err_json(e.user_message(en)),
     }
 }

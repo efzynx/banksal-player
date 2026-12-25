@@ -538,6 +538,11 @@ private fun BanksalRootApp(
             onConfirmPasswordReset = { srv, em, code, pw ->
                 vm.confirmPasswordReset(srv, em, code, pw, logoutOnSuccess = false)
             },
+            savedAccounts = state.savedAccounts,
+            expiredSession = state.expiredSessionInfo,
+            onSwitchAccount = vm::switchAccount,
+            onRetryExpired = vm::retryExpiredLogin,
+            onDismissExpired = vm::dismissExpiredToOtherLogin,
         )
         return
     }

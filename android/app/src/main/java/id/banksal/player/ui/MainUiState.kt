@@ -99,6 +99,12 @@ data class DetailSheetState(
     val playlistId: String? = null,
 )
 
+data class ExpiredSessionInfo(
+    val username: String,
+    val serverUrl: String,
+    val message: String,
+)
+
 data class MainUiState(
     val appVersion: String = "0.8.0",
     val initialized: Boolean = false,
@@ -118,6 +124,7 @@ data class MainUiState(
     val profileOpen: Boolean = false,
     val vaultOpen: Boolean = false,
     val addAccountOpen: Boolean = false,
+    val expiredSessionInfo: ExpiredSessionInfo? = null,
     val detailSheet: DetailSheetState? = null,
 
     // Profil & Upload Vault (Fase 6 & 12)

@@ -320,6 +320,16 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn update_account_token(&self, id: &str, token: &str) -> Result<()> {
+        let hint: String = token.chars().take(10).collect::<String>() + "…";
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "UPDATE accounts SET token = ?1, token_hint = ?2, updated_at = ?3 WHERE id = ?4",
+            params![token, hint, now_epoch(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_accounts(&self) -> Result<Vec<SavedAccount>> {
         let conn = self.conn.lock().expect("lock store");
         let mut stmt = conn.prepare(

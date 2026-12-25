@@ -403,6 +403,12 @@ pub enum BgEvent {
         info: String,
         error: String,
     },
+    PasswordChanged {
+        gen: u64,
+        account_id: String,
+        new_token: Option<String>,
+        message: String,
+    },
     Toast(String),
     PlaybackError(String),
     StreamCacheStats(banksal_core::StreamCacheStats),
@@ -1407,6 +1413,7 @@ impl BanksalApp {
         let norm = match mode.to_ascii_lowercase().as_str() {
             "off" => "off",
             "char" => "char",
+            "wave" => "wave",
             _ => "word",
         };
         if self.settings.lyric_lift_mode != norm {
@@ -5109,6 +5116,7 @@ impl BanksalApp {
         self.password_otp_input.clear();
         self.password_otp_sent_to.clear();
         let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
         let agen_ref = self.account_gen.clone();
         let tx = self.bg_tx.clone();
         let code_opt = if needs_otp { Some(otp) } else { None };
@@ -5117,13 +5125,25 @@ impl BanksalApp {
                 .change_password_with_code(&cur, &next, code_opt.as_deref())
                 .await
             {
-                Ok(()) => {
+                Ok(new_token) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast(if en {
-                            "Password updated successfully.".into()
+                        let msg = if new_token.is_some() {
+                            if en {
+                                "Password updated. Other devices have been signed out.".into()
+                            } else {
+                                "Kata sandi diperbarui. Perangkat lain otomatis keluar.".into()
+                            }
+                        } else if en {
+                            "Password updated. Please sign in again.".into()
                         } else {
-                            "Kata sandi berhasil diganti.".into()
-                        }));
+                            "Kata sandi diperbarui. Silakan masuk kembali.".into()
+                        };
+                        let _ = tx.send(BgEvent::PasswordChanged {
+                            gen,
+                            account_id: acct_id,
+                            new_token,
+                            message: msg,
+                        });
                     }
                 }
                 Err(e) => {
@@ -7509,6 +7529,24 @@ impl BanksalApp {
                         }
                     }
                     self.show_toast(info);
+                }
+            }
+            BgEvent::PasswordChanged {
+                gen,
+                account_id,
+                new_token,
+                message,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                if let Some(tok) = new_token {
+                    let _ = self.store.update_account_token(&account_id, &tok);
+                    self.accounts = self.store.list_accounts().unwrap_or_default();
+                    self.show_toast(message);
+                } else {
+                    self.sign_out_preserving_data(cx);
+                    self.show_toast(message);
                 }
             }
             BgEvent::Toast(msg) => self.show_toast(msg),
