@@ -462,9 +462,21 @@ impl BanksalClient {
     /// akan ditolak bila dikirimi header `Authorization` tambahan.
     pub fn stream_auth_header(&self, stream: &StreamResponse) -> Option<String> {
         if stream.direct {
-            None
-        } else {
+            return None;
+        }
+        let u = stream.url.trim();
+        // Only send the main API bearer token to relative paths or the API origin (never to external workers/R2).
+        if u.starts_with('/') {
+            return self.bearer_token();
+        }
+        let parsed = Url::parse(u).ok()?;
+        let same_origin = parsed.scheme() == self.base_url.scheme()
+            && parsed.host_str() == self.base_url.host_str()
+            && parsed.port_or_known_default() == self.base_url.port_or_known_default();
+        if same_origin {
             self.bearer_token()
+        } else {
+            None
         }
     }
 
@@ -2390,9 +2402,25 @@ mod tests {
             ..Default::default()
         };
 
+        let worker = StreamResponse {
+            url: "https://stream.banksal.my.id/stream?key=global/a.flac&sig=abc".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+        let same_origin_proxy = StreamResponse {
+            url: "https://api.banksal.example/api/v1/library/tracks/trk-1/media".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+
         assert_eq!(client.stream_auth_header(&direct), None);
+        assert_eq!(client.stream_auth_header(&worker), None);
         assert_eq!(
             client.stream_auth_header(&proxy).as_deref(),
+            Some("bks_pat_demo123")
+        );
+        assert_eq!(
+            client.stream_auth_header(&same_origin_proxy).as_deref(),
             Some("bks_pat_demo123")
         );
     }

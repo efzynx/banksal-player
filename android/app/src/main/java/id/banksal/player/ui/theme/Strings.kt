@@ -418,6 +418,10 @@ interface BanksalStrings {
     val vaultVisibilityPrivateShort: String
     val vaultVisibilityPublicStreamShort: String
     val vaultVisibilityPublicDownloadShort: String
+    val vaultByoStreamOnlyNote: String
+    val vaultPublicDownloadConfirmTitle: String
+    val vaultPublicDownloadConfirmBody: (Int) -> String
+    val vaultPublicDownloadConfirmBtn: String
     val vaultApplyBtn: String
     val vaultClearSelection: String
     val vaultDeleteSelectedBtn: String
@@ -849,6 +853,10 @@ val IndonesianStrings = object : BanksalStrings {
     override val vaultVisibilityPrivateShort: String = "Privat"
     override val vaultVisibilityPublicStreamShort: String = "Stream"
     override val vaultVisibilityPublicDownloadShort: String = "Publik"
+    override val vaultByoStreamOnlyNote: String = "Stream-only tidak tersedia untuk lagu BYO R2 (pilih Privat atau Publik boleh diunduh)."
+    override val vaultPublicDownloadConfirmTitle: String = "Ubah ke Publik (boleh diunduh)?"
+    override val vaultPublicDownloadConfirmBody: (Int) -> String = { count -> "$count lagu terpilih akan terbuka untuk publik dan siapa pun dapat mengunduh file aslinya. Pastikan Anda berhak membagikannya." }
+    override val vaultPublicDownloadConfirmBtn: String = "Ya, buka untuk publik"
     override val vaultApplyBtn: String = "Terapkan"
     override val vaultClearSelection: String = "Batal"
     override val vaultDeleteSelectedBtn: String = "Hapus terpilih"
@@ -1280,6 +1288,10 @@ val EnglishStrings = object : BanksalStrings {
     override val vaultVisibilityPrivateShort: String = "Private"
     override val vaultVisibilityPublicStreamShort: String = "Stream"
     override val vaultVisibilityPublicDownloadShort: String = "Public"
+    override val vaultByoStreamOnlyNote: String = "Stream-only is unavailable for BYO R2 tracks (choose Private or Public downloadable)."
+    override val vaultPublicDownloadConfirmTitle: String = "Change to Public (downloadable)?"
+    override val vaultPublicDownloadConfirmBody: (Int) -> String = { count -> "$count selected tracks will be exposed publicly and anyone can download the original files. Make sure you have the right to share them." }
+    override val vaultPublicDownloadConfirmBtn: String = "Yes, publish for download"
     override val vaultApplyBtn: String = "Apply"
     override val vaultClearSelection: String = "Cancel selection"
     override val vaultDeleteSelectedBtn: String = "Delete selected"
