@@ -2125,24 +2125,55 @@ fn render_sec_06_about(
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
+                .flex_col()
                 .gap(px(8.0))
                 .child(
-                    hard_key(
-                        "s06-donate-web",
-                        if en {
-                            "Support & Donate"
+                    div()
+                        .font_family(font_mono())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.soft)
+                        .child(if en {
+                            "SUPPORT & DONATE"
                         } else {
-                            "Dukung & Donasi"
-                        },
-                        true,
-                        p,
-                        neu,
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://banksal.my.id/paket");
-                    })),
+                            "DUKUNG & DONASI"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            hard_key("s06-donate-qris", "QRIS Direct", true, p, neu).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_billing();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            hard_key("s06-donate-saweria", "Saweria", false, p, neu).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.open_url("https://saweria.co/efzynx");
+                                }),
+                            ),
+                        )
+                        .child(
+                            hard_key("s06-donate-kofi", "Ko-fi", false, p, neu).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.open_url("https://ko-fi.com/efzynx");
+                                }),
+                            ),
+                        )
+                        .child(
+                            hard_key("s06-donate-trakteer", "Trakteer", false, p, neu).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.open_url("https://trakteer.id/efzyn");
+                                }),
+                            ),
+                        ),
                 ),
         )
 }

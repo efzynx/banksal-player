@@ -2067,6 +2067,7 @@ private fun SettingsAboutPage(state: MainUiState) {
     val str = BanksalTheme.strings
     val isId = str.isIndonesian
     val uriHandler = LocalUriHandler.current
+    var showQrisDialog by remember { mutableStateOf(false) }
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
@@ -2114,18 +2115,70 @@ private fun SettingsAboutPage(state: MainUiState) {
         }
     }
 
-    Button(
-        onClick = { uriHandler.openUri("https://banksal.my.id/paket") },
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-    ) {
-        Text(
-            text = if (isId) "Dukung & Donasi" else "Support & Donate",
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Bold,
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (isId) "Dukung & Donasi" else "Support & Donate",
+                color = c.ink,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            if (state.account != null) {
+                Button(
+                    onClick = { showQrisDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+                ) {
+                    Text(
+                        text = "QRIS Direct",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { uriHandler.openUri("https://saweria.co/efzynx") },
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Saweria", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { uriHandler.openUri("https://ko-fi.com/efzynx") },
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Ko-fi", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { uriHandler.openUri("https://trakteer.id/efzyn") },
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Trakteer", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        }
+    }
+
+    if (showQrisDialog && state.account != null) {
+        BillingDialog(
+            accountId = state.account.id.ifBlank { state.profileUser?.id?.toString().orEmpty() },
+            initialEmail = state.profileUser?.email.orEmpty(),
+            onDismiss = { showQrisDialog = false },
+            onSettled = {},
         )
     }
 }
