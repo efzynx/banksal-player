@@ -193,6 +193,7 @@ data class AppSettings(
     @SerialName("stream_cache_max_mb") val streamCacheMaxMb: Int = 512,
     @SerialName("stream_cache_enabled") val streamCacheEnabled: Boolean = true,
     @SerialName("lyric_glow_pct") val lyricGlowPct: Int = 100,
+    @SerialName("lyric_blur_pct") val lyricBlurPct: Int = 55,
     @SerialName("lyric_glow_mode") val lyricGlowMode: String = "word",
     @SerialName("lyric_lift_mode") val lyricLiftMode: String = "word",
 )
@@ -410,10 +411,19 @@ data class PlaylistDetailPayload(
 
 @Serializable
 data class UploadProgressItem(
+    @SerialName("task_id") val taskId: String = "",
     val filename: String = "",
     @SerialName("uploaded_bytes") val uploadedBytes: Long = 0,
     @SerialName("total_bytes") val totalBytes: Long = 0,
     val stage: String = "uploading",
+)
+
+@Serializable
+data class UploadResumeResult(
+    val status: String = "completed",
+    @SerialName("upload_id") val uploadId: String = "",
+    val offset: Long = 0,
+    @SerialName("total_size") val totalSize: Long = 0,
 )
 
 @Serializable

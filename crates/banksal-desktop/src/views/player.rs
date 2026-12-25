@@ -55,21 +55,19 @@ pub fn render_player(
         0.0
     };
 
-    let tt_scale = (app.turntable_scale_pct.clamp(70, 160) as f32) / 100.0;
+    let tt_scale = (app.turntable_scale_pct.clamp(70, 200) as f32) / 100.0;
     let txt_scale = (app.player_text_scale_pct.clamp(75, 150) as f32) / 100.0;
     let win_w = app.viewport_w;
     let win_h = app.viewport_h;
     let stage_h = (win_h - 120.0).max(380.0);
-    // Responsive half-bleed Turntable geometry:
-    // Reserve room for the seek arc (~0.507*diam), knob, and tonearm pivot so 160% never clips,
-    // while lowering baseline slightly so 85% < 100% < 130% < 160% all scale visibly.
-    let max_by_h = ((stage_h - 48.0) / 1.04).max(220.0);
-    let max_by_w = (win_w * 0.50 - 48.0).max(260.0) / 0.59;
-    let base_diam = 400.0_f32.min(stage_h * 0.55).min(win_w * 0.30);
+    // Reserve arc (~0.507*diam) + pivot clearance so 200% fills vertically without clipping.
+    let max_by_h = ((stage_h - 40.0) / 1.04).max(220.0);
+    let max_by_w = (win_w * 0.50 - 24.0).max(260.0) / 0.59;
+    let base_diam = (stage_h * 0.48).max(240.0).min(win_w * 0.34);
     let platter_diam = (base_diam * tt_scale)
         .min(max_by_h)
         .min(max_by_w)
-        .clamp(220.0, 920.0);
+        .clamp(220.0, 1400.0);
     let r_platter_f = platter_diam * 0.485;
     let r_vinyl_f = (r_platter_f - (platter_diam * 0.026).clamp(10.0, 18.0)).max(80.0);
     let arc_r_f = r_platter_f + (platter_diam * 0.022).clamp(9.0, 14.0);

@@ -13,21 +13,26 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1136,7 +1141,46 @@ fun BillingDialog(
                             Text("${str.billingCurrentTier}: ${s.tierName} · $statusText", color = c.soft, fontSize = 12.5.sp)
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val sortedPlans = remember(plansPayload.plans) {
+                            plansPayload.plans.sortedWith(compareBy({ it.sortOrder }, { it.priceMonthlyIdr }))
+                        }
+                        val baseQuotaGb = remember(sortedPlans) {
+                            sortedPlans.firstOrNull { !it.vaultUnlimited && it.vaultQuotaGb > 0 }?.vaultQuotaGb
+                        }
+                        val maxYearlySavePct = remember(sortedPlans) {
+                            sortedPlans.mapNotNull { pl ->
+                                if (pl.priceMonthlyIdr > 0L && pl.priceYearlyIdr > 0L && pl.priceYearlyIdr < pl.priceMonthlyIdr * 12L) {
+                                    (((pl.priceMonthlyIdr * 12L - pl.priceYearlyIdr) * 100L) / (pl.priceMonthlyIdr * 12L)).toInt()
+                                } else null
+                            }.maxOrNull() ?: 0
+                        }
+                        val recommendedSlug = remember(sortedPlans) {
+                            if (sortedPlans.size >= 2) sortedPlans.last().slug else null
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "BANKSAL MEMBERSHIP",
+                                color = c.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp,
+                            )
+                            Text(
+                                text = if (isEn) {
+                                    "Compare plans automatically from live tier settings."
+                                } else {
+                                    "Perbandingan fitur dihitung otomatis dari pengaturan paket."
+                                },
+                                color = c.soft,
+                                fontSize = 12.sp,
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             FilterChip(
                                 selected = !yearly,
                                 onClick = { yearly = false },
@@ -1145,33 +1189,170 @@ fun BillingDialog(
                             FilterChip(
                                 selected = yearly,
                                 onClick = { yearly = true },
-                                label = { Text(str.billingYearly) },
+                                label = {
+                                    Text(
+                                        if (maxYearlySavePct > 0) {
+                                            if (isEn) "${str.billingYearly} · -$maxYearlySavePct%" else "${str.billingYearly} · Hemat $maxYearlySavePct%"
+                                        } else {
+                                            str.billingYearly
+                                        },
+                                    )
+                                },
                             )
                         }
 
                         val hasActiveOrder = existingActive != null
-                        plansPayload.plans.forEach { plan ->
+                        sortedPlans.forEachIndexed { idx, plan ->
+                            val prevPlan = if (idx > 0) sortedPlans[idx - 1] else null
                             val price = if (yearly) plan.priceYearlyIdr else plan.priceMonthlyIdr
-                            val rel = planRelation(plan, subPayload, plansPayload.plans)
+                            val rel = planRelation(plan, subPayload, sortedPlans)
+                            val isCurrent = rel == "renew"
+                            val isRecommended = !isCurrent && recommendedSlug == plan.slug
+                            val yearlySavePct = if (yearly && plan.priceMonthlyIdr > 0L && plan.priceYearlyIdr > 0L && plan.priceYearlyIdr < plan.priceMonthlyIdr * 12L) {
+                                (((plan.priceMonthlyIdr * 12L - plan.priceYearlyIdr) * 100L) / (plan.priceMonthlyIdr * 12L)).toInt()
+                            } else null
+                            val storageBadge = when {
+                                plan.vaultUnlimited -> "∞"
+                                baseQuotaGb != null && idx > 0 && plan.vaultQuotaGb > baseQuotaGb -> {
+                                    val ratio = plan.vaultQuotaGb.toDouble() / baseQuotaGb.toDouble()
+                                    val mult = if (kotlin.math.abs(ratio - kotlin.math.round(ratio)) < 0.05) {
+                                        "${kotlin.math.round(ratio).toInt()}×"
+                                    } else {
+                                        String.format(Locale.US, "%.1f×", ratio)
+                                    }
+                                    if (isEn) "$mult storage" else "$mult lipat"
+                                }
+                                else -> null
+                            }
                             val btnText = when (rel) {
                                 "renew" -> str.billingRenewPlan
                                 "upgrade" -> "${str.billingUpgradeTo} ${plan.name}"
                                 "blocked_downgrade" -> str.billingDowngradeBlocked
                                 else -> "${str.billingChoosePlan} · ${plan.name}"
                             }
+                            val vaultLabel = if (plan.vaultUnlimited) {
+                                if (isEn) "Unlimited Vault Storage" else "Penyimpanan Vault Tanpa Batas"
+                            } else {
+                                if (isEn) "${plan.vaultQuotaGb} GB Vault Storage" else "Penyimpanan Vault ${plan.vaultQuotaGb} GB"
+                            }
+                            val borderColor = when {
+                                isCurrent -> c.vaultBorder
+                                isRecommended -> c.accentBorder
+                                else -> c.border
+                            }
+
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 color = c.canvas,
+                                border = BorderStroke(if (isCurrent || isRecommended) 1.5.dp else 1.dp, borderColor),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(plan.name, color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                    Text(if (price > 0L) formatIdr(price) else "-", color = c.accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                                    if (plan.description.isNotBlank()) {
-                                        Text(plan.description, color = c.soft, fontSize = 12.sp)
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (isRecommended) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = c.accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            Text(plan.name, color = c.ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                        if (isCurrent || isRecommended) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (isCurrent) c.vaultSoft else c.accentSoft,
+                                                border = BorderStroke(1.dp, if (isCurrent) c.vaultBorder else c.accentBorder),
+                                            ) {
+                                                Text(
+                                                    text = if (isCurrent) {
+                                                        if (isEn) "ACTIVE PLAN" else "PAKET AKTIF"
+                                                    } else {
+                                                        if (isEn) "RECOMMENDED" else "DIREKOMENDASIKAN"
+                                                    },
+                                                    color = if (isCurrent) c.vault else c.accent,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
-                                    val vault = if (plan.vaultUnlimited) "Unlimited" else "${plan.vaultQuotaGb} GB"
-                                    Text("Vault $vault · BYO R2: ${if (plan.byoEnabled) "ON" else "OFF"} · Offline: ${if (plan.canDownload) "ON" else "OFF"}", color = c.soft, fontSize = 12.sp)
+
+                                    if (plan.description.isNotBlank()) {
+                                        Text(plan.description, color = c.soft, fontSize = 12.sp, lineHeight = 16.sp)
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.Bottom,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = if (price > 0L) formatIdr(price) else "-",
+                                                color = if (isRecommended) c.accent else c.ink,
+                                                fontSize = 24.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                            )
+                                            Text(
+                                                text = if (yearly) {
+                                                    if (isEn) "/ year" else "/ tahun"
+                                                } else {
+                                                    if (isEn) "/ month" else "/ bulan"
+                                                },
+                                                color = c.soft,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(bottom = 3.dp),
+                                            )
+                                        }
+                                        if (yearlySavePct != null) {
+                                            Text(
+                                                text = if (isEn) "Save $yearlySavePct% vs monthly" else "Hemat $yearlySavePct% dibanding bulanan",
+                                                color = c.vault,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = c.border)
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        PlanBenefitRow(true, vaultLabel, storageBadge)
+                                        PlanBenefitRow(
+                                            plan.canStream,
+                                            if (isEn) "Catalog Streaming Access" else "Akses Streaming Katalog",
+                                            null,
+                                        )
+                                        PlanBenefitRow(
+                                            plan.canDownload,
+                                            if (isEn) "Offline Download" else "Unduh Offline",
+                                            if (plan.canDownload && prevPlan?.canDownload == false) (if (isEn) "NEW" else "BARU") else null,
+                                        )
+                                        PlanBenefitRow(
+                                            plan.byoEnabled,
+                                            if (isEn) "Bring Your Own R2 Storage" else "BYO R2 Storage Pribadi",
+                                            if (plan.byoEnabled && prevPlan?.byoEnabled == false) (if (isEn) "NEW" else "BARU") else null,
+                                        )
+                                        PlanBenefitRow(
+                                            plan.exemptStreamQuota,
+                                            if (isEn) "Unlimited Daily Stream Quota" else "Bebas Kuota Streaming Harian",
+                                            if (plan.exemptStreamQuota && prevPlan?.exemptStreamQuota == false) (if (isEn) "NEW" else "BARU") else null,
+                                        )
+                                    }
+
                                     Button(
                                         enabled = plansPayload.billingEnabled && price > 0L && !hasActiveOrder && rel != "blocked_downgrade",
                                         onClick = {
@@ -1183,17 +1364,109 @@ fun BillingDialog(
                                                 amountIdr = price,
                                             )
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onPrimary),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isCurrent) c.vault else c.accent,
+                                            contentColor = c.onPrimary,
+                                        ),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(btnText)
+                                        Text(btnText, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (sortedPlans.size >= 2) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = c.canvas,
+                                border = BorderStroke(1.dp, c.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Automatic Tier Comparison" else "Perbandingan Paket Otomatis",
+                                        color = c.ink,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = if (isEn) "FEATURE" else "FITUR",
+                                                color = c.soft,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.width(126.dp),
+                                            )
+                                            sortedPlans.forEach { pl ->
+                                                Text(
+                                                    text = pl.name,
+                                                    color = if (recommendedSlug == pl.slug) c.accent else c.ink,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.width(96.dp),
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(color = c.border)
+                                        PlanMatrixRow(
+                                            label = if (isEn) "Vault" else "Vault",
+                                            cells = sortedPlans.mapIndexed { i, pl ->
+                                                when {
+                                                    pl.vaultUnlimited -> (if (isEn) "Unlimited" else "Tanpa batas") to true
+                                                    baseQuotaGb != null && i > 0 && pl.vaultQuotaGb > baseQuotaGb -> {
+                                                        val r = pl.vaultQuotaGb.toDouble() / baseQuotaGb.toDouble()
+                                                        val m = if (kotlin.math.abs(r - kotlin.math.round(r)) < 0.05) "${kotlin.math.round(r).toInt()}×" else String.format(Locale.US, "%.1f×", r)
+                                                        "${pl.vaultQuotaGb} GB ($m)" to true
+                                                    }
+                                                    else -> "${pl.vaultQuotaGb} GB" to false
+                                                }
+                                            },
+                                        )
+                                        PlanMatrixRow(
+                                            label = if (isEn) "Offline" else "Offline",
+                                            cells = sortedPlans.map { (if (it.canDownload) "✓" else "—") to it.canDownload },
+                                        )
+                                        PlanMatrixRow(
+                                            label = "BYO R2",
+                                            cells = sortedPlans.map { (if (it.byoEnabled) "✓" else "—") to it.byoEnabled },
+                                        )
+                                        PlanMatrixRow(
+                                            label = if (isEn) "Quota" else "Kuota",
+                                            cells = sortedPlans.map {
+                                                if (it.exemptStreamQuota) (if (isEn) "Unlimited" else "Tanpa batas") to true
+                                                else (if (isEn) "Standard" else "Standar") to false
+                                            },
+                                        )
                                     }
                                 }
                             }
                         }
 
                         HorizontalDivider(color = c.border)
-                        Text(str.billingDonationTitle, color = c.ink, fontWeight = FontWeight.Bold)
+                        Text(str.billingDonationTitle, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(20_000L, 50_000L, 100_000L, 250_000L).forEach { amt ->
+                                val selectedAmt = donationText.toLongOrNull() == amt
+                                FilterChip(
+                                    selected = selectedAmt,
+                                    onClick = { donationText = amt.toString() },
+                                    label = { Text(formatIdr(amt), fontSize = 11.5.sp) },
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = donationText,
                             onValueChange = { donationText = it.filter { ch -> ch.isDigit() } },
@@ -1228,6 +1501,75 @@ fun BillingDialog(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun PlanBenefitRow(included: Boolean, label: String, badge: String?) {
+    val c = BanksalTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (included) c.vault.copy(alpha = 0.16f) else c.lowest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (included) Icons.Rounded.Check else Icons.Rounded.Close,
+                contentDescription = null,
+                tint = if (included) c.vault else c.placeholder,
+                modifier = Modifier.size(11.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = if (included) c.ink else c.placeholder,
+            fontSize = 12.sp,
+            fontWeight = if (included) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        if (!badge.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = c.accentSoft,
+                border = BorderStroke(1.dp, c.accentBorder),
+            ) {
+                Text(
+                    text = badge,
+                    color = c.accent,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanMatrixRow(label: String, cells: List<Pair<String, Boolean>>) {
+    val c = BanksalTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            color = c.soft,
+            fontSize = 11.5.sp,
+            modifier = Modifier.width(126.dp),
+        )
+        cells.forEach { (txt, hi) ->
+            Text(
+                text = txt,
+                color = if (hi) c.vault else c.ink,
+                fontSize = 11.5.sp,
+                fontWeight = if (hi) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.width(96.dp),
+            )
         }
     }
 }

@@ -2366,12 +2366,18 @@ private fun LyricsPanel(
                             val isActive = idx == activeIdx
                             val isPast = activeIdx >= 0 && idx < activeIdx
                             val distance = if (activeIdx >= 0) kotlin.math.abs(idx - activeIdx) else 0
+                            val blurMul = state.settings.lyricBlurPct.coerceIn(0, 100) / 100f
+                            val distFactor = (distance.coerceAtMost(3) / 2f).coerceIn(0.55f, 1.35f)
                             val targetAlpha = when {
                                 isActive -> 1.0f
                                 isPast -> 0.24f
                                 distance == 1 -> 0.44f
                                 distance == 2 -> 0.28f
                                 else -> 0.17f
+                            } * if (!isActive && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                1f - 0.25f * blurMul
+                            } else {
+                                1f
                             }
                             val targetScale = when {
                                 isActive -> 1.03f
@@ -2394,11 +2400,11 @@ private fun LyricsPanel(
                             )
                             val blurMod = if (
                                 !isActive &&
-                                distance >= 2 &&
+                                blurMul > 0.02f &&
                                 !state.settings.reduceMotion &&
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                             ) {
-                                Modifier.blur(1.0.dp)
+                                Modifier.blur(((0.6f + 2.4f * blurMul) * distFactor).dp)
                             } else {
                                 Modifier
                             }

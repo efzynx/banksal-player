@@ -5,7 +5,8 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
 ## Public Repository Standards
 
 - **Professional communication only:** This repository is public. Branch names, commit messages, pull request titles/descriptions, code comments, and documentation must be written in a neutral, objective engineering tone. Never write conversational replies or reference private chats.
-- **Conventional Commits:** Use concise, descriptive commit messages following Conventional Commits (e.g., `feat(android): ...`, `fix(core): ...`, `docs: ...`, `chore: ...`).
+- **Commit messages:** Do not use template prefixes such as `feat:`, `fix:`, `improve:`, `chore:`, or `docs:`. Write short, technical, natural human English messages describing what changed (e.g., `Clear upload queue on account switch`, `Guard stale upload progress updates`).
+- **Code comments:** Keep comments minimal, brief, and limited to important or non-obvious logic (invariants, race conditions, hardware constraints). Do not add redundant comments that restate the code.
 - **No secrets or signing artifacts in Git:** Never commit keystores (`.jks`, `.keystore`), base64 keystore dumps, API tokens, or credentials. Release signing is handled via GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
 - **Versioning discipline:** Do **not** bump `Cargo.toml`, `android/app/build.gradle.kts` (`appVersionName` / `appVersionCode`), `InitPayload.version`, or `.github/workflows/beta-preview.yml` defaults automatically per phase or PR. Version bumps must only happen when explicitly requested by a maintainer.
 

@@ -127,8 +127,16 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeUpdateVaultVisibility(trackIdsJson: String, visibility: String): String
     @JvmStatic private external fun nativeUploadVaultFile(localPath: String, filename: String): String
     @JvmStatic private external fun nativeUploadVaultFileV2(taskId: String, localPath: String, filename: String): String
+    @JvmStatic private external fun nativeUploadVaultFileResumable(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String,
+        resumeOffset: Long,
+    ): String
     @JvmStatic private external fun nativeSetUploadPaused(taskId: String, paused: Boolean): String
     @JvmStatic private external fun nativeCancelUpload(taskId: String): String
+    @JvmStatic private external fun nativeCancelUploadSession(taskId: String, savedUploadId: String): String
     @JvmStatic private external fun nativeGetUploadProgress(): String
     @JvmStatic private external fun nativeRemoveQueueIndex(index: Int): String
     @JvmStatic private external fun nativeMoveQueueItem(from: Int, to: Int): String
@@ -323,10 +331,20 @@ object BanksalNativeBridge {
         decode(nativeUploadVaultFile(localPath, filename))
     fun uploadVaultFileV2(taskId: String, localPath: String, filename: String): Result<Boolean> =
         decode(nativeUploadVaultFileV2(taskId, localPath, filename))
+    fun uploadVaultFileResumable(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String = "",
+        resumeOffset: Long = 0L,
+    ): Result<UploadResumeResult> =
+        decode(nativeUploadVaultFileResumable(taskId, localPath, filename, resumeUploadId, resumeOffset))
     fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> =
         decode(nativeSetUploadPaused(taskId, paused))
     fun cancelUpload(taskId: String): Result<Boolean> =
         decode(nativeCancelUpload(taskId))
+    fun cancelUploadSession(taskId: String, savedUploadId: String = ""): Result<Boolean> =
+        decode(nativeCancelUploadSession(taskId, savedUploadId))
     fun getUploadProgress(): UploadProgressItem? {
         return try {
             val env = json.decodeFromString<ApiEnvelope<UploadProgressItem?>>(nativeGetUploadProgress())

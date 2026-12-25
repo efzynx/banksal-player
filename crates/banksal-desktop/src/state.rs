@@ -250,6 +250,7 @@ pub struct VaultUploadItem {
     pub error: String,
     pub pause: Arc<AtomicBool>,
     pub cancel: Arc<AtomicBool>,
+    pub saved_upload_id: Arc<std::sync::RwLock<Option<String>>>,
     pub done_at: Option<Instant>,
 }
 
@@ -692,6 +693,7 @@ pub struct BanksalApp {
     pub reset_info: String,
     pub reset_error: String,
     pub login_is_add_account: bool,
+    pub expired_session_info: Option<(String, String, String)>,
     pub login_show_custom_server: bool,
     pub login_server_input: String,
     pub login_username_input: String,
@@ -763,7 +765,7 @@ impl BanksalApp {
             }
         };
         let settings = store.load_settings().unwrap_or_default();
-        let init_tt_scale = settings.turntable_scale_pct.clamp(70, 160);
+        let init_tt_scale = settings.turntable_scale_pct.clamp(70, 200);
         let init_txt_scale = settings.player_text_scale_pct.clamp(75, 150);
         let init_lglow = settings.lyric_glow_pct.clamp(0, 150);
         let init_lblur = settings.lyric_blur_pct.clamp(0, 100);
@@ -1104,6 +1106,7 @@ impl BanksalApp {
             reset_info: String::new(),
             reset_error: String::new(),
             login_is_add_account: false,
+            expired_session_info: None,
             login_show_custom_server: false,
             login_server_input: "https://api.banksal.my.id".to_string(),
             login_username_input: String::new(),
@@ -1341,7 +1344,7 @@ impl BanksalApp {
     }
 
     pub fn set_turntable_scale(&mut self, pct: u32) {
-        let clamped = pct.clamp(70, 160);
+        let clamped = pct.clamp(70, 200);
         self.turntable_scale_pct = clamped;
         self.turntable_scale_str = clamped.to_string();
         if self.settings.turntable_scale_pct != clamped {
@@ -1549,7 +1552,7 @@ impl BanksalApp {
                 let w = f32::from(b.size.width);
                 if w > 8.0 {
                     let ratio = ((f32::from(pos.x) - f32::from(b.left())) / w).clamp(0.0, 1.0);
-                    let raw = 70.0 + ratio * 90.0;
+                    let raw = 70.0 + ratio * 130.0;
                     let snapped = ((raw / 5.0).round() * 5.0) as u32;
                     self.set_turntable_scale(snapped);
                 }
@@ -1869,6 +1872,21 @@ impl BanksalApp {
         }
     }
 
+    pub fn refresh_current_view(&mut self) {
+        if self.route == Route::Login {
+            return;
+        }
+        let reload_album = if self.route == Route::AlbumDetail {
+            self.detail_album.clone()
+        } else {
+            None
+        };
+        self.refresh_current_account();
+        if let Some(album) = reload_album {
+            self.open_album_detail(album);
+        }
+    }
+
     fn reset_playback_and_account_state(&mut self, cx: &mut Context<Self>) {
         // Simpan posisi akun lama sebelum antrean dibersihkan
         if !self.account_id.is_empty() && !self.queue.is_empty() {
@@ -2080,6 +2098,7 @@ impl BanksalApp {
 
     pub fn switch_account(&mut self, id: &str, cx: &mut Context<Self>) {
         self.close_overlays();
+        self.expired_session_info = None;
         let stay_on_profile = self.route == Route::Profile;
         self.reset_playback_and_account_state(cx);
 
@@ -2123,12 +2142,44 @@ impl BanksalApp {
             return;
         }
         let en = self.is_english();
-        self.remove_account(account_id, cx);
-        self.show_toast(if en {
-            "Password changed or session expired. Please sign in again."
+        let (exp_user, exp_server) = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| (a.username.clone(), a.server_url.clone()))
+            .unwrap_or_else(|| (self.account_id.clone(), self.server_url.clone()));
+        let msg = if en {
+            "Password changed or session expired. Pick another saved account or sign in again."
         } else {
-            "Kata sandi berubah atau sesi berakhir. Silakan masuk kembali."
-        });
+            "Kata sandi berubah atau sesi berakhir. Pilih akun tersimpan lain atau masuk kembali."
+        }
+        .to_string();
+        self.remove_account_inner(account_id, true, cx);
+        self.expired_session_info = Some((exp_user, exp_server, msg));
+        self.login_is_add_account = false;
+        self.login_error.clear();
+        self.route = Route::Login;
+    }
+
+    pub fn retry_expired_login(&mut self) {
+        if let Some((user, srv, _)) = self.expired_session_info.take() {
+            if !srv.is_empty() {
+                self.login_server_input = srv;
+            }
+            self.login_username_input = user;
+            self.login_password_input.clear();
+            self.login_token_input.clear();
+            self.login_mode = "credentials".into();
+            self.login_error.clear();
+        }
+    }
+
+    pub fn dismiss_expired_to_other_login(&mut self) {
+        self.expired_session_info = None;
+        self.login_username_input.clear();
+        self.login_password_input.clear();
+        self.login_token_input.clear();
+        self.login_error.clear();
     }
 
     pub fn set_crash_report_enabled(&mut self, enabled: bool) {
@@ -2156,6 +2207,15 @@ impl BanksalApp {
     }
 
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.remove_account_inner(id, false, cx);
+    }
+
+    fn remove_account_inner(
+        &mut self,
+        id: &str,
+        force_login_picker: bool,
+        cx: &mut Context<Self>,
+    ) {
         let was_active = self.account_id == id;
         if let Some(acct) = self.accounts.iter().find(|a| a.id == id).cloned() {
             self.revoke_token_async(&acct.server_url, acct.token);
@@ -2175,19 +2235,22 @@ impl BanksalApp {
         let _ = self.store.remove_account(id);
         self.accounts = self.store.list_accounts().unwrap_or_default();
         if was_active {
-            if let Some(next_acct) = self.accounts.first().cloned() {
-                self.switch_account(&next_acct.id, cx);
-            } else {
-                self.client = None;
-                self.account_id.clear();
-                self.route = Route::Login;
-                self.login_is_add_account = false;
+            if !force_login_picker {
+                if let Some(next_acct) = self.accounts.first().cloned() {
+                    self.switch_account(&next_acct.id, cx);
+                    return;
+                }
             }
+            self.client = None;
+            self.account_id.clear();
+            self.route = Route::Login;
+            self.login_is_add_account = false;
         }
     }
 
     pub fn open_add_account(&mut self) {
         self.close_overlays();
+        self.expired_session_info = None;
         self.login_is_add_account = true;
         self.login_error.clear();
         self.login_username_input.clear();
@@ -3721,21 +3784,27 @@ impl BanksalApp {
         let Some(item) = self.upload_queue.iter_mut().find(|u| u.id == item_id) else {
             return;
         };
-        if matches!(item.stage.as_str(), "done" | "cancelled" | "failed") {
+        if matches!(item.stage.as_str(), "done" | "cancelled" | "failed" | "processing") {
             return;
         }
         let next_paused = !item.pause.load(Ordering::SeqCst);
         item.pause.store(next_paused, Ordering::SeqCst);
-        if next_paused && item.stage == "uploading" {
+        if next_paused {
             item.stage = "paused".into();
-        } else if !next_paused && item.stage == "paused" {
-            item.stage = "uploading".into();
+        } else if item.stage == "paused" {
+            item.stage = "queued".into();
         }
-        self.upload_paused_all = self
-            .upload_queue
-            .iter()
-            .filter(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused"))
-            .all(|u| u.pause.load(Ordering::SeqCst));
+        let mut has_any = false;
+        let mut all_paused = true;
+        for u in &self.upload_queue {
+            if matches!(u.stage.as_str(), "queued" | "uploading" | "paused") {
+                has_any = true;
+                if !u.pause.load(Ordering::SeqCst) {
+                    all_paused = false;
+                }
+            }
+        }
+        self.upload_paused_all = has_any && all_paused;
     }
 
     pub fn toggle_upload_pause_all(&mut self) {
@@ -3751,10 +3820,10 @@ impl BanksalApp {
         for item in &mut self.upload_queue {
             if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
                 item.pause.store(next_paused, Ordering::SeqCst);
-                if next_paused && item.stage == "uploading" {
+                if next_paused {
                     item.stage = "paused".into();
-                } else if !next_paused && item.stage == "paused" {
-                    item.stage = "uploading".into();
+                } else if item.stage == "paused" {
+                    item.stage = "queued".into();
                 }
             }
         }
@@ -3763,6 +3832,7 @@ impl BanksalApp {
     pub fn cancel_upload_item(&mut self, item_id: u64) {
         let mut abort_now = false;
         let mut blocked_processing = false;
+        let mut saved_uid: Option<String> = None;
         if let Some(item) = self.upload_queue.iter_mut().find(|u| u.id == item_id) {
             if matches!(item.stage.as_str(), "done" | "cancelled" | "failed") {
                 self.upload_queue.retain(|u| u.id != item_id);
@@ -3773,7 +3843,10 @@ impl BanksalApp {
             } else {
                 item.cancel.store(true, Ordering::SeqCst);
                 item.pause.store(false, Ordering::SeqCst);
-                abort_now = item.stage == "uploading" || item.stage == "paused";
+                abort_now = item.stage == "uploading";
+                if let Ok(mut g) = item.saved_upload_id.write() {
+                    saved_uid = g.take();
+                }
                 item.stage = "cancelled".into();
                 item.done_at = Some(Instant::now());
             }
@@ -3786,6 +3859,11 @@ impl BanksalApp {
                 "Sedang menyelesaikan indeks di server — tidak dapat dibatalkan."
             });
             return;
+        }
+        if let (Some(cli), Some(uid)) = (self.client.clone(), saved_uid) {
+            self.rt.spawn(async move {
+                cli.cancel_vault_upload_logged(&uid).await;
+            });
         }
         if abort_now {
             self.cancel_current_upload();
@@ -3845,6 +3923,7 @@ impl BanksalApp {
 
     fn cancel_all_uploads_inner(&mut self, clear_queue: bool) {
         let has_processing = self.upload_queue.iter().any(|u| u.stage == "processing");
+        let mut saved_ids: Vec<String> = Vec::new();
         if clear_queue {
             self.upload_run_gen.fetch_add(1, Ordering::SeqCst);
             self.upload_cancel_all.store(true, Ordering::SeqCst);
@@ -3852,6 +3931,11 @@ impl BanksalApp {
             for item in &mut self.upload_queue {
                 item.cancel.store(true, Ordering::SeqCst);
                 item.pause.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = item.saved_upload_id.write() {
+                    if let Some(uid) = g.take() {
+                        saved_ids.push(uid);
+                    }
+                }
             }
             self.upload_queue.clear();
             self.upload_progress = None;
@@ -3860,6 +3944,11 @@ impl BanksalApp {
                 if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
                     item.cancel.store(true, Ordering::SeqCst);
                     item.pause.store(false, Ordering::SeqCst);
+                    if let Ok(mut g) = item.saved_upload_id.write() {
+                        if let Some(uid) = g.take() {
+                            saved_ids.push(uid);
+                        }
+                    }
                     item.stage = "cancelled".into();
                     item.done_at = Some(Instant::now());
                 }
@@ -3872,6 +3961,14 @@ impl BanksalApp {
             }
         }
         self.upload_paused_all = false;
+        if let Some(cli) = self.client.clone() {
+            for uid in saved_ids {
+                let c = cli.clone();
+                self.rt.spawn(async move {
+                    c.cancel_vault_upload_logged(&uid).await;
+                });
+            }
+        }
         if clear_queue || !has_processing {
             let active_id = self
                 .upload_active_id
@@ -3952,8 +4049,17 @@ impl BanksalApp {
         self.upload_queue
             .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
         self.upload_paused_all = false;
-        let mut job_specs: Vec<(u64, PathBuf, String, u64, Arc<AtomicBool>, Arc<AtomicBool>)> =
-            Vec::with_capacity(total_files);
+        struct UploadJobSpec {
+            id: u64,
+            path: PathBuf,
+            fname: String,
+            size: u64,
+            pause: Arc<AtomicBool>,
+            cancel: Arc<AtomicBool>,
+            saved_upload_id: Arc<std::sync::RwLock<Option<String>>>,
+            resume_state: Option<(String, u64)>,
+        }
+        let mut job_specs: Vec<UploadJobSpec> = Vec::with_capacity(total_files);
         for p in paths {
             let id = self.upload_next_id;
             self.upload_next_id = self.upload_next_id.wrapping_add(1);
@@ -3965,6 +4071,7 @@ impl BanksalApp {
             let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             let pause = Arc::new(AtomicBool::new(false));
             let cancel = Arc::new(AtomicBool::new(false));
+            let saved_upload_id = Arc::new(std::sync::RwLock::new(None));
             self.upload_queue.push(VaultUploadItem {
                 id,
                 filename: fname.clone(),
@@ -3975,18 +4082,28 @@ impl BanksalApp {
                 error: String::new(),
                 pause: pause.clone(),
                 cancel: cancel.clone(),
+                saved_upload_id: saved_upload_id.clone(),
                 done_at: None,
             });
-            job_specs.push((id, p, fname, size, pause, cancel));
+            job_specs.push(UploadJobSpec {
+                id,
+                path: p,
+                fname,
+                size,
+                pause,
+                cancel,
+                saved_upload_id,
+                resume_state: None,
+            });
         }
 
-        let first_name = job_specs[0].2.clone();
+        let first_name = job_specs[0].fname.clone();
         self.upload_progress = Some(UploadProgress {
             filename: format!("[1/{total_files}] {first_name}"),
             index: 1,
             total_files,
             sent_bytes: 0,
-            total_bytes: job_specs[0].3,
+            total_bytes: job_specs[0].size,
             stage: "uploading".into(),
             pct: 0,
         });
@@ -3997,112 +4114,146 @@ impl BanksalApp {
             let mut ok_cnt = 0usize;
             let mut cancelled_cnt = 0usize;
             let mut idx = 0usize;
+            let mut slot_warned = false;
             let mut work_queue = std::collections::VecDeque::from(job_specs);
-            while let Some((item_id, p, fname, item_size, item_pause, item_cancel)) =
-                work_queue.pop_front()
-            {
+            while let Some(mut job) = work_queue.pop_front() {
                 if run_gen_arc.load(Ordering::SeqCst) != run_gen
                     || cancel_all.load(Ordering::SeqCst)
                 {
                     break;
                 }
-                if item_cancel.load(Ordering::SeqCst) {
+                if job.cancel.load(Ordering::SeqCst) {
+                    if let Some((uid, _)) = job.resume_state.take() {
+                        cli.cancel_vault_upload_logged(&uid).await;
+                    }
+                    if let Ok(mut g) = job.saved_upload_id.write() {
+                        *g = None;
+                    }
                     cancelled_cnt += 1;
                     let _ = tx.send(BgEvent::UploadItemUpdate {
                         gen: run_gen,
-                        item_id,
+                        item_id: job.id,
                         sent_bytes: 0,
-                        total_bytes: item_size,
+                        total_bytes: job.size,
                         stage: "cancelled".into(),
                         error: None,
                     });
                     continue;
                 }
-                // If this item is paused and another queued item is unpaused, let it run first
-                if item_pause.load(Ordering::SeqCst)
-                    && work_queue
-                        .iter()
-                        .any(|j| !j.4.load(Ordering::SeqCst) && !j.5.load(Ordering::SeqCst))
+                let open_paused = work_queue
+                    .iter()
+                    .filter(|j| j.resume_state.is_some())
+                    .count();
+                if job.pause.load(Ordering::SeqCst)
+                    && work_queue.iter().any(|j| {
+                        !j.pause.load(Ordering::SeqCst)
+                            && !j.cancel.load(Ordering::SeqCst)
+                            && (j.resume_state.is_some() || open_paused < 4)
+                    })
                 {
-                    work_queue.push_back((item_id, p, fname, item_size, item_pause, item_cancel));
+                    work_queue.push_back(job);
                     continue;
                 }
-                if item_pause.load(Ordering::SeqCst) {
+                // Server caps active upload sessions per user at 4.
+                if job.resume_state.is_none() && open_paused >= 4 {
+                    if !slot_warned {
+                        slot_warned = true;
+                        let _ = tx.send(BgEvent::Toast(if en {
+                            "Max 4 paused uploads reached — resume or cancel one to continue.".into()
+                        } else {
+                            "Maksimal 4 unggahan dijeda tercapai — lanjutkan atau batalkan salah satunya.".into()
+                        }));
+                    }
+                    work_queue.push_back(job);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                if job.pause.load(Ordering::SeqCst) {
+                    let sent_now = job.resume_state.as_ref().map(|(_, off)| *off).unwrap_or(0);
                     let _ = tx.send(BgEvent::UploadItemUpdate {
                         gen: run_gen,
-                        item_id,
-                        sent_bytes: 0,
-                        total_bytes: item_size,
+                        item_id: job.id,
+                        sent_bytes: sent_now,
+                        total_bytes: job.size,
                         stage: "paused".into(),
                         error: None,
                     });
-                    work_queue.push_back((item_id, p, fname, item_size, item_pause, item_cancel));
+                    work_queue.push_back(job);
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     continue;
                 }
+                slot_warned = false;
                 idx += 1;
-                let cur_idx = idx;
+                let cur_idx = idx.min(total_files);
+                let start_off = job.resume_state.as_ref().map(|(_, off)| *off).unwrap_or(0);
                 cancel_file.store(false, Ordering::SeqCst);
                 let _ = tx.send(BgEvent::UploadItemUpdate {
                     gen: run_gen,
-                    item_id,
-                    sent_bytes: 0,
-                    total_bytes: item_size,
+                    item_id: job.id,
+                    sent_bytes: start_off,
+                    total_bytes: job.size,
                     stage: "uploading".into(),
                     error: None,
                 });
                 let cli_f = cli.clone();
                 let tx_p = tx.clone();
-                let fname_c = fname.clone();
+                let fname_c = job.fname.clone();
+                let fname_arg = job.fname.clone();
+                let p_c = job.path.clone();
+                let item_id = job.id;
+                let resume_arg = job.resume_state.clone();
                 let cf = cancel_file.clone();
                 let ca = cancel_all.clone();
-                let ic = item_cancel.clone();
-                let ip = item_pause.clone();
+                let ic = job.cancel.clone();
+                let ic_prog = ic.clone();
+                let ip = job.pause.clone();
                 let rg_p = run_gen_arc.clone();
                 let aid = active_id_slot.clone();
 
                 let child = rt_inner.spawn(async move {
+                    let mut on_prog = move |sent: u64, total: u64, stage: &'static str| {
+                        if rg_p.load(Ordering::SeqCst) != run_gen
+                            || cf.load(Ordering::SeqCst)
+                            || ca.load(Ordering::SeqCst)
+                            || ic_prog.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        let pct = if total > 0 {
+                            ((sent * 100) / total).min(100) as u8
+                        } else {
+                            0
+                        };
+                        let _ = tx_p.send(BgEvent::UploadItemUpdate {
+                            gen: run_gen,
+                            item_id,
+                            sent_bytes: sent,
+                            total_bytes: total,
+                            stage: stage.to_string(),
+                            error: None,
+                        });
+                        let _ = tx_p.send(BgEvent::UploadUpdate {
+                            gen: run_gen,
+                            progress: Some(UploadProgress {
+                                filename: format!("[{cur_idx}/{total_files}] {fname_c}"),
+                                index: cur_idx,
+                                total_files,
+                                sent_bytes: sent,
+                                total_bytes: total,
+                                stage: stage.to_string(),
+                                pct,
+                            }),
+                        });
+                    };
                     cli_f
-                        .upload_vault_file_with_progress_pausable(
-                            &p,
-                            &fname,
+                        .upload_vault_file_resumable(
+                            &p_c,
+                            &fname_arg,
+                            resume_arg,
                             ip,
-                            ic.clone(),
+                            ic,
                             Some(aid),
-                            move |sent, total, stage| {
-                                if rg_p.load(Ordering::SeqCst) != run_gen
-                                    || cf.load(Ordering::SeqCst)
-                                    || ca.load(Ordering::SeqCst)
-                                    || ic.load(Ordering::SeqCst)
-                                {
-                                    return;
-                                }
-                                let pct = if total > 0 {
-                                    ((sent * 100) / total).min(100) as u8
-                                } else {
-                                    0
-                                };
-                                let _ = tx_p.send(BgEvent::UploadItemUpdate {
-                                    gen: run_gen,
-                                    item_id,
-                                    sent_bytes: sent,
-                                    total_bytes: total,
-                                    stage: stage.to_string(),
-                                    error: None,
-                                });
-                                let _ = tx_p.send(BgEvent::UploadUpdate {
-                                    gen: run_gen,
-                                    progress: Some(UploadProgress {
-                                        filename: format!("[{cur_idx}/{total_files}] {fname_c}"),
-                                        index: cur_idx,
-                                        total_files,
-                                        sent_bytes: sent,
-                                        total_bytes: total,
-                                        stage: stage.to_string(),
-                                        pct,
-                                    }),
-                                });
-                            },
+                            &mut on_prog,
                         )
                         .await
                 });
@@ -4122,44 +4273,82 @@ impl BanksalApp {
                     break;
                 }
                 match join_res {
-                    Ok(Ok(())) => {
+                    Ok(Ok(banksal_core::UploadOutcome::Completed)) => {
+                        if let Ok(mut g) = job.saved_upload_id.write() {
+                            *g = None;
+                        }
                         ok_cnt += 1;
                         let _ = tx.send(BgEvent::UploadItemUpdate {
                             gen: run_gen,
-                            item_id,
-                            sent_bytes: item_size,
-                            total_bytes: item_size,
+                            item_id: job.id,
+                            sent_bytes: job.size,
+                            total_bytes: job.size,
                             stage: "done".into(),
                             error: None,
                         });
                     }
-                    _ if cancel_file.load(Ordering::SeqCst) || item_cancel.load(Ordering::SeqCst) => {
+                    Ok(Ok(banksal_core::UploadOutcome::Paused {
+                        upload_id,
+                        offset,
+                        total_size,
+                    })) => {
+                        if upload_id.is_empty() {
+                            if let Ok(mut g) = job.saved_upload_id.write() {
+                                *g = None;
+                            }
+                            job.resume_state = None;
+                        } else {
+                            if let Ok(mut g) = job.saved_upload_id.write() {
+                                *g = Some(upload_id.clone());
+                            }
+                            job.resume_state = Some((upload_id, offset));
+                        }
+                        let _ = tx.send(BgEvent::UploadItemUpdate {
+                            gen: run_gen,
+                            item_id: job.id,
+                            sent_bytes: offset,
+                            total_bytes: total_size,
+                            stage: "paused".into(),
+                            error: None,
+                        });
+                        work_queue.push_back(job);
+                    }
+                    _ if cancel_file.load(Ordering::SeqCst) || job.cancel.load(Ordering::SeqCst) => {
+                        if let Ok(mut g) = job.saved_upload_id.write() {
+                            *g = None;
+                        }
                         cancelled_cnt += 1;
                         let _ = tx.send(BgEvent::UploadItemUpdate {
                             gen: run_gen,
-                            item_id,
+                            item_id: job.id,
                             sent_bytes: 0,
-                            total_bytes: item_size,
+                            total_bytes: job.size,
                             stage: "cancelled".into(),
                             error: None,
                         });
                     }
                     Ok(Err(e)) => {
+                        if let Ok(mut g) = job.saved_upload_id.write() {
+                            *g = None;
+                        }
                         let _ = tx.send(BgEvent::UploadItemUpdate {
                             gen: run_gen,
-                            item_id,
+                            item_id: job.id,
                             sent_bytes: 0,
-                            total_bytes: item_size,
+                            total_bytes: job.size,
                             stage: "failed".into(),
                             error: Some(e.user_message(en)),
                         });
                     }
                     Err(e) => {
+                        if let Ok(mut g) = job.saved_upload_id.write() {
+                            *g = None;
+                        }
                         let _ = tx.send(BgEvent::UploadItemUpdate {
                             gen: run_gen,
-                            item_id,
+                            item_id: job.id,
                             sent_bytes: 0,
-                            total_bytes: item_size,
+                            total_bytes: job.size,
                             stage: "failed".into(),
                             error: Some(e.to_string()),
                         });
@@ -5773,6 +5962,12 @@ impl BanksalApp {
         }
 
         // Global shortcuts saat tidak sedang mengetik
+        let is_ctrl = ks.modifiers.control || ks.modifiers.platform;
+        if (ks.key == "f5" || (is_ctrl && ks.key.eq_ignore_ascii_case("r"))) && self.route != Route::Login {
+            self.refresh_current_view();
+            cx.notify();
+            return;
+        }
         if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
             if ks.key == "space" && self.route != Route::Login {
                 self.toggle_play();
@@ -7149,6 +7344,7 @@ impl BanksalApp {
                 if ok {
                     if let Some(acct) = account {
                         self.reset_playback_and_account_state(cx);
+                        self.expired_session_info = None;
                         self.login_is_add_account = false;
                         self.login_password_input.clear();
                         self.login_token_input.clear();

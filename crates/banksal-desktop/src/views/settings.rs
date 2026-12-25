@@ -710,7 +710,7 @@ fn render_sec_02_display(
         );
     }
 
-    let tt_norm = ((app.turntable_scale_pct as f32 - 70.0) / 90.0).clamp(0.0, 1.0);
+    let tt_norm = ((app.turntable_scale_pct as f32 - 70.0) / 130.0).clamp(0.0, 1.0);
     let txt_norm = ((app.player_text_scale_pct as f32 - 75.0) / 75.0).clamp(0.0, 1.0);
     let lglow_norm = (app.lyric_glow_pct as f32 / 150.0).clamp(0.0, 1.0);
     let lblur_norm = (app.lyric_blur_pct as f32 / 100.0).clamp(0.0, 1.0);
@@ -977,7 +977,7 @@ fn render_sec_02_display(
             tr("turntable_size", en),
             app.turntable_scale_pct,
             tt_norm,
-            &[85, 100, 130, 160],
+            &[85, 100, 130, 160, 200],
             ActiveInput::TurntableScaleInput,
             SettingsDrag::TurntableScale,
             app.tt_slider_bounds.clone(),
