@@ -65,6 +65,7 @@ import id.banksal.player.ui.theme.BanksalTheme
 fun LoginScreen(
     busy: Boolean,
     statusMessage: String?,
+    statusIsError: Boolean = false,
     onLogin: (server: String, user: String, pass: String) -> Unit,
     onLoginToken: (server: String, token: String) -> Unit,
     canCancel: Boolean = false,
@@ -580,7 +581,7 @@ fun LoginScreen(
                 if (!statusMessage.isNullOrBlank() && (expiredSession == null || statusMessage != expiredSession.message)) {
                     Text(
                         text = statusMessage,
-                        color = if (expiredSession == null) c.error else c.soft,
+                        color = if (statusIsError && expiredSession == null) c.error else c.soft,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )

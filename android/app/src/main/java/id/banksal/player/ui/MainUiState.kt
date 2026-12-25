@@ -115,6 +115,7 @@ data class MainUiState(
     val vaultQuota: VaultQuota = VaultQuota(),
     val settings: AppSettings = AppSettings(),
     val statusMessage: String? = null,
+    val statusIsError: Boolean = false,
 
     // Navigasi
     val dockTab: DockTab = DockTab.HOME,

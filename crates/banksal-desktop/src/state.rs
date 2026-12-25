@@ -5126,25 +5126,37 @@ impl BanksalApp {
                 .await
             {
                 Ok(new_token) => {
-                    if agen_ref.load(Ordering::SeqCst) == gen {
-                        let msg = if new_token.is_some() {
-                            if en {
-                                "Password updated. Other devices have been signed out.".into()
-                            } else {
-                                "Kata sandi diperbarui. Perangkat lain otomatis keluar.".into()
-                            }
-                        } else if en {
-                            "Password updated. Please sign in again.".into()
-                        } else {
-                            "Kata sandi diperbarui. Silakan masuk kembali.".into()
-                        };
-                        let _ = tx.send(BgEvent::PasswordChanged {
+                    // Advance account_gen atomically before queuing PasswordChanged so stale 401s cannot log out the renewed session.
+                    let event_gen = if new_token.is_some() {
+                        match agen_ref.compare_exchange(
                             gen,
-                            account_id: acct_id,
-                            new_token,
-                            message: msg,
-                        });
-                    }
+                            gen + 1,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => gen + 1,
+                            Err(cur) => cur,
+                        }
+                    } else {
+                        gen
+                    };
+                    let msg = if new_token.is_some() {
+                        if en {
+                            "Password updated. Other devices have been signed out.".into()
+                        } else {
+                            "Kata sandi diperbarui. Perangkat lain otomatis keluar.".into()
+                        }
+                    } else if en {
+                        "Password updated. Please sign in again.".into()
+                    } else {
+                        "Kata sandi diperbarui. Silakan masuk kembali.".into()
+                    };
+                    let _ = tx.send(BgEvent::PasswordChanged {
+                        gen: event_gen,
+                        account_id: acct_id,
+                        new_token,
+                        message: msg,
+                    });
                 }
                 Err(e) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
@@ -7537,14 +7549,24 @@ impl BanksalApp {
                 new_token,
                 message,
             } => {
-                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
-                    return;
-                }
+                let is_active = self.account_id == account_id
+                    && self.account_gen.load(Ordering::SeqCst) == gen;
                 if let Some(tok) = new_token {
-                    let _ = self.store.update_account_token(&account_id, &tok);
-                    self.accounts = self.store.list_accounts().unwrap_or_default();
-                    self.show_toast(message);
-                } else {
+                    let save_res = self.store.update_account_token(&account_id, &tok);
+                    if let Ok(list) = self.store.list_accounts() {
+                        self.accounts = list;
+                    }
+                    if let Err(_) = save_res {
+                        let warn = if self.is_english() {
+                            "Password updated, but failed to save the new session locally. You may need to sign in again after restarting."
+                        } else {
+                            "Kata sandi diperbarui, tetapi sesi baru gagal disimpan lokal. Kamu mungkin perlu masuk ulang setelah restart."
+                        };
+                        self.show_toast(warn.to_string());
+                    } else if is_active {
+                        self.show_toast(message);
+                    }
+                } else if is_active {
                     self.sign_out_preserving_data(cx);
                     self.show_toast(message);
                 }

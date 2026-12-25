@@ -209,14 +209,36 @@ fn err_json_api(err: &banksal_core::ApiError, en: bool) -> String {
     .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
 }
 
-fn err_json_anyhow(err: &anyhow::Error, en: bool) -> String {
+fn err_json_login(err: &anyhow::Error, en: bool, is_token: bool) -> String {
+    // Never emit unauthorized/account_id here so a failed candidate login cannot expire the active session.
     if let Some(api) = err.downcast_ref::<banksal_core::ApiError>() {
-        return err_json_api(api, en);
+        let msg = if api.is_session_expired() {
+            if is_token {
+                if en {
+                    "Invalid or revoked API token.".to_string()
+                } else {
+                    "Token API tidak valid atau sudah dicabut.".to_string()
+                }
+            } else if en {
+                "Incorrect username or password.".to_string()
+            } else {
+                "Username atau kata sandi salah.".to_string()
+            }
+        } else {
+            api.user_message(en)
+        };
+        return err_json(msg);
     }
     let raw = err.to_string();
     let lower = raw.to_ascii_lowercase();
     let msg = if lower.contains("invalid credentials") || lower.contains("401 unauthorized") {
-        if en {
+        if is_token {
+            if en {
+                "Invalid or revoked API token."
+            } else {
+                "Token API tidak valid atau sudah dicabut."
+            }
+        } else if en {
             "Incorrect username or password."
         } else {
             "Username atau kata sandi salah."
@@ -1249,7 +1271,7 @@ pub fn op_login(server: &str, user: &str, pass: &str) -> String {
         }
         Err(e) => {
             let en = core_is_english(&core);
-            err_json_anyhow(&e, en)
+            err_json_login(&e, en, false)
         }
     }
 }
@@ -1308,7 +1330,7 @@ pub fn op_login_token(server: &str, token: &str) -> String {
         }
         Err(e) => {
             let en = core_is_english(&core);
-            err_json_anyhow(&e, en)
+            err_json_login(&e, en, true)
         }
     }
 }
@@ -2877,15 +2899,31 @@ pub fn op_change_password_with_code(
             Some(trimmed)
         }
     };
+    let target_account_id = current_account_id(&core);
     match core
         .rt
         .block_on(cli.change_password_with_code(current_password, new_password, code_opt))
     {
         Ok(Some(new_tok)) => {
+            let save_err = if !target_account_id.is_empty() {
+                core.store
+                    .update_account_token(&target_account_id, &new_tok)
+                    .err()
+            } else {
+                None
+            };
             if let Some(ref mut acct) = *core.account.lock().unwrap() {
-                let _ = core.store.update_account_token(&acct.id, &new_tok);
-                acct.token_hint = new_tok.chars().take(10).collect::<String>() + "…";
-                acct.token = new_tok;
+                if acct.id == target_account_id {
+                    acct.token_hint = new_tok.chars().take(10).collect::<String>() + "…";
+                    acct.token = new_tok;
+                }
+            }
+            if save_err.is_some() {
+                return err_json(if en {
+                    "Password updated, but failed to save the new session locally. You may need to sign in again after restarting."
+                } else {
+                    "Kata sandi diperbarui, tetapi sesi baru gagal disimpan di perangkat. Kamu mungkin perlu masuk ulang setelah aplikasi dimulai ulang."
+                });
             }
             ok_json(true)
         }

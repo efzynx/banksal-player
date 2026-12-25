@@ -173,7 +173,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 passwordOtpSentTo = "",
                                 vaultUploads = emptyList(),
                                 vaultBulkBusy = false,
+                                resetStep = "",
+                                resetInfo = null,
+                                resetError = null,
+                                resetBusy = false,
+                                resetGen = it.resetGen + 1L,
                                 statusMessage = msg,
+                                statusIsError = false,
                             )
                         }
                     }
@@ -442,15 +448,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAddAccountOpen(open: Boolean) {
-        _ui.update { it.copy(addAccountOpen = open, expiredSessionInfo = null, statusMessage = null) }
+        _ui.update { it.copy(addAccountOpen = open, expiredSessionInfo = null, statusMessage = null, statusIsError = false) }
     }
 
     fun retryExpiredLogin() {
-        _ui.update { it.copy(expiredSessionInfo = null, statusMessage = null) }
+        _ui.update {
+            it.copy(
+                expiredSessionInfo = null,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+                resetBusy = false,
+                resetGen = it.resetGen + 1L,
+                statusMessage = null,
+                statusIsError = false,
+            )
+        }
     }
 
     fun dismissExpiredToOtherLogin() {
-        _ui.update { it.copy(expiredSessionInfo = null, statusMessage = null) }
+        _ui.update {
+            it.copy(
+                expiredSessionInfo = null,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+                resetBusy = false,
+                resetGen = it.resetGen + 1L,
+                statusMessage = null,
+                statusIsError = false,
+            )
+        }
     }
 
     private fun friendlyAuthError(raw: String?, isEn: Boolean, isToken: Boolean = false): String {
@@ -468,7 +496,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (low.contains("403") || low.contains("forbidden")) {
             return if (isEn) "Access denied. Check your account status." else "Akses ditolak. Periksa status akun kamu."
         }
-        if (low.contains("429") || low.contains("too many")) {
+        if ((low.contains("429") || low.contains("too many")) &&
+            !low.contains("try again in") && !low.contains("coba lagi dalam")
+        ) {
             return if (isEn) "Too many attempts. Wait a moment and try again." else "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
         }
         if (low.contains("timeout") || low.contains("timed out") || low.contains("failed to connect") ||
@@ -500,10 +530,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun login(server: String, user: String, pass: String) {
         if (server.isBlank() || user.isBlank() || pass.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Server, username, dan kata sandi wajib diisi.") }
+            _ui.update { it.copy(statusMessage = "Server, username, dan kata sandi wajib diisi.", statusIsError = true) }
             return
         }
-        _ui.update { it.copy(busy = true, statusMessage = null) }
+        _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.login(server, user, pass)
                 .onSuccess { acct ->
@@ -567,17 +597,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     val isEn = !uiStrings().isIndonesian
-                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn)) }
+                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn), statusIsError = true) }
                 }
         }
     }
 
     fun loginToken(server: String, token: String) {
         if (server.isBlank() || token.isBlank()) {
-            _ui.update { it.copy(statusMessage = "Server dan token bks_pat_ wajib diisi.") }
+            _ui.update { it.copy(statusMessage = "Server dan token bks_pat_ wajib diisi.", statusIsError = true) }
             return
         }
-        _ui.update { it.copy(busy = true, statusMessage = null) }
+        _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.loginToken(server, token)
                 .onSuccess { acct ->
@@ -641,7 +671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     val isEn = !uiStrings().isIndonesian
-                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn, isToken = true)) }
+                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn, isToken = true), statusIsError = true) }
                 }
         }
     }
@@ -696,6 +726,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     passwordBusy = false,
                     vaultBulkBusy = false,
                     statusMessage = message,
+                    statusIsError = false,
                 )
             }
         }
@@ -1682,6 +1713,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 passwordBusy = false,
                                 passwordOtpSentTo = "",
                                 statusMessage = msg,
+                                statusIsError = false,
                             )
                         }
                     } else {
@@ -2226,6 +2258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             passwordBusy = false,
                             vaultBulkBusy = false,
                             statusMessage = "Beralih ke akun ${acct.username}.",
+                            statusIsError = false,
                         )
                     }
                     restorePlaybackSession()

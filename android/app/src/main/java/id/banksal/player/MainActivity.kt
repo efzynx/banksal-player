@@ -523,6 +523,7 @@ private fun BanksalRootApp(
         LoginScreen(
             busy = state.busy,
             statusMessage = state.statusMessage,
+            statusIsError = state.statusIsError,
             onLogin = vm::login,
             onLoginToken = vm::loginToken,
             canCancel = state.loggedIn && state.addAccountOpen,

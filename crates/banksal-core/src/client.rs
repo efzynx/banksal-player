@@ -1631,7 +1631,7 @@ impl BanksalClient {
                 let sc = if init_resp.chunk_size > 0 {
                     init_resp.chunk_size
                 } else {
-                    4 * 1024 * 1024
+                    1024 * 1024
                 };
                 (init_resp.upload_id, 0u64, sc)
             }
@@ -1838,7 +1838,7 @@ impl BanksalClient {
                 server_chunk = if init_resp.chunk_size > 0 {
                     init_resp.chunk_size
                 } else {
-                    4 * 1024 * 1024
+                    1024 * 1024
                 };
                 chunk_size = server_chunk.clamp(256 * 1024, 4 * 1024 * 1024);
                 buf.resize(chunk_size, 0);
