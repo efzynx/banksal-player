@@ -2866,31 +2866,78 @@ impl ProgressiveHttpSource {
                     let cli = reqwest::blocking::Client::builder()
                         .timeout(Duration::from_secs(300))
                         .build()?;
-                    let mut req = cli.get(&url);
-                    if let Some(tok) = auth_header.as_deref().filter(|t| !t.trim().is_empty()) {
-                        // Sertakan Range agar endpoint /media proxy tetap mengenali
-                        // permintaan ini sebagai streaming bertahap, bukan unduh penuh.
-                        req = req
-                            .bearer_auth(tok)
-                            .header(reqwest::header::RANGE, "bytes=0-");
-                    }
-                    let mut resp = req.send()?.error_for_status()?;
-                    if let Some(len) = resp.content_length() {
-                        let (lock, cvar) = &*bg_state;
-                        lock.lock().unwrap().total = Some(len);
-                        cvar.notify_all();
-                    }
+                    let mut offset: u64 = 0;
+                    let mut total: Option<u64> = None;
                     let mut buf = [0u8; 64 * 1024];
                     loop {
-                        let n = resp.read(&mut buf)?;
-                        if n == 0 {
+                        let mut req = cli
+                            .get(&url)
+                            .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+                            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                        if let Some(tok) = auth_header.as_deref().filter(|t| !t.trim().is_empty()) {
+                            req = req.bearer_auth(tok);
+                        }
+                        let mut resp = req.send()?;
+                        if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
                             break;
                         }
-                        writer.write_all(&buf[..n])?;
-                        writer.flush()?;
-                        let (lock, cvar) = &*bg_state;
-                        lock.lock().unwrap().written += n as u64;
-                        cvar.notify_all();
+                        resp = resp.error_for_status()?;
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                            if total.is_none() {
+                                if let Some(t) = resp
+                                    .headers()
+                                    .get(reqwest::header::CONTENT_RANGE)
+                                    .and_then(|v| v.to_str().ok())
+                                    .and_then(|s| s.rsplit('/').next())
+                                    .and_then(|n| n.trim().parse::<u64>().ok())
+                                {
+                                    total = Some(t);
+                                    let (lock, cvar) = &*bg_state;
+                                    lock.lock().unwrap().total = Some(t);
+                                    cvar.notify_all();
+                                }
+                            }
+                        } else if status == reqwest::StatusCode::OK {
+                            if offset > 0 {
+                                writer.set_len(0)?;
+                                writer.seek(SeekFrom::Start(0))?;
+                                offset = 0;
+                                let (lock, cvar) = &*bg_state;
+                                lock.lock().unwrap().written = 0;
+                                cvar.notify_all();
+                            }
+                            if let Some(len) = resp.content_length() {
+                                total = Some(len);
+                                let (lock, cvar) = &*bg_state;
+                                lock.lock().unwrap().total = Some(len);
+                                cvar.notify_all();
+                            }
+                        }
+                        let prev_offset = offset;
+                        loop {
+                            let n = resp.read(&mut buf)?;
+                            if n == 0 {
+                                break;
+                            }
+                            writer.write_all(&buf[..n])?;
+                            writer.flush()?;
+                            offset += n as u64;
+                            let (lock, cvar) = &*bg_state;
+                            lock.lock().unwrap().written = offset;
+                            cvar.notify_all();
+                        }
+                        if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                            break;
+                        }
+                        if offset == prev_offset {
+                            break;
+                        }
+                        if let Some(t) = total {
+                            if offset >= t {
+                                break;
+                            }
+                        }
                     }
                     Ok(())
                 })();

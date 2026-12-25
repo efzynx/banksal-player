@@ -4503,9 +4503,6 @@ impl BanksalApp {
             }
         }
         self.vault_confirm_public_download = false;
-        if self.vault_selected_has_byo() && self.vault_edit_vis == "public_stream" {
-            self.vault_edit_vis = "private".into();
-        }
     }
 
     pub fn vault_selected_has_byo(&self) -> bool {

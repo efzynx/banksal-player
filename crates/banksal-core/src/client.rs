@@ -464,12 +464,9 @@ impl BanksalClient {
         if stream.direct {
             return None;
         }
-        let u = stream.url.trim();
-        // Only send the main API bearer token to relative paths or the API origin (never to external workers/R2).
-        if u.starts_with('/') {
-            return self.bearer_token();
-        }
-        let parsed = Url::parse(u).ok()?;
+        // Resolve exactly like HTTP callers so protocol-relative URLs (//host/...) never receive the API bearer token.
+        let full = self.resolve_asset_url(&stream.url);
+        let parsed = Url::parse(&full).ok()?;
         let same_origin = parsed.scheme() == self.base_url.scheme()
             && parsed.host_str() == self.base_url.host_str()
             && parsed.port_or_known_default() == self.base_url.port_or_known_default();
@@ -1974,9 +1971,11 @@ impl BanksalClient {
 
         let mut buf: Vec<u8> = Vec::new();
         let mut expected_total: Option<usize> = None;
-        const MAX_ATTEMPTS: usize = 5;
+        const MAX_ERROR_RETRIES: usize = 5;
+        const MAX_CHUNKS: usize = 512;
+        let mut err_attempts: usize = 0;
 
-        for attempt in 0..MAX_ATTEMPTS {
+        for _ in 0..MAX_CHUNKS {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
             if let Some(tok) = self.stream_auth_header(stream) {
@@ -1984,10 +1983,9 @@ impl BanksalClient {
                     headers.insert(AUTHORIZATION, val);
                 }
             }
-            if !buf.is_empty() {
-                if let Ok(val) = HeaderValue::from_str(&format!("bytes={}-", buf.len())) {
-                    headers.insert(RANGE, val);
-                }
+            // Always send Range so edge workers requiring Range accept the initial fetch.
+            if let Ok(val) = HeaderValue::from_str(&format!("bytes={}-", buf.len())) {
+                headers.insert(RANGE, val);
             }
 
             let resp_res = self
@@ -1999,8 +1997,9 @@ impl BanksalClient {
             let mut resp = match resp_res {
                 Ok(r) => r,
                 Err(e) => {
-                    if attempt + 1 < MAX_ATTEMPTS {
-                        tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                    err_attempts += 1;
+                    if err_attempts < MAX_ERROR_RETRIES {
+                        tokio::time::sleep(Duration::from_millis(400 * (err_attempts as u64))).await;
                         continue;
                     }
                     return Err(ApiError::Network(e));
@@ -2009,7 +2008,6 @@ impl BanksalClient {
 
             let status = resp.status();
             if status == StatusCode::RANGE_NOT_SATISFIABLE && !buf.is_empty() {
-                // Sudah terunduh penuh sampai akhir
                 let done = buf.len() as u64;
                 on_progress(done, expected_total.map(|t| t as u64).unwrap_or(done));
                 return Ok(buf);
@@ -2019,7 +2017,6 @@ impl BanksalClient {
             }
 
             if status == StatusCode::OK {
-                // Server tidak membalas 206 Partial Content; mulai ulang buffer dari byte 0
                 buf.clear();
                 if let Some(cl) = resp.content_length().and_then(|v| usize::try_from(v).ok()) {
                     expected_total = Some(cl);
@@ -2027,22 +2024,21 @@ impl BanksalClient {
                         buf.reserve(cl);
                     }
                 }
-            } else if status == StatusCode::PARTIAL_CONTENT {
-                if expected_total.is_none() {
-                    if let Some(total) = resp
-                        .headers()
-                        .get(CONTENT_RANGE)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.rsplit('/').next())
-                        .and_then(|n| n.parse::<usize>().ok())
-                    {
-                        expected_total = Some(total);
-                    }
+            } else if status == StatusCode::PARTIAL_CONTENT && expected_total.is_none() {
+                if let Some(total) = resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.rsplit('/').next())
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    expected_total = Some(total);
                 }
             }
 
+            let prev_len = buf.len();
             let total_u64 = expected_total.map(|t| t as u64).unwrap_or(0);
-            on_progress(buf.len() as u64, total_u64);
+            on_progress(prev_len as u64, total_u64);
 
             let mut chunk_err: Option<reqwest::Error> = None;
             loop {
@@ -2063,17 +2059,26 @@ impl BanksalClient {
             }
 
             if let Some(err) = chunk_err {
-                if attempt + 1 < MAX_ATTEMPTS {
-                    tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                err_attempts += 1;
+                if err_attempts < MAX_ERROR_RETRIES {
+                    tokio::time::sleep(Duration::from_millis(500 * (err_attempts as u64))).await;
                     continue;
                 }
                 return Err(ApiError::Network(err));
             }
 
             if let Some(total) = expected_total {
-                if buf.len() < total && attempt + 1 < MAX_ATTEMPTS {
-                    tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
-                    continue;
+                if buf.len() < total {
+                    // Forward progress on a clamped 206 chunk should not burn error retries.
+                    if status == StatusCode::PARTIAL_CONTENT && buf.len() > prev_len {
+                        err_attempts = 0;
+                        continue;
+                    }
+                    err_attempts += 1;
+                    if err_attempts < MAX_ERROR_RETRIES {
+                        tokio::time::sleep(Duration::from_millis(400 * (err_attempts as u64))).await;
+                        continue;
+                    }
                 }
             }
 
@@ -2085,6 +2090,16 @@ impl BanksalClient {
             return Ok(buf);
         }
 
+        let final_len = buf.len() as u64;
+        if let Some(total) = expected_total {
+            if buf.len() < total {
+                return Err(ApiError::InvalidUrl("Unduhan terputus sebelum berkas lengkap.".into()));
+            }
+        }
+        on_progress(
+            final_len,
+            expected_total.map(|t| t as u64).unwrap_or(final_len),
+        );
         Ok(buf)
     }
 
@@ -2413,14 +2428,30 @@ mod tests {
             ..Default::default()
         };
 
+        let proto_rel_worker = StreamResponse {
+            url: "//stream.banksal.my.id/stream?key=global/a.flac&sig=abc".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+        let rel_no_slash = StreamResponse {
+            url: "api/v1/library/tracks/trk-1/media".to_string(),
+            direct: false,
+            ..Default::default()
+        };
+
         assert_eq!(client.stream_auth_header(&direct), None);
         assert_eq!(client.stream_auth_header(&worker), None);
+        assert_eq!(client.stream_auth_header(&proto_rel_worker), None);
         assert_eq!(
             client.stream_auth_header(&proxy).as_deref(),
             Some("bks_pat_demo123")
         );
         assert_eq!(
             client.stream_auth_header(&same_origin_proxy).as_deref(),
+            Some("bks_pat_demo123")
+        );
+        assert_eq!(
+            client.stream_auth_header(&rel_no_slash).as_deref(),
             Some("bks_pat_demo123")
         );
     }
