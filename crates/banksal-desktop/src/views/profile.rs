@@ -42,6 +42,77 @@ fn open_avatar_picker(en: bool, cx: &mut Context<BanksalApp>) {
     .detach();
 }
 
+pub(crate) fn web_admin_url(server_url: &str) -> Option<String> {
+    let trimmed = server_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("https://") {
+            ("https", &trimmed[8..])
+        } else if lower.starts_with("http://") {
+            ("http", &trimmed[7..])
+        } else {
+            return None;
+        }
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host_only = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host_only == "api.banksal.my.id" {
+        return Some("https://banksal.my.id/admin".to_string());
+    }
+    Some(format!("{scheme}://{authority}/admin"))
+}
+
+#[cfg(test)]
+mod web_admin_url_tests {
+    use super::web_admin_url;
+
+    #[test]
+    fn maps_official_api_origin_to_web_portal() {
+        assert_eq!(
+            web_admin_url("https://api.banksal.my.id"),
+            Some("https://banksal.my.id/admin".into())
+        );
+        assert_eq!(
+            web_admin_url("https://API.BANKSAL.MY.ID/api/v1?foo=1#bar"),
+            Some("https://banksal.my.id/admin".into())
+        );
+    }
+
+    #[test]
+    fn strips_path_query_fragment_for_self_hosted_origins() {
+        assert_eq!(
+            web_admin_url("https://music.example.com/sub/path?x=1#frag"),
+            Some("https://music.example.com/admin".into())
+        );
+        assert_eq!(
+            web_admin_url("http://127.0.0.1:8080/api"),
+            Some("http://127.0.0.1:8080/admin".into())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_non_http_urls() {
+        assert_eq!(web_admin_url("ftp://banksal.my.id"), None);
+        assert_eq!(web_admin_url("javascript:alert(1)"), None);
+        assert_eq!(web_admin_url("https://user:pass@banksal.my.id"), None);
+        assert_eq!(web_admin_url(""), None);
+    }
+}
+
 pub fn render_profile(
     app: &mut BanksalApp,
     p: &Palette,
@@ -347,11 +418,9 @@ pub fn render_profile(
                         .child(if en { "Plans" } else { "Paket" }),
                 )
                 .when(app.is_owner(), |row| {
-                    let admin_url = format!("{}/admin", app.server_url.trim().trim_end_matches('/'));
-                    let valid_http = admin_url.starts_with("https://") || admin_url.starts_with("http://");
-                    if !valid_http {
+                    let Some(admin_url) = web_admin_url(&app.server_url) else {
                         return row;
-                    }
+                    };
                     row.child(
                         div()
                             .id("prof-open-web-admin")
@@ -366,7 +435,7 @@ pub fn render_profile(
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.open_url(&admin_url);
                             }))
-                            .child(if en { "Web Admin" } else { "Web Admin" }),
+                            .child("Web Admin"),
                     )
                 })
                 .child(
