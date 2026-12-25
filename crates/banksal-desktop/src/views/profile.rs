@@ -6,12 +6,14 @@ use gpui::{
 
 use crate::components::{
     avatar_square, danger_btn, equalizer_bars, hairline, icon_btn, multiline_input_box, neu_pill,
-    primary_btn, recessed_box, surface_card, text_input_box, tier_badge, tier_badge_sm,
-    tier_badge_styled,
+    primary_btn, recessed_box, surface_card, text_input_box, text_input_box_validated, tier_badge,
+    tier_badge_sm, tier_badge_styled,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
-use crate::state::{format_chart_bucket_display, ActiveInput, BanksalApp};
+use crate::state::{
+    format_chart_bucket_display, web_portal_origin, ActiveInput, BanksalApp, StatsChartState,
+};
 use crate::theme::{font_mono, Palette};
 use crate::views::player::{paint_circle_fill, paint_circle_stroke};
 
@@ -43,37 +45,7 @@ fn open_avatar_picker(en: bool, cx: &mut Context<BanksalApp>) {
 }
 
 pub(crate) fn web_admin_url(server_url: &str) -> Option<String> {
-    let trimmed = server_url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return None;
-    }
-    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-        ("https", r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        ("http", r)
-    } else {
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("https://") {
-            ("https", &trimmed[8..])
-        } else if lower.starts_with("http://") {
-            ("http", &trimmed[7..])
-        } else {
-            return None;
-        }
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let host_only = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if host_only == "api.banksal.my.id" {
-        return Some("https://banksal.my.id/admin".to_string());
-    }
-    Some(format!("{scheme}://{authority}/admin"))
+    web_portal_origin(server_url).map(|origin| format!("{origin}/admin"))
 }
 
 #[cfg(test)]
@@ -367,13 +339,15 @@ pub fn render_profile(
                 ),
         )
         .child(
-            // Editorial Underlined Actions side-by-side centered (1:1 Gambar 2!)
+            // Wrapped centered actions so Sign out never overflows the left profile card
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_center()
-                .gap(px(36.0))
+                .gap_x(px(18.0))
+                .gap_y(px(10.0))
                 .pt(px(4.0))
                 .child(
                     div()
@@ -495,8 +469,63 @@ fn render_liner_overview(
     let playing = app.is_playing();
     let tick = app.tick_counter;
 
+    let is_period_ready = matches!(&app.stats_chart_state, StatsChartState::Ready(_));
+    let period_stats = match &app.stats_chart_state {
+        StatsChartState::Ready(st) => Some(st),
+        _ => app.profile_stats.as_ref(),
+    };
+    let period_lbl = if is_period_ready {
+        match app.stats_period.as_str() {
+            "day" => {
+                if en {
+                    "Today"
+                } else {
+                    "Hari ini"
+                }
+            }
+            "week" => {
+                if en {
+                    "Last 7 days"
+                } else {
+                    "7 hari terakhir"
+                }
+            }
+            "month" => {
+                if en {
+                    "Last 30 days"
+                } else {
+                    "30 hari terakhir"
+                }
+            }
+            "year" => {
+                if en {
+                    "Last 12 months"
+                } else {
+                    "12 bulan terakhir"
+                }
+            }
+            _ => {
+                if en {
+                    "Selected period"
+                } else {
+                    "Periode dipilih"
+                }
+            }
+        }
+    } else if app.profile_stats.is_some() {
+        if en {
+            "All time"
+        } else {
+            "Sepanjang waktu"
+        }
+    } else if en {
+        "Latest history"
+    } else {
+        "Riwayat terbaru"
+    };
+
     let (total_plays, listen_mins, hires_pct, top_album) =
-        if let Some(ref st) = app.profile_stats {
+        if let Some(st) = period_stats {
             let mins = st.total_listen_ms / 60_000;
             let hrs = mins / 60;
             let rem = mins % 60;
@@ -555,21 +584,47 @@ fn render_liner_overview(
             )
         };
 
-    let top_songs = app.top_song_tracks.clone();
-    let top_counts = app.top_song_counts.clone();
-    let top_artists = app
-        .profile_stats
-        .as_ref()
-        .map(|s| s.top_artists.clone())
-        .unwrap_or_default();
+    let (top_songs, top_counts, top_artists) = match &app.stats_chart_state {
+        StatsChartState::Ready(st) => (
+            st.top_songs.iter().map(|s| s.track.clone()).collect(),
+            st.top_songs
+                .iter()
+                .map(|s| s.plays.max(0) as usize)
+                .collect(),
+            st.top_artists.clone(),
+        ),
+        _ => (
+            app.top_song_tracks.clone(),
+            app.top_song_counts.clone(),
+            app.profile_stats
+                .as_ref()
+                .map(|s| s.top_artists.clone())
+                .unwrap_or_default(),
+        ),
+    };
 
-    // Typographic Stats Ledger (tetap lebar penuh responsif sesuai layar — tanpa gap!)
+    // Typographic Stats Ledger (mengikuti periode terpilih)
     let stats_ledger = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(14.0))
         .child(hairline(p))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(font_mono())
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.soft)
+                        .child(period_lbl.to_uppercase()),
+                ),
+        )
         .child(
             div()
                 .w_full()
@@ -2329,6 +2384,10 @@ fn render_liner_edit(
                             p,
                         ));
                         if is_confirm {
+                            let r_new_too_short = !app.reset_new_password_input.is_empty()
+                                && app.reset_new_password_input.chars().count() < 8;
+                            let r_mismatch = !app.reset_confirm_password_input.is_empty()
+                                && app.reset_confirm_password_input != app.reset_new_password_input;
                             pw_card = pw_card
                                 .child(form_field(
                                     tr("otp_placeholder", en),
@@ -2346,32 +2405,56 @@ fn render_liner_edit(
                                 ))
                                 .child(form_field(
                                     tr("new_password", en),
-                                    text_input_box(
+                                    text_input_box_validated(
                                         app,
                                         "prof-reset-new-in",
                                         ActiveInput::ResetNewPassword,
                                         "••••••••",
                                         true,
+                                        r_new_too_short,
                                         p,
                                         neu,
                                         cx,
                                     ),
                                     p,
                                 ))
+                                .when(r_new_too_short, |el| {
+                                    el.child(
+                                        div().text_size(px(11.0)).text_color(p.error).child(
+                                            if en {
+                                                "Minimum 8 characters."
+                                            } else {
+                                                "Minimal 8 karakter."
+                                            },
+                                        ),
+                                    )
+                                })
                                 .child(form_field(
                                     tr("confirm_password", en),
-                                    text_input_box(
+                                    text_input_box_validated(
                                         app,
                                         "prof-reset-cfm-in",
                                         ActiveInput::ResetConfirmPassword,
                                         "••••••••",
                                         true,
+                                        r_mismatch,
                                         p,
                                         neu,
                                         cx,
                                     ),
                                     p,
-                                ));
+                                ))
+                                .when(r_mismatch, |el| {
+                                    el.child(
+                                        div().text_size(px(11.0)).text_color(p.error).child(
+                                            if en {
+                                                "Passwords do not match."
+                                            } else {
+                                                "Kata sandi tidak sama."
+                                            },
+                                        ),
+                                    )
+                                });
                         }
                         pw_card = pw_card.child(
                             div()
@@ -2430,6 +2513,14 @@ fn render_liner_edit(
                         );
                         pw_card
                     } else {
+                        let pw_too_short = !app.password_new_input.is_empty()
+                            && app.password_new_input.chars().count() < 8;
+                        let pw_mismatch = !app.password_confirm_input.is_empty()
+                            && app.password_confirm_input != app.password_new_input;
+                        let pw_form_invalid = pw_too_short
+                            || pw_mismatch
+                            || app.password_new_input.is_empty()
+                            || app.password_confirm_input.is_empty();
                         pw_card
                             .child(form_field(
                                 tr("current_password", en),
@@ -2447,32 +2538,52 @@ fn render_liner_edit(
                             ))
                             .child(form_field(
                                 tr("new_password", en),
-                                text_input_box(
+                                text_input_box_validated(
                                     app,
                                     "pw-new-in",
                                     ActiveInput::PasswordNew,
                                     tr("new_password", en),
                                     true,
+                                    pw_too_short,
                                     p,
                                     neu,
                                     cx,
                                 ),
                                 p,
                             ))
+                            .when(pw_too_short, |el| {
+                                el.child(
+                                    div().text_size(px(11.0)).text_color(p.error).child(if en {
+                                        "Minimum 8 characters."
+                                    } else {
+                                        "Minimal 8 karakter."
+                                    }),
+                                )
+                            })
                             .child(form_field(
                                 tr("confirm_password", en),
-                                text_input_box(
+                                text_input_box_validated(
                                     app,
                                     "pw-cfm-in",
                                     ActiveInput::PasswordConfirm,
                                     tr("confirm_password", en),
                                     true,
+                                    pw_mismatch,
                                     p,
                                     neu,
                                     cx,
                                 ),
                                 p,
                             ))
+                            .when(pw_mismatch, |el| {
+                                el.child(
+                                    div().text_size(px(11.0)).text_color(p.error).child(if en {
+                                        "Passwords do not match."
+                                    } else {
+                                        "Kata sandi tidak sama."
+                                    }),
+                                )
+                            })
                             .when(app.profile.as_ref().map_or(false, |u| u.email_verified), |el| {
                                 let sent_to = app.password_otp_sent_to.clone();
                                 el.child(
@@ -2543,7 +2654,11 @@ fn render_liner_edit(
                                     .gap(px(10.0))
                                     .child(
                                         primary_btn("pw-save-btn", tr("update_password", en), p, neu)
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .when(pw_form_invalid, |el| el.opacity(0.5))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if pw_form_invalid {
+                                                    return;
+                                                }
                                                 this.submit_password_change();
                                                 cx.notify();
                                             })),

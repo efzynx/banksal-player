@@ -1230,6 +1230,20 @@ pub fn text_input_box(
     neu: bool,
     cx: &mut Context<BanksalApp>,
 ) -> gpui::Stateful<Div> {
+    text_input_box_validated(app, id, field, placeholder, masked, false, p, neu, cx)
+}
+
+pub fn text_input_box_validated(
+    app: &BanksalApp,
+    id: impl Into<gpui::ElementId>,
+    field: ActiveInput,
+    placeholder: &str,
+    masked: bool,
+    has_error: bool,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> gpui::Stateful<Div> {
     let focused = app.active_input == Some(field);
     let is_secret = masked;
     let effectively_masked = is_secret && !app.revealed_inputs.contains(&field);
@@ -1360,7 +1374,13 @@ pub fn text_input_box(
         .rounded(px(12.0))
         .bg(p.lowest)
         .border_1()
-        .border_color(if focused { p.accent_border } else { p.border_soft })
+        .border_color(if has_error {
+            p.error
+        } else if focused {
+            p.accent_border
+        } else {
+            p.border_soft
+        })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -3943,35 +3963,70 @@ pub fn render_overlays(
                                 }),
                         ),
                 )
-                .child(
+                .child({
+                    let logout_acct_id = app.account_id.clone();
                     div()
-                        .id("pop-open-profile")
                         .w_full()
-                        .h(px(36.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(p.border)
-                        .when(neu, |el| el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.0))))
-                        .when(!neu, |el| el.bg(p.base))
-                        .hover(|s| s.bg(p.high).border_color(p.border_solid))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .gap(px(7.0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate(Route::Profile);
-                            cx.notify();
-                        }))
-                        .child(icon("person", px(14.0), p.ink))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .child(if en { "Open profile" } else { "Buka profil" }),
-                        ),
-                ),
+                                .id("pop-open-profile")
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.0))
+                                .rounded(px(12.0))
+                                .border_1()
+                                .border_color(p.border)
+                                .when(neu, |el| el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.0))))
+                                .when(!neu, |el| el.bg(p.base))
+                                .hover(|s| s.bg(p.high).border_color(p.border_solid))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(7.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate(Route::Profile);
+                                    cx.notify();
+                                }))
+                                .child(icon("person", px(14.0), p.ink))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.ink)
+                                        .child(if en { "Open profile" } else { "Buka profil" }),
+                                ),
+                        )
+                        .when(!logout_acct_id.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .id("pop-logout-acct")
+                                    .size(px(36.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(12.0))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .when(neu, |el| {
+                                        el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.0)))
+                                    })
+                                    .when(!neu, |el| el.bg(p.base))
+                                    .hover(|s| s.bg(p.error_bg).border_color(p.error))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.close_overlays();
+                                        this.remove_account(&logout_acct_id, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(icon("logout", px(15.0), p.error)),
+                            )
+                        })
+                }),
         );
         out.push(pop.into_any_element());
     }

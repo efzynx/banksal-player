@@ -46,6 +46,21 @@ impl ApiError {
         matches!(self, ApiError::Http { status, .. } if *status == StatusCode::UNAUTHORIZED)
     }
 
+    /// Melaporkan apakah error HTTP 401 berasal dari sesi/token dicabut atau kedaluwarsa
+    /// (bukan kesalahan password saat login / konfirmasi password).
+    pub fn is_session_expired(&self) -> bool {
+        matches!(
+            self,
+            ApiError::Http { status, code, .. }
+                if *status == StatusCode::UNAUTHORIZED
+                    && !code
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("invalid credentials")
+        )
+    }
+
     /// Pesan ramah pengguna tanpa kode HTTP mentah, mengikuti bahasa aktif (`en`).
     pub fn user_message(&self, en: bool) -> String {
         match self {

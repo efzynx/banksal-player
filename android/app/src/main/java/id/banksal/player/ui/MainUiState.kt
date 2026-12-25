@@ -50,7 +50,7 @@ import kotlinx.coroutines.launch
 enum class DockTab { HOME, BROWSE, OFFLINE, SETTINGS }
 enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
 enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
-enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, ABOUT }
+enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, CRASH_REPORTS, ABOUT }
 enum class SleepTimerMode { OFF, COUNTDOWN, END_OF_TRACK }
 enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
 enum class UploadStage { QUEUED, PREPARING, UPLOADING, PROCESSING, DONE, FAILED }
@@ -116,13 +116,18 @@ data class MainUiState(
     val settingsSubpage: SettingsSubpage = SettingsSubpage.ROOT,
     val nowPlayingOpen: Boolean = false,
     val profileOpen: Boolean = false,
-    val profileStartVault: Boolean = false,
+    val vaultOpen: Boolean = false,
     val addAccountOpen: Boolean = false,
     val detailSheet: DetailSheetState? = null,
 
     // Profil & Upload Vault (Fase 6 & 12)
     val profileStats: ProfileStatsPayload = ProfileStatsPayload(),
     val profileStatsLoading: Boolean = false,
+    val statsPeriod: String = "week",
+    val statsMetric: String = "plays",
+    val statsPeriodPayload: ProfileStatsPayload? = null,
+    val statsChartLoading: Boolean = false,
+    val statsChartError: String? = null,
     val profileUser: UserProfile? = null,
     val profileAvatarPath: String? = null,
     val profileBusy: Boolean = false,

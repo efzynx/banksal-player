@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,6 +87,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import id.banksal.player.core.ListeningChartPoint
 import id.banksal.player.core.PlayerTrack
 import id.banksal.player.core.UserProfile
 import id.banksal.player.core.formatBytes
@@ -104,49 +109,8 @@ import id.banksal.player.ui.theme.BanksalStrings
 import id.banksal.player.ui.theme.BanksalTheme
 import java.io.File
 
-private enum class ProfileSubpage { ROOT, EDIT, STATS, VAULT, ACCOUNTS }
+private enum class ProfileSubpage { ROOT, EDIT, STATS, ACCOUNTS }
 
-private data class VaultAlbumGroup(
-    val album: String,
-    val tracks: List<PlayerTrack>,
-)
-
-private data class VaultArtistGroup(
-    val artist: String,
-    val albums: List<VaultAlbumGroup>,
-    val tracks: List<PlayerTrack>,
-)
-
-private fun groupVaultTracks(
-    tracks: List<PlayerTrack>,
-    unknownArtist: String,
-    noAlbum: String,
-): List<VaultArtistGroup> {
-    val byArtist = LinkedHashMap<String, LinkedHashMap<String, MutableList<PlayerTrack>>>()
-    tracks.forEach { t ->
-        val artist = t.artist.ifBlank { unknownArtist }
-        val album = t.album.ifBlank { noAlbum }
-        byArtist.getOrPut(artist) { LinkedHashMap() }
-            .getOrPut(album) { mutableListOf() }
-            .add(t)
-    }
-    return byArtist.map { (artist, albums) ->
-        val albumGroups = albums.map { (album, list) -> VaultAlbumGroup(album, list) }
-        VaultArtistGroup(artist, albumGroups, albumGroups.flatMap { it.tracks })
-    }
-}
-
-private fun visibilityLabel(visibility: String, str: BanksalStrings): String = when (visibility) {
-    "public_stream" -> str.vaultVisibilityPublicStream
-    "public_download" -> str.vaultVisibilityPublicDownload
-    else -> str.vaultVisibilityPrivate
-}
-
-private fun visibilityShortLabel(visibility: String, str: BanksalStrings): String = when (visibility) {
-    "public_stream" -> str.vaultVisibilityPublicStreamShort
-    "public_download" -> str.vaultVisibilityPublicDownloadShort
-    else -> str.vaultVisibilityPrivateShort
-}
 
 /**
  * Halaman Profil mengikuti layout hero terpusat + daftar menu berkelompok:
@@ -159,9 +123,7 @@ fun ProfileScreen(
     state: MainUiState,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
-    onPickVaultFiles: () -> Unit,
-    onDismissUpload: (String) -> Unit,
-    onRetryUpload: (String) -> Unit = {},
+    onOpenVault: () -> Unit = {},
     onSaveProfile: (displayName: String, bio: String, email: String, currentPassword: String) -> Unit = { _, _, _, _ -> },
     onUsernameDraftChanged: (String) -> Unit = {},
     onChangeUsername: (username: String, currentPassword: String) -> Unit = { _, _ -> },
@@ -177,16 +139,13 @@ fun ProfileScreen(
     onConfirmPasswordReset: (email: String, code: String, newPassword: String) -> Unit = { _, _, _ -> },
     onPickAvatar: () -> Unit = {},
     onDeleteAvatar: () -> Unit = {},
-    onDeleteVaultTracks: (List<PlayerTrack>) -> Unit = {},
-    onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit = { _, _ -> },
-    onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit = { _, _, _, _, _ -> },
-    onDeleteVaultTrack: (PlayerTrack) -> Unit = {},
     onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
     onAddAccount: () -> Unit,
     onSwitchAccount: (String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onLogout: () -> Unit,
-    onStartVaultConsumed: () -> Unit = {},
+    onSelectStatsPeriod: (String) -> Unit = {},
+    onSelectStatsMetric: (String) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -202,17 +161,10 @@ fun ProfileScreen(
 
     var subpage by remember { mutableStateOf(ProfileSubpage.ROOT) }
     var showBillingDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(state.profileStartVault) {
-        if (state.profileStartVault) {
-            subpage = ProfileSubpage.VAULT
-            onStartVaultConsumed()
-        }
-    }
     val headerTitle = when (subpage) {
         ProfileSubpage.ROOT -> str.profileTitle
         ProfileSubpage.EDIT -> str.editProfileTitle
         ProfileSubpage.STATS -> str.listeningStatsTitle
-        ProfileSubpage.VAULT -> str.vaultStorageTitle
         ProfileSubpage.ACCOUNTS -> str.accountsTitle
     }
 
@@ -372,10 +324,7 @@ fun ProfileScreen(
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Button(
-                                        onClick = {
-                                            subpage = ProfileSubpage.VAULT
-                                            onPickVaultFiles()
-                                        },
+                                        onClick = onOpenVault,
                                         shape = RoundedCornerShape(999.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = c.accent,
@@ -390,7 +339,7 @@ fun ProfileScreen(
                                         )
                                         Spacer(Modifier.width(7.dp))
                                         Text(
-                                            text = if (isEn) "Upload to Vault" else "Unggah ke Vault",
+                                            text = if (isEn) "Open Vault" else "Buka Vault",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                         )
@@ -424,20 +373,6 @@ fun ProfileScreen(
                                         trailingValue = profile?.tierName.orEmpty().ifBlank { quota.tierName },
                                         onClick = { showBillingDialog = true },
                                     )
-                                    HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
-                                    val quotaSummary = if (isQuotaUnlimited) {
-                                        "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
-                                    } else if (quota.quotaBytes > 0L) {
-                                        "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
-                                    } else {
-                                        formatBytesPrecise(quota.usedBytes)
-                                    }
-                                    ProfileMenuRow(
-                                        icon = Icons.Rounded.Storage,
-                                        label = str.vaultStorageTitle,
-                                        trailingValue = quotaSummary,
-                                        onClick = { subpage = ProfileSubpage.VAULT },
-                                    )
                                 }
                             }
                         }
@@ -460,34 +395,6 @@ fun ProfileScreen(
                                         showChevron = false,
                                         onClick = onLogout,
                                     )
-                                }
-                            }
-                        }
-
-                        if (state.vaultUploads.isNotEmpty()) {
-                            item(key = "profile_active_uploads") {
-                                BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 18.dp) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = str.uploadQueueTitle,
-                                            color = c.ink,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                        )
-                                        state.vaultUploads.forEach { task ->
-                                            VaultUploadProgressRow(
-                                                task = task,
-                                                isEnglish = isEn,
-                                                onDismiss = { onDismissUpload(task.id) },
-                                                onRetry = { onRetryUpload(task.id) },
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -518,12 +425,42 @@ fun ProfileScreen(
                 }
 
                 ProfileSubpage.STATS -> {
+                    val periodStats = state.statsPeriodPayload?.takeIf { it.period == state.statsPeriod }
+                    val activeStats = periodStats ?: if (!state.statsChartLoading && state.statsChartError == null) {
+                        stats
+                    } else {
+                        id.banksal.player.core.ProfileStatsPayload()
+                    }
+                    val periodLabel = if (periodStats != null || state.statsChartLoading || state.statsChartError != null) {
+                        when (state.statsPeriod) {
+                            "day" -> if (isEn) "Today" else "Hari ini"
+                            "week" -> if (isEn) "Last 7 days" else "7 hari terakhir"
+                            "month" -> if (isEn) "Last 30 days" else "30 hari terakhir"
+                            "year" -> if (isEn) "Last 12 months" else "12 bulan terakhir"
+                            else -> if (isEn) "Selected period" else "Periode dipilih"
+                        }
+                    } else {
+                        if (isEn) "All time" else "Sepanjang waktu"
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (stats.historyCapped) {
+                        item(key = "stats_activity_chart") {
+                            ListeningActivityChartCard(
+                                period = state.statsPeriod,
+                                metric = state.statsMetric,
+                                series = periodStats?.series.orEmpty(),
+                                loading = state.statsChartLoading,
+                                errorMsg = state.statsChartError,
+                                isEn = isEn,
+                                onSelectPeriod = onSelectStatsPeriod,
+                                onSelectMetric = onSelectStatsMetric,
+                            )
+                        }
+
+                        if (activeStats.historyCapped) {
                             item(key = "stats_cap_notice") {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -565,16 +502,22 @@ fun ProfileScreen(
                                         .padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    if (state.profileStatsLoading) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = if (isEn) "Refreshing real stats..." else "Memperbarui statistik nyata...",
-                                                color = c.soft,
-                                                fontSize = 12.sp,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = periodLabel.uppercase(),
+                                            color = c.soft,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (state.profileStatsLoading || state.statsChartLoading) {
+                                            CircularProgressIndicator(
+                                                color = c.accent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
                                             )
                                         }
                                     }
@@ -584,15 +527,15 @@ fun ProfileScreen(
                                     ) {
                                         StatKpiTile(
                                             label = if (isEn) "Total Plays" else "Total Putar",
-                                            value = if (stats.historyCapped) "${stats.totalPlays}+" else "${stats.totalPlays}x",
-                                            sub = if (isEn) "${stats.uniqueTracks} unique songs" else "${stats.uniqueTracks} lagu unik",
+                                            value = if (activeStats.historyCapped) "${activeStats.totalPlays}+" else "${activeStats.totalPlays}x",
+                                            sub = if (isEn) "${activeStats.uniqueTracks} unique songs" else "${activeStats.uniqueTracks} lagu unik",
                                             accent = true,
                                             modifier = Modifier.weight(1f),
                                         )
                                         StatKpiTile(
                                             label = if (isEn) "Listen Time" else "Waktu Dengar",
-                                            value = formatListenDuration(stats.totalListenMs, isEn),
-                                            sub = if (isEn) "${stats.uniqueArtists} artists" else "${stats.uniqueArtists} artis unik",
+                                            value = formatListenDuration(activeStats.totalListenMs, isEn),
+                                            sub = if (isEn) "${activeStats.uniqueArtists} artists" else "${activeStats.uniqueArtists} artis unik",
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -602,15 +545,15 @@ fun ProfileScreen(
                                     ) {
                                         StatKpiTile(
                                             label = "Hi-Res Lossless",
-                                            value = "${stats.hiresPct}%",
+                                            value = "${activeStats.hiresPct}%",
                                             sub = if (isEn) "True >16-bit / >48 kHz" else "Asli >16-bit / >48 kHz",
                                             highlightVault = true,
                                             modifier = Modifier.weight(1f),
                                         )
                                         StatKpiTile(
                                             label = if (isEn) "Top Album" else "Album Terfavorit",
-                                            value = stats.topAlbum.ifBlank { "—" },
-                                            sub = if (stats.topAlbumPlays > 0L) "${stats.topAlbumPlays}x · ${stats.topAlbumArtist}" else "—",
+                                            value = activeStats.topAlbum.ifBlank { "—" },
+                                            sub = if (activeStats.topAlbumPlays > 0L) "${activeStats.topAlbumPlays}x · ${activeStats.topAlbumArtist}" else "—",
                                             compactValue = true,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -619,7 +562,7 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (stats.topArtists.isNotEmpty()) {
+                        if (activeStats.topArtists.isNotEmpty()) {
                             item(key = "top_artists") {
                                 BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                                     Column(
@@ -634,7 +577,7 @@ fun ProfileScreen(
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                         )
-                                        stats.topArtists.forEachIndexed { idx, art ->
+                                        activeStats.topArtists.forEachIndexed { idx, art ->
                                             BanksalMeterBar(
                                                 label = "${idx + 1}. ${art.artist}",
                                                 valueText = "${art.plays}x",
@@ -647,9 +590,9 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (stats.topSongs.isNotEmpty()) {
+                        if (activeStats.topSongs.isNotEmpty()) {
                             item(key = "top_songs") {
-                                val topTrackList = stats.topSongs.map { it.track }
+                                val topTrackList = activeStats.topSongs.map { it.track }
                                 BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
                                     Column(
                                         modifier = Modifier
@@ -676,7 +619,7 @@ fun ProfileScreen(
                                                 primary = true,
                                             )
                                         }
-                                        stats.topSongs.forEachIndexed { idx, item ->
+                                        activeStats.topSongs.forEachIndexed { idx, item ->
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -729,21 +672,6 @@ fun ProfileScreen(
                             }
                         }
                     }
-                }
-
-                ProfileSubpage.VAULT -> {
-                    VaultManagerContent(
-                        state = state,
-                        isEn = isEn,
-                        quotaRatio = quotaRatio,
-                        onPickVaultFiles = onPickVaultFiles,
-                        onDismissUpload = onDismissUpload,
-                        onRetryUpload = onRetryUpload,
-                        onDeleteVaultTracks = onDeleteVaultTracks,
-                        onUpdateVaultVisibility = onUpdateVaultVisibility,
-                        onEditVaultMetadata = onEditVaultMetadata,
-                        onDeleteVaultTrack = onDeleteVaultTrack,
-                    )
                 }
 
                 ProfileSubpage.ACCOUNTS -> {
@@ -926,7 +854,9 @@ private fun EditProfileContent(
     val needsEmailReauth = emailVerified && !email.trim().equals(curEmail.trim(), ignoreCase = true)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1303,6 +1233,8 @@ private fun EditProfileContent(
                                 maxLength = 6,
                                 keyboardType = KeyboardType.Number,
                             )
+                            val resetShort = resetNewPw.isNotEmpty() && resetNewPw.length < 8
+                            val resetMismatch = resetConfirmPw.isNotEmpty() && resetConfirmPw != resetNewPw
                             ProfileTextField(
                                 value = resetNewPw,
                                 onValueChange = { resetNewPw = it; resetLocalError = null },
@@ -1310,6 +1242,8 @@ private fun EditProfileContent(
                                 maxLength = 160,
                                 keyboardType = KeyboardType.Password,
                                 visualTransformation = PasswordVisualTransformation(),
+                                isError = resetShort,
+                                errorText = if (resetShort) str.passwordMinMsg else null,
                             )
                             ProfileTextField(
                                 value = resetConfirmPw,
@@ -1318,12 +1252,16 @@ private fun EditProfileContent(
                                 maxLength = 160,
                                 keyboardType = KeyboardType.Password,
                                 visualTransformation = PasswordVisualTransformation(),
+                                isError = resetMismatch,
+                                errorText = if (resetMismatch) str.passwordMismatchMsg else null,
                             )
                         }
                         val shownErr = resetLocalError ?: state.resetError
                         if (!shownErr.isNullOrBlank()) {
                             Text(text = shownErr, color = c.error, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
+                        val resetInvalid = state.resetStep == "confirm" &&
+                            (resetNewPw.length < 8 || resetConfirmPw != resetNewPw || resetCode.trim().length != 6)
                         Button(
                             onClick = {
                                 if (state.resetStep == "confirm") {
@@ -1336,7 +1274,7 @@ private fun EditProfileContent(
                                     onRequestPasswordReset(resetEmail)
                                 }
                             },
-                            enabled = !state.resetBusy,
+                            enabled = !state.resetBusy && !resetInvalid,
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
@@ -1381,6 +1319,10 @@ private fun EditProfileContent(
                         color = c.soft,
                         fontSize = 11.5.sp,
                     )
+                    val pwShort = newPassword.isNotEmpty() && newPassword.length < 8
+                    val pwMismatch = confirmPassword.isNotEmpty() && confirmPassword != newPassword
+                    val pwInvalid = currentPassword.isEmpty() || newPassword.length < 8 || confirmPassword != newPassword ||
+                        (emailVerified && passwordOtpCode.trim().length != 6)
                     ProfileTextField(
                         value = currentPassword,
                         onValueChange = {
@@ -1402,6 +1344,8 @@ private fun EditProfileContent(
                         maxLength = 160,
                         keyboardType = KeyboardType.Password,
                         visualTransformation = PasswordVisualTransformation(),
+                        isError = pwShort,
+                        errorText = if (pwShort) str.passwordMinMsg else null,
                     )
                     ProfileTextField(
                         value = confirmPassword,
@@ -1413,6 +1357,8 @@ private fun EditProfileContent(
                         maxLength = 160,
                         keyboardType = KeyboardType.Password,
                         visualTransformation = PasswordVisualTransformation(),
+                        isError = pwMismatch,
+                        errorText = if (pwMismatch) str.passwordMismatchMsg else null,
                     )
                     if (emailVerified) {
                         Row(
@@ -1476,7 +1422,7 @@ private fun EditProfileContent(
                                 passwordOtpCode = ""
                             }
                         },
-                        enabled = !state.passwordBusy,
+                        enabled = !state.passwordBusy && !pwInvalid,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
@@ -1508,6 +1454,296 @@ private fun EditProfileContent(
 }
 
 @Composable
+private fun ListeningActivityChartCard(
+    period: String,
+    metric: String,
+    series: List<ListeningChartPoint>,
+    loading: Boolean,
+    errorMsg: String?,
+    isEn: Boolean,
+    onSelectPeriod: (String) -> Unit,
+    onSelectMetric: (String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val values = remember(series, metric) {
+        series.map { pt ->
+            if (metric == "time") pt.listenMs.coerceAtLeast(0L) / 60_000f
+            else pt.plays.coerceAtLeast(0L).toFloat()
+        }
+    }
+    val maxVal = values.maxOrNull() ?: 0f
+    val defaultIdx = remember(values) {
+        var best = -1
+        var bestVal = 0f
+        values.forEachIndexed { idx, v ->
+            if (v > 0f && v >= bestVal) {
+                bestVal = v
+                best = idx
+            }
+        }
+        if (best >= 0) best else (values.size - 1).coerceAtLeast(0)
+    }
+    var selectedIdx by remember(period, series.size) { mutableIntStateOf(-1) }
+    val activeIdx = if (selectedIdx in series.indices) selectedIdx else defaultIdx
+
+    val totalHires = series.sumOf { it.hiresPlays.coerceAtLeast(0L) }
+    val totalHiresMs = series.sumOf { it.hiresListenMs.coerceAtLeast(0L) }
+    val timeSplitSupported = metric != "time" || totalHires == 0L || totalHiresMs > 0L
+
+    val periodOpts = listOf(
+        "day" to if (isEn) "Daily" else "Harian",
+        "week" to if (isEn) "Weekly" else "Mingguan",
+        "month" to if (isEn) "Monthly" else "Bulanan",
+        "year" to if (isEn) "Yearly" else "Tahunan",
+    )
+
+    BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isEn) "Listening Activity" else "Aktivitas Mendengar",
+                    color = c.ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("plays" to if (isEn) "Plays" else "Putar", "time" to if (isEn) "Time" else "Durasi").forEach { (k, lbl) ->
+                        val active = metric == k
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) c.accentSoft else c.base,
+                            border = BorderStroke(1.dp, if (active) c.accentBorder else c.borderSolid),
+                            modifier = Modifier.clickable { onSelectMetric(k) },
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) c.accent else c.soft,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                periodOpts.forEach { (k, lbl) ->
+                    val active = period == k
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) c.accentSoft else c.base,
+                        border = BorderStroke(1.dp, if (active) c.accentBorder else c.borderSolid),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectPeriod(k) },
+                    ) {
+                        Text(
+                            text = lbl,
+                            color = if (active) c.accent else c.soft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+
+            if (loading && series.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                }
+            } else if (series.isEmpty()) {
+                Text(
+                    text = errorMsg ?: if (isEn) "No activity data for this period." else "Belum ada aktivitas untuk periode ini.",
+                    color = c.soft,
+                    fontSize = 12.sp,
+                )
+            } else {
+                val activePt = series.getOrNull(activeIdx)
+                if (activePt != null) {
+                    val activeValText = if (metric == "time") {
+                        formatListenDuration(activePt.listenMs, isEn)
+                    } else {
+                        "${activePt.plays}x"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activePt.label.ifBlank { activePt.key },
+                            color = c.soft,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = activeValText,
+                            color = c.accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+
+                // Stacked bar chart (Hi-Res = accent, Standard = vault) matching Desktop
+                val barGap = when (period) {
+                    "week" -> 8.dp
+                    "year" -> 5.dp
+                    else -> 2.dp
+                }
+                val topAxis = if (metric == "time") {
+                    val mins = maxVal.coerceAtLeast(1f)
+                    if (mins >= 60f) String.format(java.util.Locale.US, "%.1f%s", mins / 60f, if (isEn) "h" else "j")
+                    else "${kotlin.math.ceil(mins.toDouble()).toInt()}m"
+                } else {
+                    "${kotlin.math.ceil(maxVal.coerceAtLeast(1f).toDouble()).toInt()}"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(148.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(
+                        modifier = Modifier.width(34.dp).fillMaxSize().padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(topAxis, color = c.placeholder, fontSize = 9.5.sp, maxLines = 1)
+                        Text("0", color = c.placeholder, fontSize = 9.5.sp, maxLines = 1)
+                    }
+                    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(barGap),
+                        ) {
+                            series.forEachIndexed { idx, pt ->
+                                val v = values[idx]
+                                val hasVal = v > 0f && maxVal > 0f
+                                val ratio = if (hasVal) (v / maxVal).coerceIn(0.05f, 1f) else 0f
+                                val isSel = idx == activeIdx
+                                val hiresFrac = if (metric == "time") {
+                                    if (!timeSplitSupported) 0f
+                                    else if (pt.listenMs > 0L) (pt.hiresListenMs.coerceIn(0L, pt.listenMs).toFloat() / pt.listenMs.toFloat())
+                                    else 0f
+                                } else {
+                                    if (pt.plays > 0L) (pt.hiresPlays.coerceIn(0L, pt.plays).toFloat() / pt.plays.toFloat())
+                                    else 0f
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clickable { selectedIdx = idx },
+                                    contentAlignment = Alignment.BottomCenter,
+                                ) {
+                                    if (hasVal) {
+                                        val barH = (122f * ratio).coerceAtLeast(6f).dp
+                                        val hiH = barH * hiresFrac
+                                        val stdH = (barH - hiH).coerceAtLeast(0.dp)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)),
+                                        ) {
+                                            if (stdH > 0.5.dp) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(stdH)
+                                                        .background(c.vault.copy(alpha = if (isSel) 1f else 0.65f)),
+                                                )
+                                            }
+                                            if (hiH > 0.5.dp) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(hiH)
+                                                        .background(c.accent.copy(alpha = if (isSel) 1f else 0.82f)),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.dp)
+                                                .background(c.borderSolid.copy(alpha = if (isSel) 0.95f else 0.45f)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(barGap),
+                        ) {
+                            series.forEachIndexed { idx, pt ->
+                                val showTick = when (period) {
+                                    "week" -> true
+                                    "year" -> idx % 2 == 0 || idx == series.lastIndex
+                                    "day" -> idx % 4 == 0 || idx == series.lastIndex
+                                    else -> idx == 0 || idx % 6 == 0 || idx == series.lastIndex
+                                }
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    if (showTick) {
+                                        Text(
+                                            text = pt.label.ifBlank { pt.key.takeLast(2) }.take(4),
+                                            color = if (idx == activeIdx) c.accent else c.placeholder,
+                                            fontSize = 8.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (timeSplitSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                            Text("Hi-Res", color = c.soft, fontSize = 10.5.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(c.vault))
+                            Text(if (isEn) "Standard" else "Standar", color = c.soft, fontSize = 10.5.sp)
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(c.vault))
+                            Text(if (isEn) "Total listening time" else "Total durasi dengar", color = c.soft, fontSize = 10.5.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProfileTextField(
     value: String,
     onValueChange: (String) -> Unit,
@@ -1518,724 +1754,57 @@ private fun ProfileTextField(
     minLines: Int = 1,
     keyboardType: KeyboardType = KeyboardType.Text,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    isError: Boolean = false,
+    errorText: String? = null,
 ) {
     val c = BanksalTheme.colors
-    OutlinedTextField(
-        value = value,
-        onValueChange = { next -> if (next.length <= maxLength) onValueChange(next) },
-        label = { Text(label) },
-        singleLine = singleLine,
-        minLines = if (singleLine) 1 else minLines,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = visualTransformation,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = c.accent,
-            unfocusedBorderColor = c.borderSolid,
-            focusedTextColor = c.ink,
-            unfocusedTextColor = c.ink,
-            focusedLabelColor = c.accent,
-            unfocusedLabelColor = c.soft,
-            cursorColor = c.accent,
-        ),
-        modifier = modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-private fun VaultManagerContent(
-    state: MainUiState,
-    isEn: Boolean,
-    quotaRatio: Float,
-    onPickVaultFiles: () -> Unit,
-    onDismissUpload: (String) -> Unit,
-    onRetryUpload: (String) -> Unit,
-    onDeleteVaultTracks: (List<PlayerTrack>) -> Unit,
-    onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit,
-    onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit,
-    onDeleteVaultTrack: (PlayerTrack) -> Unit,
-) {
-    val c = BanksalTheme.colors
-    val str = BanksalTheme.strings
-    val quota = state.vaultQuota
-    val tracks = state.vaultTracks
-    val unknownArtist = if (isEn) "Unknown Artist" else "Artis Tidak Dikenal"
-    val groups = remember(tracks, isEn) {
-        groupVaultTracks(tracks, unknownArtist, str.singleNoAlbumLabel)
+    val isPassword = keyboardType == KeyboardType.Password
+    var revealed by remember { mutableStateOf(false) }
+    val effectiveVisual = if (isPassword) {
+        if (revealed) VisualTransformation.None else PasswordVisualTransformation()
+    } else {
+        visualTransformation
     }
-
-    var selectedIds by remember { mutableStateOf(setOf<String>()) }
-    var expandedArtists by remember { mutableStateOf(setOf<String>()) }
-    var expandedAlbums by remember { mutableStateOf(setOf<String>()) }
-    var bulkVisibility by remember { mutableStateOf("private") }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var editTrack by remember { mutableStateOf<PlayerTrack?>(null) }
-
-    LaunchedEffect(tracks) {
-        val validIds = tracks.mapTo(HashSet()) { it.id }
-        selectedIds = selectedIds.intersect(validIds)
-    }
-
-    val selectedTracks = remember(tracks, selectedIds) { tracks.filter { it.id in selectedIds } }
-    val allSelected = tracks.isNotEmpty() && selectedIds.size == tracks.size
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "vault_quota_card") {
-            BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val isQuotaUnlimited = quota.quotaUnlimited || state.profileUser?.role.equals("owner", ignoreCase = true)
-                    BanksalMeterBar(
-                        label = if (isEn) "Personal Vault Storage" else "Penyimpanan Vault Pribadi",
-                        valueText = if (isQuotaUnlimited) {
-                            "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
-                        } else if (quota.quotaBytes > 0L) {
-                            "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
-                        } else {
-                            formatBytesPrecise(quota.usedBytes)
-                        },
-                        ratio = if (isQuotaUnlimited) 0f else quotaRatio,
-                        fillColor = c.vault,
-                    )
-                    Text(
-                        text = "${tierDisplayLabel(state.userTier, str, quota.tierName)} · ${str.vaultTrackCount(tracks.size)}",
-                        color = c.soft,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Button(
-                        onClick = onPickVaultFiles,
-                        enabled = !state.vaultBulkBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp),
-                        shape = RoundedCornerShape(13.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.primary,
-                            contentColor = c.onPrimary,
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = str.uploadDropzoneBtn,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { next -> if (next.length <= maxLength) onValueChange(next) },
+            label = { Text(label) },
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else minLines,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            visualTransformation = effectiveVisual,
+            isError = isError,
+            trailingIcon = if (isPassword) {
+                {
+                    IconButton(onClick = { revealed = !revealed }) {
+                        Icon(
+                            imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (revealed) "Hide password" else "Show password",
+                            tint = if (revealed) c.accent else c.soft,
                         )
                     }
-                    Text(
-                        text = str.vaultUploadNote,
-                        color = c.soft,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                    )
                 }
-            }
-        }
-
-        if (state.vaultUploads.isNotEmpty()) {
-            item(key = "vault_uploads_list") {
-                BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = str.uploadQueueTitle,
-                            color = c.ink,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        state.vaultUploads.forEach { task ->
-                            VaultUploadProgressRow(
-                                task = task,
-                                isEnglish = isEn,
-                                onDismiss = { onDismissUpload(task.id) },
-                                onRetry = { onRetryUpload(task.id) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "vault_manager_header") {
-            BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${str.vaultManagerTitle} (${tracks.size})",
-                                color = c.ink,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Text(
-                                text = str.vaultManagerSub,
-                                color = c.soft,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                    }
-                    if (tracks.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !state.vaultBulkBusy) {
-                                    selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
-                                }
-                                .padding(vertical = 0.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            VaultSelectionBox(
-                                checked = allSelected,
-                                enabled = !state.vaultBulkBusy,
-                                tint = c.accent,
-                                onToggle = {
-                                    selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
-                                },
-                            )
-                            Text(
-                                text = str.vaultSelectAll,
-                                color = c.ink,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (selectedIds.isNotEmpty()) {
-            item(key = "vault_bulk_toolbar") {
-                BanksalCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    radius = 18.dp,
-                    borderColor = c.accentBorder,
-                    backgroundColor = c.accentSoft,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = str.vaultSelectedCount(selectedIds.size),
-                                color = c.accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            if (state.vaultBulkBusy) {
-                                CircularProgressIndicator(
-                                    color = c.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = str.vaultVisibilityLabel,
-                            color = c.soft,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        listOf(
-                            "private" to str.vaultVisibilityPrivate,
-                            "public_stream" to str.vaultVisibilityPublicStream,
-                            "public_download" to str.vaultVisibilityPublicDownload,
-                        ).forEach { (key, label) ->
-                            val active = bulkVisibility == key
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) c.surface else Color.Transparent)
-                                    .border(
-                                        1.dp,
-                                        if (active) c.accentBorder else c.border,
-                                        RoundedCornerShape(10.dp),
-                                    )
-                                    .clickable(enabled = !state.vaultBulkBusy) { bulkVisibility = key }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(if (active) c.accent else c.lowest)
-                                        .border(1.dp, if (active) c.accent else c.borderSolid, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (active) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = c.onPrimary,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = label,
-                                    color = if (active) c.accent else c.ink,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                onClick = {
-                                    onUpdateVaultVisibility(selectedTracks, bulkVisibility)
-                                    selectedIds = emptySet()
-                                },
-                                enabled = !state.vaultBulkBusy && selectedTracks.isNotEmpty(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp),
-                                shape = RoundedCornerShape(11.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.accent,
-                                    contentColor = c.onPrimary,
-                                ),
-                            ) {
-                                Text(str.vaultApplyBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { showDeleteConfirm = true },
-                                enabled = !state.vaultBulkBusy && selectedTracks.isNotEmpty(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp),
-                                shape = RoundedCornerShape(11.dp),
-                                border = BorderStroke(1.dp, c.error.copy(alpha = 0.55f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(str.vaultDeleteSelectedBtn, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
-                        TextButton(
-                            onClick = { selectedIds = emptySet() },
-                            enabled = !state.vaultBulkBusy,
-                            modifier = Modifier.align(Alignment.End),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text(str.vaultClearSelection, color = c.soft, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (tracks.isEmpty()) {
-            item(key = "vault_empty") {
-                BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
-                    Text(
-                        text = str.vaultEmptyState,
-                        color = c.soft,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
-        } else {
-            groups.forEach { artistGroup ->
-                val artistExpanded = artistGroup.artist in expandedArtists
-                val artistIds = artistGroup.tracks.map { it.id }
-                val artistAllSelected = artistIds.isNotEmpty() && artistIds.all { it in selectedIds }
-                val singleAlbum = artistGroup.albums.singleOrNull()
-                val artistSummary = if (singleAlbum != null) {
-                    val albumPrefix = singleAlbum.album.takeIf {
-                        !it.equals(artistGroup.artist, ignoreCase = true)
-                    }
-                    if (albumPrefix != null) {
-                        "$albumPrefix · ${str.vaultTrackCount(artistGroup.tracks.size)}"
-                    } else {
-                        str.vaultTrackCount(artistGroup.tracks.size)
-                    }
-                } else {
-                    str.vaultFolderSummary(artistGroup.albums.size, artistGroup.tracks.size)
-                }
-                item(key = "vault_artist_${artistGroup.artist}") {
-                    VaultGroupHeaderRow(
-                        label = artistGroup.artist,
-                        summary = artistSummary,
-                        expanded = artistExpanded,
-                        checked = artistAllSelected,
-                        enabled = !state.vaultBulkBusy,
-                        indent = 0.dp,
-                        primary = true,
-                        tint = c.accent,
-                        onToggleCheck = {
-                            selectedIds = if (artistAllSelected) {
-                                selectedIds - artistIds.toSet()
-                            } else {
-                                selectedIds + artistIds
-                            }
-                        },
-                        onToggleExpand = {
-                            expandedArtists = if (artistExpanded) {
-                                expandedArtists - artistGroup.artist
-                            } else {
-                                expandedArtists + artistGroup.artist
-                            }
-                        },
-                    )
-                }
-                if (artistExpanded) {
-                    val showAlbumHeaders = artistGroup.albums.size > 1
-                    artistGroup.albums.forEach { albumGroup ->
-                        val albumKey = "${artistGroup.artist}\u0000${albumGroup.album}"
-                        val albumExpanded = !showAlbumHeaders || albumKey in expandedAlbums
-                        val albumIds = albumGroup.tracks.map { it.id }
-                        val albumAllSelected = albumIds.isNotEmpty() && albumIds.all { it in selectedIds }
-                        if (showAlbumHeaders) {
-                            item(key = "vault_album_$albumKey") {
-                                VaultGroupHeaderRow(
-                                    label = albumGroup.album,
-                                    summary = str.vaultTrackCount(albumGroup.tracks.size),
-                                    expanded = albumExpanded,
-                                    checked = albumAllSelected,
-                                    enabled = !state.vaultBulkBusy,
-                                    indent = 14.dp,
-                                    primary = false,
-                                    tint = c.vault,
-                                    onToggleCheck = {
-                                        selectedIds = if (albumAllSelected) {
-                                            selectedIds - albumIds.toSet()
-                                        } else {
-                                            selectedIds + albumIds
-                                        }
-                                    },
-                                    onToggleExpand = {
-                                        expandedAlbums = if (albumExpanded) {
-                                            expandedAlbums - albumKey
-                                        } else {
-                                            expandedAlbums + albumKey
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                        if (albumExpanded) {
-                            val trackIndent = if (showAlbumHeaders) 26.dp else 10.dp
-                            items(albumGroup.tracks, key = { "vault_track_${it.id}" }) { track ->
-                                val checked = track.id in selectedIds
-                                VaultTrackManagerRow(
-                                    track = track,
-                                    checked = checked,
-                                    str = str,
-                                    indent = trackIndent,
-                                    onToggle = {
-                                        selectedIds = if (checked) selectedIds - track.id else selectedIds + track.id
-                                    },
-                                    onEdit = { editTrack = track },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            containerColor = c.surface,
-            title = {
-                Text(
-                    text = str.vaultDeleteConfirmTitle,
-                    color = c.ink,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
-                )
-            },
-            text = {
-                Text(
-                    text = str.vaultDeleteConfirmBody(selectedTracks.size),
-                    color = c.soft,
-                    fontSize = 13.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        val target = selectedTracks
-                        selectedIds = emptySet()
-                        onDeleteVaultTracks(target)
-                    },
-                ) {
-                    Text(str.vaultDeleteConfirmBtn, color = c.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(str.cancelBtn, color = c.soft)
-                }
-            },
+            } else null,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = if (isError) c.error else c.accent,
+                unfocusedBorderColor = if (isError) c.error else c.borderSolid,
+                errorBorderColor = c.error,
+                errorLabelColor = c.error,
+                focusedTextColor = c.ink,
+                unfocusedTextColor = c.ink,
+                focusedLabelColor = if (isError) c.error else c.accent,
+                unfocusedLabelColor = if (isError) c.error else c.soft,
+                cursorColor = c.accent,
+            ),
+            modifier = Modifier.fillMaxWidth(),
         )
-    }
-
-    val pendingEdit = editTrack
-    if (pendingEdit != null) {
-        VaultMetadataEditDialog(
-            track = pendingEdit,
-            isEnglish = isEn,
-            onDismiss = { editTrack = null },
-            onSave = { title, artist, album, trackNo ->
-                editTrack = null
-                onEditVaultMetadata(pendingEdit, title, artist, album, trackNo)
-            },
-        )
-    }
-}
-
-@Composable
-private fun VaultSelectionBox(
-    checked: Boolean,
-    enabled: Boolean,
-    tint: Color,
-    onToggle: () -> Unit,
-) {
-    val c = BanksalTheme.colors
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onToggle),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(if (checked) tint else Color.Transparent)
-                .border(1.5.dp, if (checked) tint else c.soft, RoundedCornerShape(5.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (checked) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = c.onPrimary,
-                    modifier = Modifier.size(12.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultGroupHeaderRow(
-    label: String,
-    summary: String,
-    expanded: Boolean,
-    checked: Boolean,
-    enabled: Boolean,
-    indent: Dp,
-    primary: Boolean,
-    tint: Color,
-    onToggleCheck: () -> Unit,
-    onToggleExpand: () -> Unit,
-) {
-    val c = BanksalTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = indent)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (primary) c.base else Color.Transparent)
-            .padding(horizontal = if (primary) 2.dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        VaultSelectionBox(
-            checked = checked,
-            enabled = enabled,
-            tint = tint,
-            onToggle = onToggleCheck,
-        )
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = enabled, onClick = onToggleExpand),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier
-                    .size(if (primary) 16.dp else 15.dp)
-                    .rotate(if (expanded) 90f else 0f),
-            )
-            if (primary) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 2.dp),
-                ) {
-                    Text(
-                        text = label,
-                        color = c.ink,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = summary,
-                        color = c.soft,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Text(
-                    text = label,
-                    color = c.ink,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = summary,
-                    color = c.soft,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultTrackManagerRow(
-    track: PlayerTrack,
-    checked: Boolean,
-    str: BanksalStrings,
-    indent: Dp,
-    onToggle: () -> Unit,
-    onEdit: () -> Unit,
-) {
-    val c = BanksalTheme.colors
-    val vis = visibilityShortLabel(track.visibility, str)
-    val (badgeBg, badgeFg) = when (track.visibility) {
-        "public_stream" -> c.accentSoft to c.accent
-        "public_download" -> c.vaultSoft to c.vault
-        else -> c.lowest to c.soft
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = indent)
-            .clip(RoundedCornerShape(8.dp))
-            .padding(horizontal = 2.dp, vertical = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        VaultSelectionBox(
-            checked = checked,
-            enabled = true,
-            tint = c.accent,
-            onToggle = onToggle,
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onToggle)
-                .padding(vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        if (!errorText.isNullOrBlank()) {
             Text(
-                text = track.title,
-                color = c.ink,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "${track.artist.ifBlank { "—" }} · ${if (track.sizeBytes > 0L) formatBytes(track.sizeBytes) else track.shortSpec}",
-                    color = c.soft,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(badgeBg)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = vis,
-                        color = badgeFg,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
-            Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = str.editMetadataBtn,
-                tint = c.soft,
-                modifier = Modifier.size(15.dp),
+                text = errorText,
+                color = c.error,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -2342,123 +1911,3 @@ private fun StatKpiTile(
     }
 }
 
-@Composable
-private fun VaultUploadProgressRow(
-    task: VaultUploadTask,
-    isEnglish: Boolean,
-    onDismiss: () -> Unit,
-    onRetry: () -> Unit = {},
-) {
-    val c = BanksalTheme.colors
-    val frac = task.progressFraction
-    val pct = frac?.let { (it * 100f).toInt().coerceIn(0, 100) }
-    val statusText = when (task.stage) {
-        UploadStage.QUEUED -> if (isEnglish) "Queued..." else "Menunggu antrean..."
-        UploadStage.PREPARING -> if (isEnglish) "Reading file..." else "Menyiapkan berkas..."
-        UploadStage.UPLOADING -> buildString {
-            if (pct != null && task.totalBytes > 0L) {
-                append("$pct% · ${formatBytesPrecise(task.uploadedBytes)} / ${formatBytesPrecise(task.totalBytes)}")
-            } else {
-                append(if (isEnglish) "Uploading..." else "Mengunggah...")
-            }
-            if (task.bytesPerSec > 1024L) {
-                append(" · ${formatBytesPrecise(task.bytesPerSec)}/s")
-            }
-        }
-        UploadStage.PROCESSING -> if (isEnglish) "Indexing lossless metadata..." else "Memproses & mengindeks di server..."
-        UploadStage.DONE -> if (isEnglish) "Uploaded to Vault" else "Tersimpan di Vault"
-        UploadStage.FAILED -> task.errorMessage ?: if (isEnglish) "Upload failed" else "Gagal mengunggah"
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.base)
-            .border(
-                width = 1.dp,
-                color = when (task.stage) {
-                    UploadStage.FAILED -> c.error.copy(alpha = 0.5f)
-                    UploadStage.DONE -> c.vaultBorder
-                    else -> c.border
-                },
-                shape = RoundedCornerShape(12.dp),
-            )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = task.filename,
-                    color = c.ink,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = statusText,
-                    color = when (task.stage) {
-                        UploadStage.FAILED -> c.error
-                        UploadStage.DONE -> c.vault
-                        UploadStage.PROCESSING -> c.accent
-                        else -> c.soft
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (task.stage == UploadStage.FAILED && task.localPath.isNotBlank()) {
-                IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = if (isEnglish) "Retry upload" else "Ulangi unggah",
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-            if (task.stage == UploadStage.DONE || task.stage == UploadStage.FAILED) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = if (isEnglish) "Dismiss" else "Tutup",
-                        tint = c.soft,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-        if (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PROCESSING || task.stage == UploadStage.PREPARING) {
-            if (frac != null && task.stage == UploadStage.UPLOADING) {
-                LinearProgressIndicator(
-                    progress = { frac },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = c.vault,
-                    trackColor = c.lowest,
-                    strokeCap = StrokeCap.Round,
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = if (task.stage == UploadStage.PROCESSING) c.accent else c.vault,
-                    trackColor = c.lowest,
-                    strokeCap = StrokeCap.Round,
-                )
-            }
-        }
-    }
-}

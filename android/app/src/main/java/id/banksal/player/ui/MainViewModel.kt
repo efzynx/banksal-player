@@ -65,6 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastHotplugKey: String? = null
     @Volatile
     private var suppressAutoRouteUntilMs: Long = 0L
+    private val expiringAccountId = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
 
@@ -73,10 +74,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        id.banksal.player.core.BanksalNativeBridge.onSessionExpired = { expiredAcctId ->
+            handleSessionExpired(expiredAcctId)
+        }
         loadSavedSearchHistory()
         loadAutoSyncPrefs()
         bootstrap()
         startStatePolling()
+    }
+
+    private fun handleSessionExpired(targetAccountId: String?) {
+        val activeAcct = _ui.value.account ?: return
+        if (targetAccountId.isNullOrBlank() || targetAccountId != activeAcct.id) return
+        if (!expiringAccountId.compareAndSet(null, activeAcct.id)) return
+        val opGen = accountGen.incrementAndGet()
+        usernameCheckJob?.cancel()
+        val msg = if (uiStrings().isIndonesian) {
+            "Kata sandi berubah atau sesi berakhir. Silakan masuk kembali."
+        } else {
+            "Password changed or session expired. Please sign in again."
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                BanksalPlaybackService.stop(getApplication())
+                bridge.removeAccount(activeAcct.id).onSuccess { remaining ->
+                    if (accountGen.get() == opGen) {
+                        lastLoadedLyricsTrackId = ""
+                        _ui.update {
+                            it.copy(
+                                account = null,
+                                savedAccounts = remaining,
+                                profileOpen = false,
+                                vaultOpen = false,
+                                nowPlayingOpen = false,
+                                detailSheet = null,
+                                serverTracks = emptyList(),
+                                serverArtists = emptyList(),
+                                serverAlbums = emptyList(),
+                                visibleTracks = emptyList(),
+                                visibleArtists = emptyList(),
+                                visibleAlbums = emptyList(),
+                                favoriteTracks = emptyList(),
+                                playlists = emptyList(),
+                                offlineEntries = emptyList(),
+                                offlineTotalBytes = 0L,
+                                offlineDownloads = emptyList(),
+                                lyrics = emptyList(),
+                                plainLyrics = "",
+                                player = PlayerStatePayload(),
+                                vaultQuota = VaultQuota(),
+                                profileStats = ProfileStatsPayload(),
+                                statsPeriodPayload = null,
+                                statsChartLoading = false,
+                                statsChartError = null,
+                                profileUser = null,
+                                profileAvatarPath = null,
+                                usernameBusy = false,
+                                usernameCheckState = "",
+                                usernameCheckReason = "",
+                                usernameCheckGen = it.usernameCheckGen + 1L,
+                                emailOtpBusy = false,
+                                passwordCodeBusy = false,
+                                passwordOtpSentTo = "",
+                                vaultUploads = emptyList(),
+                                vaultBulkBusy = false,
+                                statusMessage = msg,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                expiringAccountId.compareAndSet(activeAcct.id, null)
+            }
+        }
     }
 
     private fun bootstrap() {
@@ -117,6 +187,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startStatePolling() {
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
+                val expiredAcct = bridge.consumeAuthExpiredAccount()
+                if (!expiredAcct.isNullOrBlank()) {
+                    handleSessionExpired(expiredAcct)
+                }
                 val st = bridge.getPlayerState().getOrNull()
                 if (st != null) {
                     val curTrack = st.currentTrack
@@ -304,19 +378,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setProfileOpen(open: Boolean) {
-        _ui.update { it.copy(profileOpen = open, profileStartVault = false) }
+        _ui.update { it.copy(profileOpen = open, vaultOpen = if (open) false else it.vaultOpen) }
+        if (open) {
+            refreshProfileData()
+        }
+    }
+
+    fun setVaultOpen(open: Boolean) {
+        _ui.update { it.copy(vaultOpen = open, profileOpen = if (open) false else it.profileOpen) }
         if (open) {
             refreshProfileData()
         }
     }
 
     fun openVaultManager() {
-        _ui.update { it.copy(profileOpen = true, profileStartVault = true) }
-        refreshProfileData()
-    }
-
-    fun consumeProfileStartVault() {
-        _ui.update { it.copy(profileStartVault = false) }
+        setVaultOpen(true)
     }
 
     fun setAddAccountOpen(open: Boolean) {
@@ -350,7 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             account = acct,
                             addAccountOpen = false,
                             profileOpen = false,
-                    profileStartVault = false,
+                    vaultOpen = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -369,6 +445,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
                             profileStats = ProfileStatsPayload(),
+                            statsPeriodPayload = null,
+                            statsChartLoading = false,
+                            statsChartError = null,
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
@@ -419,7 +498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             account = acct,
                             addAccountOpen = false,
                             profileOpen = false,
-                    profileStartVault = false,
+                    vaultOpen = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -438,6 +517,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
                             profileStats = ProfileStatsPayload(),
+                            statsPeriodPayload = null,
+                            statsChartLoading = false,
+                            statsChartError = null,
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
@@ -479,7 +561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     account = null,
                     nowPlayingOpen = false,
                     profileOpen = false,
-                    profileStartVault = false,
+                    vaultOpen = false,
                     addAccountOpen = false,
                     detailSheet = null,
                     serverTracks = emptyList(),
@@ -495,6 +577,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     plainLyrics = "",
                     player = PlayerStatePayload(),
                     vaultQuota = VaultQuota(),
+                    profileStats = ProfileStatsPayload(),
+                    statsPeriodPayload = null,
+                    statsChartLoading = false,
+                    statsChartError = null,
                     profileUser = null,
                     profileAvatarPath = null,
                     profileBusy = false,
@@ -1103,11 +1189,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     vaultTracksLoading = false,
                 )
             }
+            refreshStatsForPeriod(_ui.value.statsPeriod, force = true)
             if (stats != null && stats.topSongs.isNotEmpty()) {
                 prefetchCovers(stats.topSongs.map { it.track.coverHash }.distinct())
             }
             if (vaultLib != null && vaultLib.tracks.isNotEmpty()) {
                 prefetchCovers(vaultLib.tracks.map { it.coverHash }.distinct().take(40))
+            }
+        }
+    }
+
+    fun setStatsPeriod(period: String) {
+        val norm = when (period.trim().lowercase()) {
+            "day", "week", "month", "year" -> period.trim().lowercase()
+            else -> "week"
+        }
+        if (_ui.value.statsPeriod == norm && _ui.value.statsPeriodPayload?.period == norm) return
+        _ui.update {
+            it.copy(
+                statsPeriod = norm,
+                statsPeriodPayload = null,
+                statsChartError = null,
+            )
+        }
+        refreshStatsForPeriod(norm, force = true)
+    }
+
+    fun setStatsMetric(metric: String) {
+        val norm = if (metric == "time") "time" else "plays"
+        _ui.update { it.copy(statsMetric = norm) }
+    }
+
+    fun refreshStatsForPeriod(period: String = _ui.value.statsPeriod, force: Boolean = false) {
+        val norm = when (period.trim().lowercase()) {
+            "day", "week", "month", "year" -> period.trim().lowercase()
+            else -> "week"
+        }
+        if (!force && _ui.value.statsPeriodPayload?.period == norm) return
+        val gen = accountGen.get()
+        _ui.update {
+            it.copy(
+                statsPeriod = norm,
+                statsPeriodPayload = if (it.statsPeriodPayload?.period == norm) it.statsPeriodPayload else null,
+                statsChartLoading = true,
+                statsChartError = null,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val tz = java.util.TimeZone.getDefault()
+            val offsetMins = tz.getOffset(System.currentTimeMillis()) / 60_000
+            val tzId = tz.id.orEmpty()
+            val res = bridge.getProfileStatsForPeriod(5, norm, offsetMins, tzId)
+            if (accountGen.get() != gen || _ui.value.statsPeriod != norm) return@launch
+            res.onSuccess { payload ->
+                _ui.update {
+                    it.copy(
+                        statsPeriodPayload = payload.copy(period = norm),
+                        statsChartLoading = false,
+                        statsChartError = null,
+                    )
+                }
+                if (payload.topSongs.isNotEmpty()) {
+                    prefetchCovers(payload.topSongs.map { it.track.coverHash }.distinct())
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        statsPeriodPayload = null,
+                        statsChartLoading = false,
+                        statsChartError = err.message,
+                    )
+                }
             }
         }
     }
@@ -1938,6 +2090,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             profileStats = ProfileStatsPayload(),
+                            statsPeriodPayload = null,
+                            statsChartLoading = false,
+                            statsChartError = null,
                             profileUser = null,
                             profileAvatarPath = null,
                             profileBusy = false,
@@ -1969,9 +2124,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeSavedAccount(accountId: String) {
         val wasActive = _ui.value.account?.id == accountId
-        if (wasActive) {
-            accountGen.incrementAndGet()
+        val opGen = if (wasActive) {
             usernameCheckJob?.cancel()
+            accountGen.incrementAndGet()
+        } else {
+            accountGen.get()
         }
         viewModelScope.launch(Dispatchers.IO) {
             if (wasActive) {
@@ -1979,20 +2136,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             bridge.removeAccount(accountId)
                 .onSuccess { remaining ->
-                    if (wasActive) {
+                    if (wasActive && accountGen.get() == opGen) {
                         lastLoadedLyricsTrackId = ""
                         _ui.update {
                             it.copy(
                                 account = null,
                                 savedAccounts = remaining,
                                 profileOpen = false,
-                                profileStartVault = false,
+                                vaultOpen = false,
                                 nowPlayingOpen = false,
                                 detailSheet = null,
                                 offlineEntries = emptyList(),
                                 offlineTotalBytes = 0L,
                                 offlineDownloads = emptyList(),
                                 player = PlayerStatePayload(),
+                                profileStats = ProfileStatsPayload(),
+                                statsPeriodPayload = null,
+                                statsChartLoading = false,
+                                statsChartError = null,
                                 profileUser = null,
                                 profileAvatarPath = null,
                                 usernameBusy = false,
@@ -2006,7 +2167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 vaultBulkBusy = false,
                             )
                         }
-                    } else {
+                    } else if (!wasActive) {
                         _ui.update {
                             it.copy(
                                 savedAccounts = remaining,
