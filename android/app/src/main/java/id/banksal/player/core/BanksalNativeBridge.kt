@@ -126,6 +126,9 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeDeleteVaultTracks(trackIdsJson: String, deleteFile: Boolean): String
     @JvmStatic private external fun nativeUpdateVaultVisibility(trackIdsJson: String, visibility: String): String
     @JvmStatic private external fun nativeUploadVaultFile(localPath: String, filename: String): String
+    @JvmStatic private external fun nativeUploadVaultFileV2(taskId: String, localPath: String, filename: String): String
+    @JvmStatic private external fun nativeSetUploadPaused(taskId: String, paused: Boolean): String
+    @JvmStatic private external fun nativeCancelUpload(taskId: String): String
     @JvmStatic private external fun nativeGetUploadProgress(): String
     @JvmStatic private external fun nativeRemoveQueueIndex(index: Int): String
     @JvmStatic private external fun nativeMoveQueueItem(from: Int, to: Int): String
@@ -318,6 +321,12 @@ object BanksalNativeBridge {
     fun consumeAuthExpiredAccount(): String? = decodeNullableString(nativeConsumeAuthExpiredAccount())
     fun uploadVaultFile(localPath: String, filename: String): Result<Boolean> =
         decode(nativeUploadVaultFile(localPath, filename))
+    fun uploadVaultFileV2(taskId: String, localPath: String, filename: String): Result<Boolean> =
+        decode(nativeUploadVaultFileV2(taskId, localPath, filename))
+    fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> =
+        decode(nativeSetUploadPaused(taskId, paused))
+    fun cancelUpload(taskId: String): Result<Boolean> =
+        decode(nativeCancelUpload(taskId))
     fun getUploadProgress(): UploadProgressItem? {
         return try {
             val env = json.decodeFromString<ApiEnvelope<UploadProgressItem?>>(nativeGetUploadProgress())

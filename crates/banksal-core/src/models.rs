@@ -758,6 +758,12 @@ pub struct AppSettings {
     /// Intensitas blur pada lirik tidak aktif (0–100%).
     #[serde(default = "default_lyric_blur_pct")]
     pub lyric_blur_pct: u32,
+    /// Mode sapuan glow lirik aktif: "word" (per kata) atau "char" (per huruf).
+    #[serde(default = "default_lyric_glow_mode")]
+    pub lyric_glow_mode: String,
+    /// Mode animasi angkat (popup) lirik aktif: "off", "word", atau "char".
+    #[serde(default = "default_lyric_lift_mode")]
+    pub lyric_lift_mode: String,
 }
 
 fn default_turntable_scale_pct() -> u32 {
@@ -774,6 +780,14 @@ fn default_lyric_glow_pct() -> u32 {
 
 fn default_lyric_blur_pct() -> u32 {
     55
+}
+
+fn default_lyric_glow_mode() -> String {
+    "word".to_string()
+}
+
+fn default_lyric_lift_mode() -> String {
+    "word".to_string()
 }
 
 impl Default for AppSettings {
@@ -836,6 +850,8 @@ impl Default for AppSettings {
             player_text_scale_pct: default_player_text_scale_pct(),
             lyric_glow_pct: default_lyric_glow_pct(),
             lyric_blur_pct: default_lyric_blur_pct(),
+            lyric_glow_mode: default_lyric_glow_mode(),
+            lyric_lift_mode: default_lyric_lift_mode(),
         }
     }
 }

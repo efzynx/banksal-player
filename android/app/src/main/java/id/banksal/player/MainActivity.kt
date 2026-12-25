@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,6 +64,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.ManageAccounts
@@ -654,7 +657,11 @@ private fun BanksalRootApp(
                         containerColor = c.surface,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, c.borderSolid),
+                        modifier = Modifier.widthIn(min = 248.dp, max = 280.dp),
                     ) {
+                        var accountsExpanded by remember(profileMenuOpen, state.savedAccounts.size) {
+                            mutableStateOf(state.savedAccounts.size <= 1)
+                        }
                         val activeAcct = state.account
                         if (activeAcct != null) {
                             Row(
@@ -744,50 +751,78 @@ private fun BanksalRootApp(
                         }
 
                         if (state.savedAccounts.isNotEmpty()) {
-                            Text(
-                                text = if (str.isIndonesian) "AKUN TERSEDIA" else "ACCOUNTS",
-                                color = c.placeholder,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            )
-                            state.savedAccounts.forEach { acc ->
-                                val isCurrent = acc.id == state.account?.id
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = acc.username.ifBlank { acc.serverUrl },
-                                                color = if (isCurrent) c.vault else c.ink,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = tierDisplayLabel(acc.tier, str),
-                                                color = c.soft,
-                                                fontSize = 10.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { accountsExpanded = !accountsExpanded }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (str.isIndonesian) {
+                                        "AKUN TERSEDIA (${state.savedAccounts.size})"
+                                    } else {
+                                        "ACCOUNTS (${state.savedAccounts.size})"
                                     },
-                                    trailingIcon = if (isCurrent) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = c.vault,
-                                                modifier = Modifier.size(17.dp),
-                                            )
-                                        }
-                                    } else null,
-                                    onClick = {
-                                        profileMenuOpen = false
-                                        if (!isCurrent) vm.switchAccount(acc.id)
-                                    },
+                                    color = c.placeholder,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
+                                Icon(
+                                    imageVector = if (accountsExpanded) {
+                                        Icons.Rounded.KeyboardArrowUp
+                                    } else {
+                                        Icons.Rounded.KeyboardArrowDown
+                                    },
+                                    contentDescription = if (accountsExpanded) {
+                                        if (str.isIndonesian) "Tutup daftar akun" else "Collapse accounts"
+                                    } else {
+                                        if (str.isIndonesian) "Tampilkan daftar akun" else "Expand accounts"
+                                    },
+                                    tint = c.soft,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            if (accountsExpanded) {
+                                state.savedAccounts.forEach { acc ->
+                                    val isCurrent = acc.id == state.account?.id
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = acc.username.ifBlank { acc.serverUrl },
+                                                    color = if (isCurrent) c.vault else c.ink,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = tierDisplayLabel(acc.tier, str),
+                                                    color = c.soft,
+                                                    fontSize = 10.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        },
+                                        trailingIcon = if (isCurrent) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = c.vault,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            profileMenuOpen = false
+                                            if (!isCurrent) vm.switchAccount(acc.id)
+                                        },
+                                    )
+                                }
                             }
                             HorizontalDivider(color = c.border)
                         }
@@ -1188,6 +1223,13 @@ private fun BanksalRootApp(
                 },
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
+                onPauseUpload = vm::pauseUploadTask,
+                onResumeUpload = vm::resumeUploadTask,
+                onCancelUpload = vm::cancelUploadTask,
+                onPauseAllUploads = vm::pauseAllUploads,
+                onResumeAllUploads = vm::resumeAllUploads,
+                onCancelAllUploads = vm::cancelAllUploads,
+                onClearCompletedUploads = vm::clearCompletedUploads,
                 onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },
                 onUpdateVaultVisibility = vm::updateVaultVisibility,
                 onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },

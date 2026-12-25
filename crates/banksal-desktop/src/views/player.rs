@@ -42,15 +42,15 @@ pub fn render_player(
     let win_h = app.viewport_h;
     let stage_h = (win_h - 120.0).max(380.0);
     // Responsive half-bleed Turntable geometry:
-    // - Keeps tonearm pivot cleanly outside platter rim and unclipped at top
-    // - Guarantees right column always keeps >= 52% width even at narrow 920px window!
-    let max_by_h = (stage_h - 60.0) / 1.13;
-    let max_by_w = (win_w * 0.45 - 64.0).max(240.0) / 0.61;
-    let base_diam = 620.0_f32.min(stage_h * 0.78).min(win_w * 0.42);
+    // Baseline 100% stays balanced (~446px at 1360x840) so 130%-160% visibly scales up
+    // instead of hitting the height clamp around 105%.
+    let max_by_h = (stage_h - 24.0) * 1.06;
+    let max_by_w = (win_w * 0.50 - 48.0).max(260.0) / 0.59;
+    let base_diam = 460.0_f32.min(stage_h * 0.62).min(win_w * 0.36);
     let platter_diam = (base_diam * tt_scale)
         .min(max_by_h)
         .min(max_by_w)
-        .clamp(260.0, 820.0);
+        .clamp(220.0, 920.0);
     let r_platter_f = platter_diam * 0.485;
     let r_vinyl_f = (r_platter_f - (platter_diam * 0.026).clamp(10.0, 18.0)).max(80.0);
     let arc_r_f = r_platter_f + (platter_diam * 0.022).clamp(9.0, 14.0);
@@ -1560,68 +1560,135 @@ fn render_lyrics_viewport(
             let dist = active_idx.map(|a| a.abs_diff(idx)).unwrap_or(idx);
             let seek_target = (line.time_ms - app.lyric_offset_ms).max(0) as u64;
 
+            let glow_mode = app.settings.lyric_glow_mode.as_str();
+            let lift_mode = app.settings.lyric_lift_mode.as_str();
+            let reduce_motion = app.settings.reduce_motion;
+            let char_mode = glow_mode == "char" || lift_mode == "char";
             let line_el = if !line.words.is_empty() && is_active {
                 let mut row = div()
                     .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap_x(px(3.0))
-                    .gap_y(px(5.0));
+                    .gap_x(px(5.0))
+                    .gap_y(px(6.0));
                 for w in &line.words {
-                    let span = (w.end_ms - w.start_ms).max(80) as f32;
-                    let prog = ((eff_ms - w.start_ms) as f32 / span).clamp(0.0, 1.0);
-                    // Wide smooth Apple Music halo: positive spread + 28px Gaussian blur blends
-                    // across adjacent lit words and radiates cleanly wider than the word edges!
-                    let alpha = 0.34 + 0.66 * prog;
-                    let lit = prog > 0.12;
-                    let glow = ((prog - 0.12) / 0.88).clamp(0.0, 1.0);
-                    let word_col = if lit {
-                        if p.is_dark {
-                            rgba(0xfffaf0ff).into()
-                        } else {
-                            p.ink
-                        }
+                    let span = (w.end_ms - w.start_ms).max(100) as f32;
+                    let raw_prog = ((eff_ms - w.start_ms) as f32 / span).clamp(0.0, 1.0);
+                    let w_eased = raw_prog * raw_prog * (3.0 - 2.0 * raw_prog);
+                    let word_lift = if !reduce_motion && lift_mode == "word" && raw_prog > 0.0 && raw_prog < 1.0 {
+                        -((w_eased * PI).sin() * 2.8)
                     } else {
-                        p.ink.opacity(alpha)
+                        0.0
                     };
                     let warm_inner: gpui::Hsla = if p.is_dark {
                         rgba(0xffe7b8ff).into()
                     } else {
                         p.accent
                     };
-                    row = row.child(
-                        div()
-                            .px(px(3.0))
-                            .py(px(1.0))
-                            .rounded(px(999.0))
-                            .text_size(px(active_fs))
-                            .line_height(px(active_fs * 1.32))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(word_col)
-                            .when(lit && glow_mul > 0.01, |el| {
-                                el.shadow(vec![
-                                    BoxShadow {
-                                        color: p.accent.opacity(
-                                            (if p.is_dark { 0.24 } else { 0.14 }) * glow * glow_mul,
-                                        ),
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(28.0),
-                                        spread_radius: px(6.0),
-                                        inset: false,
-                                    },
-                                    BoxShadow {
-                                        color: warm_inner.opacity(
-                                            (if p.is_dark { 0.16 } else { 0.09 }) * glow * glow_mul,
-                                        ),
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(16.0),
-                                        spread_radius: px(2.0),
-                                        inset: false,
-                                    },
-                                ])
-                            })
-                            .child(w.text.clone()),
-                    );
+                    if char_mode {
+                        let chars: Vec<char> = w.text.chars().collect();
+                        let total_c = chars.len().max(1) as f32;
+                        let mut word_group = div()
+                            .relative()
+                            .top(px(word_lift))
+                            .flex()
+                            .items_center();
+                        for (ci, ch) in chars.into_iter().enumerate() {
+                            let c_raw = (raw_prog * total_c - ci as f32).clamp(0.0, 1.0);
+                            let c_eased = c_raw * c_raw * (3.0 - 2.0 * c_raw);
+                            let g_p = if glow_mode == "char" { c_eased } else { w_eased };
+                            let c_lift = if !reduce_motion && lift_mode == "char" && c_raw > 0.0 && c_raw < 1.0 {
+                                -((c_eased * PI).sin() * 2.8)
+                            } else {
+                                0.0
+                            };
+                            let alpha = 0.34 + 0.66 * g_p;
+                            let glow = ((g_p - 0.06) / 0.94).clamp(0.0, 1.0);
+                            let ch_col: gpui::Hsla = if p.is_dark && g_p > 0.25 {
+                                rgba(0xfffaf0ff).into()
+                            } else {
+                                p.ink.opacity(alpha)
+                            };
+                            word_group = word_group.child(
+                                div()
+                                    .relative()
+                                    .top(px(c_lift))
+                                    .text_size(px(active_fs))
+                                    .line_height(px(active_fs * 1.32))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(ch_col)
+                                    .when(glow > 0.02 && glow_mul > 0.01, |el| {
+                                        el.shadow(vec![
+                                            BoxShadow {
+                                                color: p.accent.opacity(
+                                                    (if p.is_dark { 0.22 } else { 0.13 }) * glow * glow_mul,
+                                                ),
+                                                offset: point(px(0.0), px(0.0)),
+                                                blur_radius: px(22.0),
+                                                spread_radius: px(4.0),
+                                                inset: false,
+                                            },
+                                            BoxShadow {
+                                                color: warm_inner.opacity(
+                                                    (if p.is_dark { 0.14 } else { 0.08 }) * glow * glow_mul,
+                                                ),
+                                                offset: point(px(0.0), px(0.0)),
+                                                blur_radius: px(12.0),
+                                                spread_radius: px(1.5),
+                                                inset: false,
+                                            },
+                                        ])
+                                    })
+                                    .child(ch.to_string()),
+                            );
+                        }
+                        row = row.child(word_group);
+                    } else {
+                        // Smooth per-word glow with optional popup lift
+                        let alpha = 0.34 + 0.66 * w_eased;
+                        let lit = w_eased > 0.08;
+                        let glow = ((w_eased - 0.08) / 0.92).clamp(0.0, 1.0);
+                        let word_col = if lit && p.is_dark {
+                            rgba(0xfffaf0ff).into()
+                        } else {
+                            p.ink.opacity(alpha)
+                        };
+                        row = row.child(
+                            div()
+                                .relative()
+                                .top(px(word_lift))
+                                .px(px(2.0))
+                                .py(px(1.0))
+                                .rounded(px(999.0))
+                                .text_size(px(active_fs))
+                                .line_height(px(active_fs * 1.32))
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_color(word_col)
+                                .when(lit && glow_mul > 0.01, |el| {
+                                    el.shadow(vec![
+                                        BoxShadow {
+                                            color: p.accent.opacity(
+                                                (if p.is_dark { 0.24 } else { 0.14 }) * glow * glow_mul,
+                                            ),
+                                            offset: point(px(0.0), px(0.0)),
+                                            blur_radius: px(28.0),
+                                            spread_radius: px(6.0),
+                                            inset: false,
+                                        },
+                                        BoxShadow {
+                                            color: warm_inner.opacity(
+                                                (if p.is_dark { 0.16 } else { 0.09 }) * glow * glow_mul,
+                                            ),
+                                            offset: point(px(0.0), px(0.0)),
+                                            blur_radius: px(16.0),
+                                            spread_radius: px(2.0),
+                                            inset: false,
+                                        },
+                                    ])
+                                })
+                                .child(w.text.clone()),
+                        );
+                    }
                 }
                 row
             } else {

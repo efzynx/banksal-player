@@ -68,6 +68,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val expiringAccountId = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val lastProgressSample = mutableMapOf<String, Pair<Long, Long>>() // trackId -> (bytes, tsMs)
     private var lastUploadSample: Pair<Long, Long>? = null // (bytes, tsMs)
+    private val pausedUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val cancelledUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var uploadsPausedAll: Boolean = false
+    private val uploadAutoDismissJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     private val uiPrefs by lazy {
         getApplication<Application>().getSharedPreferences("banksal_ui_prefs", Context.MODE_PRIVATE)
@@ -83,6 +88,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startStatePolling()
     }
 
+    private fun resetUploadsOnAccountChange() {
+        uploadAutoDismissJobs.values.forEach { it.cancel() }
+        uploadAutoDismissJobs.clear()
+        pausedUploadIds.clear()
+        cancelledUploadIds.clear()
+        uploadsPausedAll = false
+        lastUploadSample = null
+        val oldFiles = _ui.value.vaultUploads.mapNotNull { it.localPath.takeIf { p -> p.isNotBlank() } }
+        oldFiles.forEach { path -> runCatching { File(path).delete() } }
+    }
+
     private fun handleSessionExpired(targetAccountId: String?) {
         val activeAcct = _ui.value.account ?: return
         if (targetAccountId.isNullOrBlank() || targetAccountId != activeAcct.id) return
@@ -96,6 +112,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                resetUploadsOnAccountChange()
+                runCatching { bridge.cancelUpload("") }
                 BanksalPlaybackService.stop(getApplication())
                 bridge.removeAccount(activeAcct.id).onSuccess { remaining ->
                     if (accountGen.get() == opGen) {
@@ -283,16 +301,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             0L
                         }
                         lastUploadSample = up.uploadedBytes to nowMs
-                        val stageEnum = if (up.stage == "processing") UploadStage.PROCESSING else UploadStage.UPLOADING
+                        val stageEnum = when (up.stage) {
+                            "processing" -> UploadStage.PROCESSING
+                            "paused" -> UploadStage.PAUSED
+                            else -> UploadStage.UPLOADING
+                        }
                         _ui.update { s ->
                             s.copy(
                                 vaultUploads = s.vaultUploads.map { t ->
                                     if (t.filename == up.filename && (t.stage == UploadStage.UPLOADING || t.stage == UploadStage.PROCESSING)) {
+                                        val locallyPaused = uploadsPausedAll || t.id in pausedUploadIds
+                                        val nextStage = if (locallyPaused && stageEnum == UploadStage.UPLOADING) {
+                                            UploadStage.PAUSED
+                                        } else {
+                                            stageEnum
+                                        }
                                         t.copy(
-                                            stage = stageEnum,
+                                            stage = nextStage,
                                             uploadedBytes = up.uploadedBytes,
                                             totalBytes = if (up.totalBytes > 0L) up.totalBytes else t.totalBytes,
-                                            bytesPerSec = if (speed > 0L) speed else t.bytesPerSec,
+                                            bytesPerSec = if (nextStage == UploadStage.PAUSED) 0L else if (speed > 0L) speed else t.bytesPerSec,
                                         )
                                     } else t
                                 },
@@ -553,6 +581,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accountGen.incrementAndGet()
         usernameCheckJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
+            resetUploadsOnAccountChange()
+            runCatching { bridge.cancelUpload("") }
             bridge.logout()
             BanksalPlaybackService.stop(getApplication())
             lastLoadedLyricsTrackId = ""
@@ -573,6 +603,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     offlineEntries = emptyList(),
                     offlineTotalBytes = 0L,
                     offlineDownloads = emptyList(),
+                    vaultUploads = emptyList(),
                     lyrics = emptyList(),
                     plainLyrics = "",
                     player = PlayerStatePayload(),
@@ -2069,6 +2100,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accountGen.incrementAndGet()
         usernameCheckJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
+            resetUploadsOnAccountChange()
+            runCatching { bridge.cancelUpload("") }
             BanksalPlaybackService.stop(getApplication())
             bridge.switchAccount(accountId)
                 .onSuccess { acct ->
@@ -2086,6 +2119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             offlineEntries = emptyList(),
                             offlineTotalBytes = 0L,
                             offlineDownloads = emptyList(),
+                            vaultUploads = emptyList(),
                             lyrics = emptyList(),
                             plainLyrics = "",
                             player = PlayerStatePayload(),
@@ -2132,6 +2166,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             if (wasActive) {
+                resetUploadsOnAccountChange()
+                runCatching { bridge.cancelUpload("") }
                 BanksalPlaybackService.stop(getApplication())
             }
             bridge.removeAccount(accountId)
@@ -2182,12 +2218,194 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleUploadAutoDismiss(taskId: String) {
+        uploadAutoDismissJobs.remove(taskId)?.cancel()
+        val job = viewModelScope.launch {
+            delay(5_000L)
+            _ui.update { s ->
+                val target = s.vaultUploads.firstOrNull { it.id == taskId }
+                if (target != null && target.stage == UploadStage.DONE) {
+                    s.copy(vaultUploads = s.vaultUploads.filterNot { it.id == taskId })
+                } else {
+                    s
+                }
+            }
+            uploadAutoDismissJobs.remove(taskId)
+        }
+        uploadAutoDismissJobs[taskId] = job
+    }
+
+    private fun refreshUploadPausedAllFlag() {
+        val active = _ui.value.vaultUploads.filter {
+            it.stage == UploadStage.QUEUED ||
+                it.stage == UploadStage.PREPARING ||
+                it.stage == UploadStage.UPLOADING ||
+                it.stage == UploadStage.PAUSED
+        }
+        uploadsPausedAll = active.isNotEmpty() && active.all { it.stage == UploadStage.PAUSED }
+    }
+
+    fun pauseUploadTask(taskId: String) {
+        pausedUploadIds.add(taskId)
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id == taskId && (it.stage == UploadStage.QUEUED || it.stage == UploadStage.PREPARING || it.stage == UploadStage.UPLOADING)) {
+                        it.copy(stage = UploadStage.PAUSED, bytesPerSec = 0L)
+                    } else it
+                },
+            )
+        }
+        refreshUploadPausedAllFlag()
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.setUploadPaused(taskId, true)
+        }
+    }
+
+    fun resumeUploadTask(taskId: String) {
+        pausedUploadIds.remove(taskId)
+        uploadsPausedAll = false
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id == taskId && it.stage == UploadStage.PAUSED) {
+                        it.copy(stage = UploadStage.UPLOADING)
+                    } else it
+                },
+            )
+        }
+        refreshUploadPausedAllFlag()
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.setUploadPaused(taskId, false)
+        }
+    }
+
+    fun pauseAllUploads() {
+        val activeIds = _ui.value.vaultUploads
+            .filter {
+                it.stage == UploadStage.QUEUED ||
+                    it.stage == UploadStage.PREPARING ||
+                    it.stage == UploadStage.UPLOADING
+            }
+            .map { it.id }
+        if (activeIds.isEmpty()) return
+        uploadsPausedAll = true
+        pausedUploadIds.addAll(activeIds)
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id in activeIds) it.copy(stage = UploadStage.PAUSED, bytesPerSec = 0L) else it
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.setUploadPaused("", true)
+        }
+    }
+
+    fun resumeAllUploads() {
+        uploadsPausedAll = false
+        pausedUploadIds.clear()
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.stage == UploadStage.PAUSED) it.copy(stage = UploadStage.UPLOADING) else it
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.setUploadPaused("", false)
+        }
+    }
+
+    fun cancelUploadTask(taskId: String) {
+        uploadAutoDismissJobs.remove(taskId)?.cancel()
+        val target = _ui.value.vaultUploads.firstOrNull { it.id == taskId } ?: return
+        if (target.stage == UploadStage.DONE || target.stage == UploadStage.FAILED || target.stage == UploadStage.CANCELLED) {
+            dismissUploadTask(taskId)
+            return
+        }
+        cancelledUploadIds.add(taskId)
+        pausedUploadIds.remove(taskId)
+        if (target.localPath.isNotBlank()) {
+            runCatching { File(target.localPath).delete() }
+        }
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id == taskId) {
+                        it.copy(stage = UploadStage.CANCELLED, bytesPerSec = 0L, localPath = "", errorMessage = null)
+                    } else it
+                },
+            )
+        }
+        refreshUploadPausedAllFlag()
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.cancelUpload(taskId)
+        }
+    }
+
+    fun cancelAllUploads() {
+        val active = _ui.value.vaultUploads.filter {
+            it.stage == UploadStage.QUEUED ||
+                it.stage == UploadStage.PREPARING ||
+                it.stage == UploadStage.UPLOADING ||
+                it.stage == UploadStage.PAUSED ||
+                it.stage == UploadStage.PROCESSING
+        }
+        if (active.isEmpty()) return
+        val ids = active.mapTo(HashSet()) { it.id }
+        cancelledUploadIds.addAll(ids)
+        pausedUploadIds.clear()
+        uploadsPausedAll = false
+        active.forEach { t ->
+            if (t.localPath.isNotBlank()) {
+                runCatching { File(t.localPath).delete() }
+            }
+        }
+        _ui.update { s ->
+            s.copy(
+                vaultUploads = s.vaultUploads.map {
+                    if (it.id in ids) {
+                        it.copy(stage = UploadStage.CANCELLED, bytesPerSec = 0L, localPath = "", errorMessage = null)
+                    } else it
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.cancelUpload("")
+        }
+    }
+
+    fun clearCompletedUploads() {
+        val removeIds = _ui.value.vaultUploads
+            .filter { it.stage == UploadStage.DONE || it.stage == UploadStage.FAILED || it.stage == UploadStage.CANCELLED }
+            .mapTo(HashSet()) { it.id }
+        if (removeIds.isEmpty()) return
+        removeIds.forEach { id ->
+            uploadAutoDismissJobs.remove(id)?.cancel()
+            pausedUploadIds.remove(id)
+            cancelledUploadIds.remove(id)
+        }
+        val toRemove = _ui.value.vaultUploads.filter { it.id in removeIds }
+        toRemove.forEach { t ->
+            if (t.localPath.isNotBlank()) {
+                runCatching { File(t.localPath).delete() }
+            }
+        }
+        _ui.update { s -> s.copy(vaultUploads = s.vaultUploads.filterNot { it.id in removeIds }) }
+    }
+
     fun dismissUploadTask(taskId: String) {
+        uploadAutoDismissJobs.remove(taskId)?.cancel()
+        pausedUploadIds.remove(taskId)
+        cancelledUploadIds.remove(taskId)
         val target = _ui.value.vaultUploads.firstOrNull { it.id == taskId }
         if (target != null && target.localPath.isNotBlank()) {
             runCatching { File(target.localPath).delete() }
         }
         _ui.update { s -> s.copy(vaultUploads = s.vaultUploads.filterNot { it.id == taskId }) }
+        refreshUploadPausedAllFlag()
     }
 
     fun retryVaultUpload(taskId: String) {
@@ -2197,6 +2415,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(statusMessage = "Berkas sementara tidak ditemukan. Silakan pilih ulang berkas.") }
             return
         }
+        uploadAutoDismissJobs.remove(taskId)?.cancel()
+        pausedUploadIds.remove(taskId)
+        cancelledUploadIds.remove(taskId)
         val realSize = file.length()
         _ui.update { s ->
             s.copy(
@@ -2206,6 +2427,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             stage = UploadStage.UPLOADING,
                             uploadedBytes = 0L,
                             totalBytes = realSize,
+                            bytesPerSec = 0L,
                             errorMessage = null,
                         )
                     } else it
@@ -2213,9 +2435,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = bridge.uploadVaultFile(file.absolutePath, task.filename)
+            val res = bridge.uploadVaultFileV2(taskId, file.absolutePath, task.filename)
             lastUploadSample = null
             res.onSuccess {
+                pausedUploadIds.remove(taskId)
+                cancelledUploadIds.remove(taskId)
                 runCatching { file.delete() }
                 _ui.update { s ->
                     s.copy(
@@ -2225,6 +2449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     stage = UploadStage.DONE,
                                     uploadedBytes = realSize,
                                     totalBytes = realSize,
+                                    bytesPerSec = 0L,
                                     localPath = "",
                                 )
                             } else it
@@ -2232,23 +2457,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusMessage = "\"${task.filename}\" berhasil diunggah ke Vault Pribadi.",
                     )
                 }
+                scheduleUploadAutoDismiss(taskId)
                 loadVaultQuota()
                 loadServerLibrary()
                 refreshProfileData()
             }.onFailure { err ->
-                _ui.update { s ->
-                    s.copy(
-                        vaultUploads = s.vaultUploads.map {
-                            if (it.id == taskId) {
-                                it.copy(
-                                    stage = UploadStage.FAILED,
-                                    errorMessage = err.message ?: "Gagal mengunggah ulang",
-                                )
-                            } else it
-                        },
-                    )
+                val isCancelled = err.message == "CANCELLED" || taskId in cancelledUploadIds
+                pausedUploadIds.remove(taskId)
+                if (isCancelled) {
+                    cancelledUploadIds.remove(taskId)
+                    runCatching { file.delete() }
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId) {
+                                    it.copy(
+                                        stage = UploadStage.CANCELLED,
+                                        bytesPerSec = 0L,
+                                        errorMessage = null,
+                                        localPath = "",
+                                    )
+                                } else it
+                            },
+                        )
+                    }
+                } else {
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId) {
+                                    it.copy(
+                                        stage = UploadStage.FAILED,
+                                        bytesPerSec = 0L,
+                                        errorMessage = err.message ?: "Gagal mengunggah ulang",
+                                    )
+                                } else it
+                            },
+                        )
+                    }
                 }
             }
+            refreshUploadPausedAllFlag()
         }
     }
 
@@ -2271,10 +2520,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val startGen = accountGen.get()
         viewModelScope.launch(Dispatchers.IO) {
             val tmpDir = File(app.cacheDir, "vault_upload_tmp").apply { mkdirs() }
             var successCount = 0
             for ((taskId, uri, initialTask) in tasks) {
+                if (accountGen.get() != startGen) break
+                if (taskId in cancelledUploadIds) {
+                    cancelledUploadIds.remove(taskId)
+                    pausedUploadIds.remove(taskId)
+                    continue
+                }
+                while ((uploadsPausedAll || taskId in pausedUploadIds) && taskId !in cancelledUploadIds && accountGen.get() == startGen) {
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId && it.stage != UploadStage.PAUSED) {
+                                    it.copy(stage = UploadStage.PAUSED, bytesPerSec = 0L)
+                                } else it
+                            },
+                        )
+                    }
+                    delay(120L)
+                }
+                if (accountGen.get() != startGen) break
+                if (taskId in cancelledUploadIds) {
+                    cancelledUploadIds.remove(taskId)
+                    pausedUploadIds.remove(taskId)
+                    continue
+                }
+
                 val lower = initialTask.filename.lowercase()
                 if (!(lower.endsWith(".flac") || lower.endsWith(".m4a") || lower.endsWith(".alac"))) {
                     _ui.update { s ->
@@ -2310,6 +2585,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     false
                 }
 
+                if (taskId in cancelledUploadIds) {
+                    tmpFile.delete()
+                    cancelledUploadIds.remove(taskId)
+                    pausedUploadIds.remove(taskId)
+                    continue
+                }
+
                 if (!copiedOk) {
                     tmpFile.delete()
                     _ui.update { s ->
@@ -2322,20 +2604,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
 
+                while ((uploadsPausedAll || taskId in pausedUploadIds) && taskId !in cancelledUploadIds && accountGen.get() == startGen) {
+                    _ui.update { s ->
+                        s.copy(
+                            vaultUploads = s.vaultUploads.map {
+                                if (it.id == taskId && it.stage != UploadStage.PAUSED) {
+                                    it.copy(stage = UploadStage.PAUSED, bytesPerSec = 0L, localPath = tmpFile.absolutePath)
+                                } else it
+                            },
+                        )
+                    }
+                    delay(120L)
+                }
+                if (accountGen.get() != startGen) {
+                    tmpFile.delete()
+                    break
+                }
+                if (taskId in cancelledUploadIds) {
+                    tmpFile.delete()
+                    cancelledUploadIds.remove(taskId)
+                    pausedUploadIds.remove(taskId)
+                    continue
+                }
+
                 val realSize = tmpFile.length()
                 _ui.update { s ->
                     s.copy(
                         vaultUploads = s.vaultUploads.map {
-                            if (it.id == taskId) it.copy(stage = UploadStage.UPLOADING, totalBytes = realSize) else it
+                            if (it.id == taskId) {
+                                it.copy(
+                                    stage = UploadStage.UPLOADING,
+                                    totalBytes = realSize,
+                                    localPath = tmpFile.absolutePath,
+                                )
+                            } else it
                         },
                     )
                 }
 
-                val uploadRes = bridge.uploadVaultFile(tmpFile.absolutePath, initialTask.filename)
+                val uploadRes = bridge.uploadVaultFileV2(taskId, tmpFile.absolutePath, initialTask.filename)
                 lastUploadSample = null
+
+                if (accountGen.get() != startGen) {
+                    tmpFile.delete()
+                    break
+                }
 
                 uploadRes
                     .onSuccess {
+                        pausedUploadIds.remove(taskId)
+                        cancelledUploadIds.remove(taskId)
                         tmpFile.delete()
                         successCount++
                         _ui.update { s ->
@@ -2346,30 +2664,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             stage = UploadStage.DONE,
                                             uploadedBytes = realSize,
                                             totalBytes = realSize,
+                                            bytesPerSec = 0L,
                                             localPath = "",
                                         )
                                     } else it
                                 },
                             )
                         }
+                        scheduleUploadAutoDismiss(taskId)
                     }
                     .onFailure { err ->
-                        _ui.update { s ->
-                            s.copy(
-                                vaultUploads = s.vaultUploads.map {
-                                    if (it.id == taskId) {
-                                        it.copy(
-                                            stage = UploadStage.FAILED,
-                                            errorMessage = err.message ?: "Gagal mengunggah",
-                                            localPath = tmpFile.absolutePath,
-                                        )
-                                    } else it
-                                },
-                            )
+                        val isCancelled = err.message == "CANCELLED" || taskId in cancelledUploadIds
+                        pausedUploadIds.remove(taskId)
+                        if (isCancelled) {
+                            cancelledUploadIds.remove(taskId)
+                            tmpFile.delete()
+                            _ui.update { s ->
+                                s.copy(
+                                    vaultUploads = s.vaultUploads.map {
+                                        if (it.id == taskId) {
+                                            it.copy(
+                                                stage = UploadStage.CANCELLED,
+                                                bytesPerSec = 0L,
+                                                errorMessage = null,
+                                                localPath = "",
+                                            )
+                                        } else it
+                                    },
+                                )
+                            }
+                        } else {
+                            _ui.update { s ->
+                                s.copy(
+                                    vaultUploads = s.vaultUploads.map {
+                                        if (it.id == taskId) {
+                                            it.copy(
+                                                stage = UploadStage.FAILED,
+                                                bytesPerSec = 0L,
+                                                errorMessage = err.message ?: "Gagal mengunggah",
+                                                localPath = tmpFile.absolutePath,
+                                            )
+                                        } else it
+                                    },
+                                )
+                            }
                         }
                     }
             }
 
+            if (accountGen.get() != startGen) return@launch
+            refreshUploadPausedAllFlag()
             if (successCount > 0) {
                 loadVaultQuota()
                 loadServerLibrary()

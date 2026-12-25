@@ -2420,11 +2420,19 @@ private fun LyricsPanel(
                                 if (isActive) {
                                     val latencyCompMs = (state.player.snapshot.bufferMs.coerceAtMost(120) / 2L)
                                     val syncPosMs = effectivePosMs - latencyCompMs
+                                    val glowScale = state.settings.lyricGlowPct.coerceIn(0, 150) / 100f
+                                    val glowMode = if (state.settings.lyricGlowMode == "char") "char" else "word"
+                                    val liftMode = when (state.settings.lyricLiftMode) {
+                                        "off", "char" -> state.settings.lyricLiftMode
+                                        else -> "word"
+                                    }
+                                    val maxGlowAlpha = ((if (c.isDark) 0.42f else 0.18f) * glowScale).coerceIn(0f, 0.85f)
+                                    val glowBlurBase = 6f * glowScale
+                                    val glowBlurPeak = 14f * glowScale
                                     if (line.words.isNotEmpty()) {
                                         val dimInk = c.ink.copy(alpha = 0.34f)
                                         val litInk = if (c.isDark) Color(0xFFFFFAF0) else c.ink
-                                        val maxGlowAlpha = if (c.isDark) 0.38f else 0.16f
-                                        val liftMaxPx = with(density) { 1.4.dp.toPx() }
+                                        val liftMaxPx = with(density) { 2.8.dp.toPx() }
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2435,46 +2443,107 @@ private fun LyricsPanel(
                                                 val rawProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
                                                 // Smoothstep easing prevents harsh snap at word start & end
                                                 val eased = rawProg * rawProg * (3f - 2f * rawProg)
-                                                val liftY = if (!state.settings.reduceMotion) {
-                                                    -(sin(eased * Math.PI).toFloat() * liftMaxPx)
+                                                if (liftMode == "char") {
+                                                    val chars = w.text.toList()
+                                                    val count = chars.size.coerceAtLeast(1)
+                                                    val pad = 0.25f / count
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.Start,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        chars.forEachIndexed { ci, ch ->
+                                                            val cStart = (ci.toFloat() / count) - pad
+                                                            val cEnd = ((ci + 1).toFloat() / count) + pad
+                                                            val cSpan = (cEnd - cStart).coerceAtLeast(0.08f)
+                                                            val cRaw = ((rawProg - cStart) / cSpan).coerceIn(0f, 1f)
+                                                            val cEased = cRaw * cRaw * (3f - 2f * cRaw)
+                                                            val cLiftY = if (!state.settings.reduceMotion) {
+                                                                -(sin(cEased * Math.PI).toFloat() * liftMaxPx)
+                                                            } else {
+                                                                0f
+                                                            }
+                                                            val tColor = if (glowMode == "char") cEased else eased
+                                                            val charShadow = if (glowScale > 0.01f) {
+                                                                Shadow(
+                                                                    color = c.accent.copy(alpha = (tColor * maxGlowAlpha).coerceIn(0f, 0.85f)),
+                                                                    blurRadius = glowBlurBase + glowBlurPeak * tColor,
+                                                                )
+                                                            } else {
+                                                                Shadow.None
+                                                            }
+                                                            Text(
+                                                                text = ch.toString(),
+                                                                style = TextStyle(
+                                                                    color = androidx.compose.ui.graphics.lerp(dimInk, litInk, tColor),
+                                                                    fontSize = 25.sp,
+                                                                    lineHeight = 33.sp,
+                                                                    fontWeight = FontWeight.ExtraBold,
+                                                                    shadow = charShadow,
+                                                                ),
+                                                                modifier = Modifier.graphicsLayer {
+                                                                    translationY = cLiftY
+                                                                },
+                                                            )
+                                                        }
+                                                    }
                                                 } else {
-                                                    0f
-                                                }
-                                                val glowAlpha = eased * maxGlowAlpha
-                                                // Keep one unified TextStyle/brush across 0..1 to avoid layer popping
-                                                val edge = 0.34f
-                                                val sweepHead = -edge + eased * (1f + edge * 2f)
-                                                val s0 = (sweepHead - edge).coerceIn(0f, 1f)
-                                                val s1 = (sweepHead + edge).coerceIn(0f, 1f)
-                                                val wordBrush = Brush.horizontalGradient(
-                                                    colorStops = if (s1 <= s0 + 0.001f) {
-                                                        val col = if (eased >= 0.5f) litInk else dimInk
-                                                        arrayOf(0.0f to col, 1.0f to col)
+                                                    val liftY = if (liftMode == "word" && !state.settings.reduceMotion) {
+                                                        -(sin(eased * Math.PI).toFloat() * liftMaxPx)
                                                     } else {
-                                                        arrayOf(
-                                                            0.0f to litInk,
-                                                            s0 to litInk,
-                                                            s1 to dimInk,
-                                                            1.0f to dimInk,
-                                                        )
-                                                    },
-                                                )
-                                                Text(
-                                                    text = w.text,
-                                                    style = TextStyle(
-                                                        brush = wordBrush,
-                                                        fontSize = 25.sp,
-                                                        lineHeight = 33.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        shadow = Shadow(
+                                                        0f
+                                                    }
+                                                    val glowAlpha = (eased * maxGlowAlpha).coerceIn(0f, 0.85f)
+                                                    val wordShadow = if (glowScale > 0.01f) {
+                                                        Shadow(
                                                             color = c.accent.copy(alpha = glowAlpha),
-                                                            blurRadius = 6f + 12f * eased,
-                                                        ),
-                                                    ),
-                                                    modifier = Modifier.graphicsLayer {
-                                                        translationY = liftY
-                                                    },
-                                                )
+                                                            blurRadius = glowBlurBase + glowBlurPeak * eased,
+                                                        )
+                                                    } else {
+                                                        Shadow.None
+                                                    }
+                                                    val wordStyle = if (glowMode == "word") {
+                                                        TextStyle(
+                                                            color = androidx.compose.ui.graphics.lerp(dimInk, litInk, eased),
+                                                            fontSize = 25.sp,
+                                                            lineHeight = 33.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            shadow = wordShadow,
+                                                        )
+                                                    } else {
+                                                        // Keep one unified TextStyle/brush across 0..1 to avoid layer popping
+                                                        val edge = 0.34f
+                                                        val sweepHead = -edge + eased * (1f + edge * 2f)
+                                                        val s0 = (sweepHead - edge).coerceIn(0f, 1f)
+                                                        val s1 = (sweepHead + edge).coerceIn(0f, 1f)
+                                                        val wordBrush = Brush.horizontalGradient(
+                                                            colorStops = if (s1 <= s0 + 0.001f) {
+                                                                val col = if (eased >= 0.5f) litInk else dimInk
+                                                                arrayOf(0.0f to col, 1.0f to col)
+                                                            } else {
+                                                                arrayOf(
+                                                                    0.0f to litInk,
+                                                                    s0 to litInk,
+                                                                    s1 to dimInk,
+                                                                    1.0f to dimInk,
+                                                                )
+                                                            },
+                                                        )
+                                                        TextStyle(
+                                                            brush = wordBrush,
+                                                            fontSize = 25.sp,
+                                                            lineHeight = 33.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            shadow = wordShadow,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = w.text,
+                                                        style = wordStyle,
+                                                        modifier = Modifier.graphicsLayer {
+                                                            translationY = liftY
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     } else {
@@ -2486,10 +2555,14 @@ private fun LyricsPanel(
                                                 fontSize = 25.sp,
                                                 lineHeight = 33.sp,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                shadow = Shadow(
-                                                    color = c.accent.copy(alpha = if (c.isDark) 0.34f else 0.16f),
-                                                    blurRadius = 14f,
-                                                ),
+                                                shadow = if (glowScale > 0.01f) {
+                                                    Shadow(
+                                                        color = c.accent.copy(alpha = ((if (c.isDark) 0.34f else 0.16f) * glowScale).coerceIn(0f, 0.85f)),
+                                                        blurRadius = 14f * glowScale,
+                                                    )
+                                                } else {
+                                                    Shadow.None
+                                                },
                                             ),
                                         )
                                     }

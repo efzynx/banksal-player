@@ -192,6 +192,9 @@ data class AppSettings(
     @SerialName("stream_prefetch_secs") val streamPrefetchSecs: Int = 6,
     @SerialName("stream_cache_max_mb") val streamCacheMaxMb: Int = 512,
     @SerialName("stream_cache_enabled") val streamCacheEnabled: Boolean = true,
+    @SerialName("lyric_glow_pct") val lyricGlowPct: Int = 100,
+    @SerialName("lyric_glow_mode") val lyricGlowMode: String = "word",
+    @SerialName("lyric_lift_mode") val lyricLiftMode: String = "word",
 )
 
 @Serializable

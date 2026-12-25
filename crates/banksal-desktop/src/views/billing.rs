@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, px, rgb, AnyElement, ClipboardItem, Context, FontWeight, ImageSource,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
@@ -7,8 +8,9 @@ use gpui::{
 };
 
 use crate::components::{neu_pill, primary_btn, recessed_box, surface_card, text_input_box};
+use crate::icons::icon;
 use crate::state::{ActiveInput, BanksalApp, BillingCheckoutTarget, Route};
-use crate::theme::Palette;
+use crate::theme::{font_mono, Palette};
 
 fn fmt_idr(v: i64) -> String {
     let s = v.max(0).to_string();
@@ -76,36 +78,55 @@ pub fn render_billing(
         .flex_col()
         .gap(px(18.0));
 
-    // Header
-    body = body.child(
+    // Centered responsive container
+    let mut inner = div()
+        .w_full()
+        .max_w(px(1120.0))
+        .mx_auto()
+        .flex()
+        .flex_col()
+        .gap(px(22.0));
+
+    // Hero Header + Back button
+    inner = inner.child(
         div()
             .flex()
-            .items_center()
+            .flex_wrap()
+            .items_end()
             .justify_between()
+            .gap(px(14.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(24.0))
+                            .font_family(font_mono())
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.accent)
+                            .child("BANKSAL MEMBERSHIP"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(28.0))
                             .font_weight(FontWeight::EXTRA_BOLD)
                             .text_color(p.ink)
                             .child(if en {
-                                "Plans & Donation"
+                                "Choose Your Listening Tier"
                             } else {
-                                "Paket & Donasi"
+                                "Pilih Paket Mendengarkan Anda"
                             }),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(p.soft)
                             .child(if en {
-                                "Periodic subscriptions or one-time voluntary donation."
+                                "Automatic benefit comparison across every tier, or support with a one-time donation."
                             } else {
-                                "Langganan berperiode atau donasi sukarela sekali bayar."
+                                "Perbandingan keuntungan otomatis antar paket, atau dukung lewat donasi sekali bayar."
                             }),
                     ),
             )
@@ -129,7 +150,7 @@ pub fn render_billing(
     );
 
     if !app.billing_error.is_empty() {
-        body = body.child(
+        inner = inner.child(
             recessed_box(p, neu)
                 .rounded(px(12.0))
                 .p(px(12.0))
@@ -887,9 +908,9 @@ pub fn render_billing(
     let active_ord = app.active_billing_order();
     if let Some(ref act) = active_ord {
         let act_clone = act.clone();
-        body = body.child(
+        inner = inner.child(
             recessed_box(p, neu)
-                .rounded(px(12.0))
+                .rounded(px(14.0))
                 .p(px(14.0))
                 .flex()
                 .items_center()
@@ -921,41 +942,101 @@ pub fn render_billing(
         );
     }
 
-    // Period toggle
-    body = body.child(
+    // Sort plans by sort_order then monthly price for deterministic auto-comparison
+    let mut sorted_plans = app.billing_plans.plans.clone();
+    sorted_plans.sort_by(|a, b| {
+        a.sort_order
+            .cmp(&b.sort_order)
+            .then_with(|| a.price_monthly_idr.cmp(&b.price_monthly_idr))
+    });
+
+    // Compute maximum automatic yearly discount percentage across plans
+    let max_yearly_save_pct = sorted_plans
+        .iter()
+        .filter_map(|pl| {
+            let full = pl.price_monthly_idr.saturating_mul(12);
+            if full > 0 && pl.price_yearly_idr > 0 && pl.price_yearly_idr < full {
+                Some(((full - pl.price_yearly_idr) * 100) / full)
+            } else {
+                None
+            }
+        })
+        .max()
+        .unwrap_or(0);
+
+    // Period switch bar
+    inner = inner.child(
         div()
             .flex()
-            .gap(px(8.0))
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
             .child(
-                neu_pill(
-                    "billing-monthly",
-                    if en { "Monthly" } else { "Bulanan" },
-                    !app.billing_yearly,
-                    p,
-                    neu,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.billing_yearly = false;
-                    cx.notify();
-                })),
+                div()
+                    .p(px(4.0))
+                    .rounded(px(999.0))
+                    .bg(p.lowest)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        neu_pill(
+                            "billing-monthly",
+                            if en { "Monthly" } else { "Bulanan" },
+                            !app.billing_yearly,
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.billing_yearly = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        neu_pill(
+                            "billing-yearly",
+                            if max_yearly_save_pct > 0 {
+                                if en {
+                                    format!("Yearly · Save up to {max_yearly_save_pct}%")
+                                } else {
+                                    format!("Tahunan · Hemat s/d {max_yearly_save_pct}%")
+                                }
+                            } else if en {
+                                "Yearly".to_string()
+                            } else {
+                                "Tahunan".to_string()
+                            },
+                            app.billing_yearly,
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.billing_yearly = true;
+                            cx.notify();
+                        })),
+                    ),
             )
-            .child(
-                neu_pill(
-                    "billing-yearly",
-                    if en { "Yearly" } else { "Tahunan" },
-                    app.billing_yearly,
-                    p,
-                    neu,
+            .when(max_yearly_save_pct > 0 && !app.billing_yearly, |el| {
+                el.child(
+                    div()
+                        .font_family(font_mono())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.vault)
+                        .child(if en {
+                            format!("Switch to Yearly to save up to {max_yearly_save_pct}%")
+                        } else {
+                            format!("Pilih Tahunan untuk hemat hingga {max_yearly_save_pct}%")
+                        }),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.billing_yearly = true;
-                    cx.notify();
-                })),
-            ),
+            }),
     );
 
     if !app.billing_loading && !app.billing_plans.billing_enabled {
-        body = body.child(
+        inner = inner.child(
             recessed_box(p, neu)
                 .rounded(px(12.0))
                 .p(px(14.0))
@@ -969,12 +1050,82 @@ pub fn render_billing(
         );
     }
 
-    // Plan cards (uniform height grid, bottom-aligned CTA)
-    let mut grid = div().w_full().flex().flex_wrap().items_stretch().gap(px(14.0));
+    // Baseline tier for automatic storage multiplier & perk diff
+    let base_plan = sorted_plans.first();
+    let base_quota_gb = base_plan
+        .filter(|b| !b.vault_unlimited && b.vault_quota_gb > 0)
+        .map(|b| b.vault_quota_gb);
+    let recommended_slug = sorted_plans.last().map(|pl| pl.slug.clone());
+
+    let feature_row = |ok: bool, text: String, badge: Option<String>| {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .child(
+                div()
+                    .size(px(18.0))
+                    .flex_shrink_0()
+                    .rounded(px(999.0))
+                    .bg(if ok {
+                        p.vault.opacity(0.16)
+                    } else {
+                        p.lowest
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(
+                        if ok { "check" } else { "close" },
+                        px(11.0),
+                        if ok { p.vault } else { p.placeholder },
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .font_weight(if ok {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if ok { p.ink } else { p.placeholder })
+                    .child(text),
+            )
+            .when_some(badge, |el, b| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .font_family(font_mono())
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(b),
+                )
+            })
+    };
+
+    // Expansive balanced plan cards filling available container width
+    let mut grid = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_stretch()
+        .gap(px(18.0));
     let yearly = app.billing_yearly;
     let enabled = app.billing_plans.billing_enabled;
     let has_active_order = active_ord.is_some();
-    for plan in &app.billing_plans.plans {
+
+    for (idx, plan) in sorted_plans.iter().enumerate() {
         let price = if yearly {
             plan.price_yearly_idr
         } else {
@@ -983,13 +1134,69 @@ pub fn render_billing(
         let slug = plan.slug.clone();
         let name = plan.name.clone();
         let relation = app.billing_plan_relation(plan);
+        let is_current = relation == "renew";
+        let is_recommended =
+            !is_current && recommended_slug.as_deref() == Some(plan.slug.as_str()) && sorted_plans.len() >= 2;
         let blocked = relation == "blocked_downgrade" || has_active_order || !enabled || price <= 0;
+
+        let prev_plan = if idx > 0 { Some(&sorted_plans[idx - 1]) } else { None };
+        let storage_badge = if plan.vault_unlimited {
+            if prev_plan.is_some_and(|pv| !pv.vault_unlimited) {
+                Some("∞".to_string())
+            } else {
+                None
+            }
+        } else if let Some(base_gb) = base_quota_gb {
+            if idx > 0 && plan.vault_quota_gb > base_gb {
+                let ratio = plan.vault_quota_gb as f64 / base_gb as f64;
+                if (ratio - ratio.round()).abs() < 0.05 {
+                    Some(format!(
+                        "{}× {}",
+                        ratio.round() as i64,
+                        if en { "storage" } else { "lipat" }
+                    ))
+                } else {
+                    Some(format!(
+                        "{ratio:.1}× {}",
+                        if en { "storage" } else { "lipat" }
+                    ))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let yearly_save_pct = {
+            let full = plan.price_monthly_idr.saturating_mul(12);
+            if yearly && full > 0 && plan.price_yearly_idr > 0 && plan.price_yearly_idr < full {
+                Some(((full - plan.price_yearly_idr) * 100) / full)
+            } else {
+                None
+            }
+        };
+
+        let vault_txt = if plan.vault_unlimited {
+            if en {
+                "Unlimited Vault Storage".to_string()
+            } else {
+                "Penyimpanan Vault Tanpa Batas".to_string()
+            }
+        } else {
+            if en {
+                format!("{} GB Personal Vault", plan.vault_quota_gb)
+            } else {
+                format!("Vault Pribadi {} GB", plan.vault_quota_gb)
+            }
+        };
+
         let btn_label = match relation {
             "renew" => {
                 if en {
-                    "Renew".to_string()
+                    format!("Renew {}", plan.name)
                 } else {
-                    "Perpanjang".to_string()
+                    format!("Perpanjang {}", plan.name)
                 }
             }
             "upgrade" => {
@@ -1008,17 +1215,13 @@ pub fn render_billing(
             }
             _ => {
                 if en {
-                    "Choose Plan".to_string()
+                    format!("Choose {}", plan.name)
                 } else {
-                    "Pilih Paket".to_string()
+                    format!("Pilih {}", plan.name)
                 }
             }
         };
-        let vault_txt = if plan.vault_unlimited {
-            "Unlimited".into()
-        } else {
-            format!("{} GB", plan.vault_quota_gb)
-        };
+
         let btn_el = if blocked {
             neu_pill(
                 SharedString::from(format!("pick-plan-{}", plan.slug)),
@@ -1028,6 +1231,7 @@ pub fn render_billing(
                 neu,
             )
             .w_full()
+            .h(px(42.0))
         } else {
             primary_btn(
                 SharedString::from(format!("pick-plan-{}", plan.slug)),
@@ -1036,6 +1240,7 @@ pub fn render_billing(
                 neu,
             )
             .w_full()
+            .h(px(42.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !enabled || price <= 0 || this.active_billing_order().is_some() {
                     return;
@@ -1059,49 +1264,368 @@ pub fn render_billing(
                 cx.notify();
             }))
         };
-        grid = grid.child(
-            surface_card(p, neu)
-                .rounded(px(18.0))
-                .w(px(268.0))
-                .min_h(px(210.0))
-                .p(px(20.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.ink)
-                        .child(plan.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(22.0))
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .text_color(p.accent)
-                        .child(if price > 0 { fmt_idr(price) } else { "-".into() }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .text_size(px(12.0))
-                        .text_color(p.soft)
-                        .child(format!("Vault: {vault_txt}"))
-                        .child(format!(
-                            "BYO R2: {} · Offline: {}",
-                            if plan.byo_enabled { "ON" } else { "OFF" },
-                            if plan.can_download { "ON" } else { "OFF" }
-                        )),
-                )
-                .child(div().flex_1())
-                .child(btn_el),
-        );
+
+        let new_dl = plan.can_download && prev_plan.is_some_and(|pv| !pv.can_download);
+        let new_byo = plan.byo_enabled && prev_plan.is_some_and(|pv| !pv.byo_enabled);
+        let new_exempt = plan.exempt_stream_quota && prev_plan.is_some_and(|pv| !pv.exempt_stream_quota);
+        let period_suffix = if yearly {
+            if en { "/ year" } else { "/ tahun" }
+        } else if en {
+            "/ month"
+        } else {
+            "/ bulan"
+        };
+
+        let mut card = surface_card(p, neu)
+            .flex_1()
+            .min_w(px(296.0))
+            .rounded(px(22.0))
+            .p(px(24.0))
+            .border_1()
+            .border_color(if is_current {
+                p.vault_border
+            } else if is_recommended {
+                p.accent_border
+            } else {
+                p.border
+            })
+            .when(is_recommended, |el| {
+                el.shadow(vec![gpui::BoxShadow {
+                    color: p.accent.opacity(if p.is_dark { 0.16 } else { 0.10 }),
+                    offset: gpui::point(px(0.0), px(8.0)),
+                    blur_radius: px(30.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+            })
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            // Top title + highlight badge
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon(
+                                if is_recommended { "crown" } else { "diamond" },
+                                px(18.0),
+                                if is_current {
+                                    p.vault
+                                } else if is_recommended {
+                                    p.accent
+                                } else {
+                                    p.soft
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(p.ink)
+                                    .child(plan.name.clone()),
+                            ),
+                    )
+                    .when(is_current || is_recommended, |el| {
+                        el.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(if is_current {
+                                    p.vault.opacity(0.16)
+                                } else {
+                                    p.accent_soft
+                                })
+                                .border_1()
+                                .border_color(if is_current {
+                                    p.vault_border
+                                } else {
+                                    p.accent_border
+                                })
+                                .font_family(font_mono())
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if is_current { p.vault } else { p.accent })
+                                .child(if is_current {
+                                    if en { "ACTIVE PLAN" } else { "PAKET AKTIF" }
+                                } else if en {
+                                    "BEST VALUE"
+                                } else {
+                                    "PALING POPULER"
+                                }),
+                        )
+                    }),
+            )
+            // Pricing line
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(30.0))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_color(if is_recommended { p.accent } else { p.ink })
+                                    .child(if price > 0 { fmt_idr(price) } else { "-".into() }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.soft)
+                                    .child(period_suffix),
+                            ),
+                    )
+                    .when_some(yearly_save_pct, |el, pct| {
+                        let equiv = price / 12;
+                        el.child(
+                            div()
+                                .font_family(font_mono())
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.vault)
+                                .child(if en {
+                                    format!("Save {pct}% · ~{}/mo", fmt_idr(equiv))
+                                } else {
+                                    format!("Hemat {pct}% · ~{}/bln", fmt_idr(equiv))
+                                }),
+                        )
+                    }),
+            );
+
+        if !plan.description.trim().is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.soft)
+                    .child(plan.description.trim().to_string()),
+            );
+        }
+
+        card = card
+            .child(div().w_full().h(px(1.0)).bg(p.border))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(feature_row(true, vault_txt, storage_badge))
+                    .child(feature_row(
+                        plan.can_stream,
+                        if en {
+                            "Lossless & Hi-Res Streaming".to_string()
+                        } else {
+                            "Streaming Lossless & Hi-Res".to_string()
+                        },
+                        None,
+                    ))
+                    .child(feature_row(
+                        plan.can_download,
+                        if en {
+                            "Offline Download".to_string()
+                        } else {
+                            "Unduh Offline".to_string()
+                        },
+                        new_dl.then(|| if en { "NEW".into() } else { "BARU".into() }),
+                    ))
+                    .child(feature_row(
+                        plan.byo_enabled,
+                        if en {
+                            "Bring Your Own R2 Storage".to_string()
+                        } else {
+                            "BYO R2 Storage Pribadi".to_string()
+                        },
+                        new_byo.then(|| if en { "NEW".into() } else { "BARU".into() }),
+                    ))
+                    .child(feature_row(
+                        plan.exempt_stream_quota,
+                        if en {
+                            "Unlimited Daily Streaming Quota".to_string()
+                        } else {
+                            "Bebas Kuota Streaming Harian".to_string()
+                        },
+                        new_exempt.then(|| if en { "NEW".into() } else { "BARU".into() }),
+                    )),
+            )
+            .child(div().flex_1())
+            .child(btn_el);
+
+        grid = grid.child(card);
     }
 
-    body = body.child(grid);
+    inner = inner.child(grid);
+
+    // Automatic Comparison Matrix when >= 2 plans exist
+    if sorted_plans.len() >= 2 {
+        let mut header_row = div()
+            .w_full()
+            .pb(px(10.0))
+            .border_b_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(px(210.0))
+                    .flex_shrink_0()
+                    .font_family(font_mono())
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.soft)
+                    .child(if en { "FEATURE" } else { "FITUR" }),
+            );
+        for pl in &sorted_plans {
+            let hi = recommended_slug.as_deref() == Some(pl.slug.as_str());
+            header_row = header_row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(110.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_color(if hi { p.accent } else { p.ink })
+                    .child(pl.name.clone()),
+            );
+        }
+
+        let make_cmp_row = |label: &'static str, cells: Vec<(String, bool)>| {
+            let mut r = div()
+                .w_full()
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(p.border.opacity(0.6))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(210.0))
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(p.soft)
+                        .child(label),
+                );
+            for (txt, highlight) in cells {
+                r = r.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(110.0))
+                        .text_size(px(12.5))
+                        .font_weight(if highlight {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if highlight { p.vault } else { p.ink })
+                        .child(txt),
+                );
+            }
+            r
+        };
+
+        let storage_cells: Vec<(String, bool)> = sorted_plans
+            .iter()
+            .enumerate()
+            .map(|(i, pl)| {
+                if pl.vault_unlimited {
+                    (if en { "Unlimited ∞".into() } else { "Tanpa Batas ∞".into() }, true)
+                } else if let Some(b_gb) = base_quota_gb {
+                    if i > 0 && pl.vault_quota_gb > b_gb {
+                        let ratio = pl.vault_quota_gb as f64 / b_gb as f64;
+                        let mult = if (ratio - ratio.round()).abs() < 0.05 {
+                            format!("{}×", ratio.round() as i64)
+                        } else {
+                            format!("{ratio:.1}×")
+                        };
+                        (format!("{} GB ({mult})", pl.vault_quota_gb), true)
+                    } else {
+                        (format!("{} GB", pl.vault_quota_gb), false)
+                    }
+                } else {
+                    (format!("{} GB", pl.vault_quota_gb), false)
+                }
+            })
+            .collect();
+
+        let dl_cells: Vec<(String, bool)> = sorted_plans
+            .iter()
+            .map(|pl| {
+                if pl.can_download {
+                    ("✓".into(), true)
+                } else {
+                    ("—".into(), false)
+                }
+            })
+            .collect();
+        let byo_cells: Vec<(String, bool)> = sorted_plans
+            .iter()
+            .map(|pl| {
+                if pl.byo_enabled {
+                    ("✓".into(), true)
+                } else {
+                    ("—".into(), false)
+                }
+            })
+            .collect();
+        let quota_cells: Vec<(String, bool)> = sorted_plans
+            .iter()
+            .map(|pl| {
+                if pl.exempt_stream_quota {
+                    (if en { "Unlimited".into() } else { "Tanpa Batas".into() }, true)
+                } else {
+                    (if en { "Standard".into() } else { "Standar".into() }, false)
+                }
+            })
+            .collect();
+
+        inner = inner.child(
+            surface_card(p, neu)
+                .w_full()
+                .rounded(px(20.0))
+                .p(px(22.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .pb(px(10.0))
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.ink)
+                        .child(if en {
+                            "Automatic Tier Comparison"
+                        } else {
+                            "Perbandingan Paket Otomatis"
+                        }),
+                )
+                .child(header_row)
+                .child(make_cmp_row(
+                    if en { "Vault Storage" } else { "Penyimpanan Vault" },
+                    storage_cells,
+                ))
+                .child(make_cmp_row(
+                    if en { "Offline Download" } else { "Unduh Offline" },
+                    dl_cells,
+                ))
+                .child(make_cmp_row("BYO R2 Storage", byo_cells))
+                .child(make_cmp_row(
+                    if en { "Daily Stream Quota" } else { "Kuota Stream Harian" },
+                    quota_cells,
+                )),
+        );
+    }
 
     // Separate full-width horizontal Voluntary Donation section
     let presets: [i64; 4] = [20_000, 50_000, 100_000, 250_000];
@@ -1126,36 +1650,57 @@ pub fn render_billing(
 
     let donation_card = surface_card(p, neu)
         .w_full()
-        .rounded(px(18.0))
-        .p(px(20.0))
+        .rounded(px(20.0))
+        .p(px(24.0))
         .flex()
         .flex_col()
         .gap(px(14.0))
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(4.0))
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.ink)
-                        .child(if en {
-                            "Voluntary Donation"
-                        } else {
-                            "Donatur Sukarela"
-                        }),
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Voluntary Donation"
+                                } else {
+                                    "Donatur Sukarela"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Support BANKSAL development with a one-time contribution of your choice."
+                                } else {
+                                    "Dukung pengembangan BANKSAL dengan kontribusi sekali bayar sesuai pilihan Anda."
+                                }),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .text_color(p.soft)
-                        .child(if en {
-                            "Support BANKSAL with a one-time contribution of your choice."
-                        } else {
-                            "Dukung BANKSAL dengan kontribusi sekali bayar sesuai pilihan Anda."
-                        }),
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(p.vault.opacity(0.14))
+                        .border_1()
+                        .border_color(p.vault_border)
+                        .font_family(font_mono())
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.vault)
+                        .child(if en { "ONE-TIME" } else { "SEKALI BAYAR" }),
                 ),
         )
         .child(preset_row)
@@ -1169,8 +1714,8 @@ pub fn render_billing(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(200.0))
-                        .max_w(px(320.0))
+                        .min_w(px(220.0))
+                        .max_w(px(340.0))
                         .child(text_input_box(
                             app,
                             "billing-donation-amt",
@@ -1199,7 +1744,7 @@ pub fn render_billing(
                             p,
                             neu,
                         )
-                        .px(px(22.0))
+                        .px(px(24.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !enabled || this.active_billing_order().is_some() {
                                 return;
@@ -1243,6 +1788,7 @@ pub fn render_billing(
                 ),
         );
 
-    body = body.child(donation_card);
+    inner = inner.child(donation_card);
+    body = body.child(inner);
     body.into_any_element()
 }

@@ -1634,6 +1634,61 @@ private fun SettingsAppearancePage(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoLyricsEnabled = v) } },
                 accentVault = true,
             )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (str.isIndonesian) "Intensitas cahaya lirik" else "Lyric glow intensity",
+                        color = c.soft,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "${s.lyricGlowPct.coerceIn(0, 150)}%",
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Slider(
+                    value = s.lyricGlowPct.coerceIn(0, 150).toFloat(),
+                    onValueChange = { v ->
+                        val snapped = ((v / 5f).roundToInt() * 5).coerceIn(0, 150)
+                        onUpdateSettings { it.copy(lyricGlowPct = snapped) }
+                    },
+                    valueRange = 0f..150f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = c.accent,
+                        activeTrackColor = c.accent,
+                        inactiveTrackColor = c.lowest,
+                    ),
+                )
+            }
+            ChipSettingGroup(
+                label = if (str.isIndonesian) "Gaya cahaya lirik" else "Lyric glow style",
+                options = listOf(
+                    "word" to if (str.isIndonesian) "Per kata" else "Word",
+                    "char" to if (str.isIndonesian) "Per huruf" else "Letter",
+                ),
+                selected = if (s.lyricGlowMode == "char") "char" else "word",
+                onSelect = { v -> onUpdateSettings { it.copy(lyricGlowMode = v) } },
+            )
+            ChipSettingGroup(
+                label = if (str.isIndonesian) "Animasi angkat lirik" else "Lyric popup lift",
+                options = listOf(
+                    "off" to if (str.isIndonesian) "Mati" else "Off",
+                    "word" to if (str.isIndonesian) "Per kata" else "Word",
+                    "char" to if (str.isIndonesian) "Per huruf" else "Letter",
+                ),
+                selected = when (s.lyricLiftMode) {
+                    "off", "char" -> s.lyricLiftMode
+                    else -> "word"
+                },
+                onSelect = { v -> onUpdateSettings { it.copy(lyricLiftMode = v) } },
+            )
             HorizontalDivider(color = c.border)
             SettingSwitchRow(
                 title = str.depthAuraTitle,

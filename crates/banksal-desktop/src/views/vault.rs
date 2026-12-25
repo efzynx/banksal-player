@@ -8,14 +8,14 @@ use gpui::{
 };
 
 use crate::components::{
-    badge_pill, cover_box, danger_btn, hard_key_destructive, neu_pill, pagination_bar, primary_btn,
-    quality_badge, recessed_box, secondary_btn, surface_card, text_input_box, tier_badge,
-    tier_badge_styled,
+    badge_pill, cover_box, danger_btn, hard_key, hard_key_destructive, neu_pill, pagination_bar,
+    primary_btn, quality_badge, recessed_box, secondary_btn, surface_card, text_input_box,
+    tier_badge, tier_badge_styled,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
 use crate::state::{format_bytes, format_ms, ActiveInput, BanksalApp};
-use crate::theme::Palette;
+use crate::theme::{font_mono, Palette};
 
 const PER_PAGE: usize = 25;
 
@@ -355,90 +355,241 @@ pub fn render_vault(
                 ),
         );
 
-    if let Some(ref up) = app.upload_progress {
-        let is_bulk = up.total_files > 1;
-        top_card = top_card.child(
-            recessed_box(p, neu)
-                .p(px(12.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
-                                .truncate()
-                                .child(up.filename.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .flex_shrink_0()
-                                .child(
-                                    div().text_size(px(11.5)).text_color(p.accent).child(format!(
-                                        "{} · {} / {} ({}%)",
-                                        up.stage,
-                                        format_bytes(up.sent_bytes as i64),
-                                        format_bytes(up.total_bytes as i64),
-                                        up.pct
-                                    )),
-                                )
-                                .child(
-                                    hard_key_destructive(
-                                        "vault-upload-cancel-btn",
-                                        if en { "Cancel" } else { "Batal" },
+    if !app.upload_queue.is_empty() {
+        let active_count = app
+            .upload_queue
+            .iter()
+            .filter(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused" | "processing"))
+            .count();
+        let done_count = app
+            .upload_queue
+            .iter()
+            .filter(|u| matches!(u.stage.as_str(), "done" | "cancelled" | "failed"))
+            .count();
+        let all_paused = active_count > 0 && app.upload_paused_all;
+
+        let mut q_card = recessed_box(p, neu)
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.ink)
+                            .child(if en {
+                                format!("Upload Queue ({})", app.upload_queue.len())
+                            } else {
+                                format!("Antrean Unggah ({})", app.upload_queue.len())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(active_count > 0, |el| {
+                                el.child(
+                                    hard_key(
+                                        "vault-upload-pause-all",
+                                        if all_paused {
+                                            if en { "Resume all" } else { "Lanjut semua" }
+                                        } else if en {
+                                            "Pause all"
+                                        } else {
+                                            "Jeda semua"
+                                        },
+                                        all_paused,
                                         p,
                                         neu,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_current_upload();
+                                        this.toggle_upload_pause_all();
                                         cx.notify();
                                     })),
                                 )
-                                .when(is_bulk, |el| {
-                                    el.child(
+                                .child(
+                                    hard_key_destructive(
+                                        "vault-upload-cancel-all-btn",
+                                        if en { "Cancel all" } else { "Batal semua" },
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_all_uploads();
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(done_count > 0, |el| {
+                                el.child(
+                                    hard_key(
+                                        "vault-upload-clear-done",
+                                        if en {
+                                            format!("Clear done ({done_count})")
+                                        } else {
+                                            format!("Bersihkan ({done_count})")
+                                        },
+                                        false,
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_completed_uploads();
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    ),
+            );
+
+        for up in &app.upload_queue {
+            let item_id = up.id;
+            let is_active = matches!(up.stage.as_str(), "queued" | "uploading" | "paused");
+            let is_paused = up.stage == "paused";
+            let stage_col = match up.stage.as_str() {
+                "done" => p.vault,
+                "failed" | "cancelled" => p.error,
+                "paused" => p.accent,
+                _ => p.soft,
+            };
+            let stage_txt = match up.stage.as_str() {
+                "queued" => if en { "Queued" } else { "Menunggu" },
+                "paused" => if en { "Paused" } else { "Dijeda" },
+                "processing" => if en { "Indexing" } else { "Mengindeks" },
+                "done" => if en { "Done" } else { "Selesai" },
+                "cancelled" => if en { "Cancelled" } else { "Dibatalkan" },
+                "failed" => if en { "Failed" } else { "Gagal" },
+                _ => if en { "Uploading" } else { "Mengunggah" },
+            };
+            q_card = q_card.child(
+                div()
+                    .w_full()
+                    .p(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(if up.stage == "failed" {
+                        p.error.opacity(0.5)
+                    } else if up.stage == "done" {
+                        p.vault_border
+                    } else {
+                        p.border
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .truncate()
+                                    .child(up.filename.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .font_family(font_mono())
+                                            .text_size(px(11.0))
+                                            .text_color(stage_col)
+                                            .child(format!(
+                                                "{stage_txt} · {}%",
+                                                up.pct
+                                            )),
+                                    )
+                                    .when(is_active, |el| {
+                                        el.child(
+                                            hard_key(
+                                                SharedString::from(format!("up-pause-{item_id}")),
+                                                if is_paused {
+                                                    if en { "Resume" } else { "Lanjut" }
+                                                } else if en {
+                                                    "Pause"
+                                                } else {
+                                                    "Jeda"
+                                                },
+                                                is_paused,
+                                                p,
+                                                neu,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_upload_pause_item(item_id);
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .child(
                                         hard_key_destructive(
-                                            "vault-upload-cancel-all-btn",
-                                            if en { "Cancel all" } else { "Batal semua" },
+                                            SharedString::from(format!("up-cancel-{item_id}")),
+                                            if is_active {
+                                                if en { "Cancel" } else { "Batal" }
+                                            } else if en {
+                                                "Clear"
+                                            } else {
+                                                "Hapus"
+                                            },
                                             p,
                                             neu,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_all_uploads();
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.cancel_upload_item(item_id);
                                             cx.notify();
                                         })),
-                                    )
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(5.0))
-                        .rounded(px(999.0))
-                        .bg(p.high)
-                        .overflow_hidden()
-                        .child(
+                                    ),
+                            ),
+                    )
+                    .when(is_active || up.stage == "processing", |el| {
+                        el.child(
                             div()
-                                .h_full()
-                                .w(gpui::relative(up.pct as f32 / 100.0))
-                                .bg(p.accent),
-                        ),
-                ),
-        );
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(p.high)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(up.pct as f32 / 100.0))
+                                        .bg(if is_paused { p.accent } else { p.vault }),
+                                ),
+                        )
+                    })
+                    .when(!up.error.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.error)
+                                .child(up.error.clone()),
+                        )
+                    }),
+            );
+        }
+        top_card = top_card.child(q_card);
     }
     root = root.child(top_card);
 

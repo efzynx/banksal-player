@@ -36,9 +36,12 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
@@ -128,6 +131,13 @@ fun VaultScreen(
     onPickVaultFiles: () -> Unit,
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
+    onPauseUpload: (String) -> Unit = {},
+    onResumeUpload: (String) -> Unit = {},
+    onCancelUpload: (String) -> Unit = {},
+    onPauseAllUploads: () -> Unit = {},
+    onResumeAllUploads: () -> Unit = {},
+    onCancelAllUploads: () -> Unit = {},
+    onClearCompletedUploads: () -> Unit = {},
     onDeleteVaultTracks: (List<PlayerTrack>) -> Unit,
     onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit,
     onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit,
@@ -278,6 +288,19 @@ fun VaultScreen(
 
                 if (state.vaultUploads.isNotEmpty()) {
                     item(key = "vault_uploads_list") {
+                        val pausableActive = state.vaultUploads.filter {
+                            it.stage == UploadStage.QUEUED ||
+                                it.stage == UploadStage.PREPARING ||
+                                it.stage == UploadStage.UPLOADING ||
+                                it.stage == UploadStage.PAUSED
+                        }
+                        val hasAnyActive = pausableActive.isNotEmpty() || state.vaultUploads.any { it.stage == UploadStage.PROCESSING }
+                        val allActivePaused = pausableActive.isNotEmpty() && pausableActive.all { it.stage == UploadStage.PAUSED }
+                        val finishedCount = state.vaultUploads.count {
+                            it.stage == UploadStage.DONE ||
+                                it.stage == UploadStage.FAILED ||
+                                it.stage == UploadStage.CANCELLED
+                        }
                         BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                             Column(
                                 modifier = Modifier
@@ -285,18 +308,107 @@ fun VaultScreen(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = str.uploadQueueTitle,
-                                    color = c.ink,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = str.uploadQueueTitle,
+                                        color = c.ink,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (pausableActive.isNotEmpty()) {
+                                        Surface(
+                                            onClick = { if (allActivePaused) onResumeAllUploads() else onPauseAllUploads() },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = c.accentSoft,
+                                            border = BorderStroke(1.dp, c.accentBorder),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (allActivePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                                    contentDescription = null,
+                                                    tint = c.accent,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = if (allActivePaused) {
+                                                        if (isEn) "Resume all" else "Lanjutkan"
+                                                    } else {
+                                                        if (isEn) "Pause all" else "Jeda semua"
+                                                    },
+                                                    color = c.accent,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (hasAnyActive) {
+                                        Surface(
+                                            onClick = onCancelAllUploads,
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = c.error.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, c.error.copy(alpha = 0.35f)),
+                                        ) {
+                                            Text(
+                                                text = if (isEn) "Cancel all" else "Batal semua",
+                                                color = c.error,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    if (finishedCount > 0) {
+                                        Surface(
+                                            onClick = onClearCompletedUploads,
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = c.lowest,
+                                            border = BorderStroke(1.dp, c.borderSolid),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteSweep,
+                                                    contentDescription = null,
+                                                    tint = c.soft,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = if (isEn) "Clear ($finishedCount)" else "Bersihkan ($finishedCount)",
+                                                    color = c.soft,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 state.vaultUploads.forEach { task ->
                                     VaultUploadProgressRow(
                                         task = task,
                                         isEnglish = isEn,
                                         onDismiss = { onDismissUpload(task.id) },
                                         onRetry = { onRetryUpload(task.id) },
+                                        onPause = { onPauseUpload(task.id) },
+                                        onResume = { onResumeUpload(task.id) },
+                                        onCancel = { onCancelUpload(task.id) },
                                     )
                                 }
                             }
@@ -836,6 +948,9 @@ internal fun VaultUploadProgressRow(
     isEnglish: Boolean,
     onDismiss: () -> Unit,
     onRetry: () -> Unit = {},
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onCancel: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val frac = task.progressFraction
@@ -853,10 +968,23 @@ internal fun VaultUploadProgressRow(
                 append(" · ${formatBytesPrecise(task.bytesPerSec)}/s")
             }
         }
+        UploadStage.PAUSED -> buildString {
+            append(if (isEnglish) "Paused" else "Dijeda")
+            if (pct != null && task.totalBytes > 0L) {
+                append(" · $pct% · ${formatBytesPrecise(task.uploadedBytes)} / ${formatBytesPrecise(task.totalBytes)}")
+            }
+        }
         UploadStage.PROCESSING -> if (isEnglish) "Indexing lossless metadata..." else "Memproses & mengindeks di server..."
         UploadStage.DONE -> if (isEnglish) "Uploaded to Vault" else "Tersimpan di Vault"
+        UploadStage.CANCELLED -> if (isEnglish) "Cancelled" else "Dibatalkan"
         UploadStage.FAILED -> task.errorMessage ?: if (isEnglish) "Upload failed" else "Gagal mengunggah"
     }
+
+    val isActive = task.stage == UploadStage.QUEUED ||
+        task.stage == UploadStage.PREPARING ||
+        task.stage == UploadStage.UPLOADING ||
+        task.stage == UploadStage.PAUSED ||
+        task.stage == UploadStage.PROCESSING
 
     Column(
         modifier = Modifier
@@ -868,6 +996,7 @@ internal fun VaultUploadProgressRow(
                 color = when (task.stage) {
                     UploadStage.FAILED -> c.error.copy(alpha = 0.5f)
                     UploadStage.DONE -> c.vaultBorder
+                    UploadStage.PAUSED -> c.accentBorder
                     else -> c.border
                 },
                 shape = RoundedCornerShape(12.dp),
@@ -878,7 +1007,7 @@ internal fun VaultUploadProgressRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -894,7 +1023,8 @@ internal fun VaultUploadProgressRow(
                     color = when (task.stage) {
                         UploadStage.FAILED -> c.error
                         UploadStage.DONE -> c.vault
-                        UploadStage.PROCESSING -> c.accent
+                        UploadStage.PROCESSING, UploadStage.PAUSED -> c.accent
+                        UploadStage.CANCELLED -> c.placeholder
                         else -> c.soft
                     },
                     fontSize = 11.sp,
@@ -902,6 +1032,25 @@ internal fun VaultUploadProgressRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (task.stage == UploadStage.QUEUED || task.stage == UploadStage.PREPARING || task.stage == UploadStage.UPLOADING) {
+                IconButton(onClick = onPause, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = if (isEnglish) "Pause upload" else "Jeda unggahan",
+                        tint = c.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else if (task.stage == UploadStage.PAUSED) {
+                IconButton(onClick = onResume, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = if (isEnglish) "Resume upload" else "Lanjutkan unggahan",
+                        tint = c.vault,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
             if (task.stage == UploadStage.FAILED && task.localPath.isNotBlank()) {
                 IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
@@ -913,26 +1062,31 @@ internal fun VaultUploadProgressRow(
                     )
                 }
             }
-            if (task.stage == UploadStage.DONE || task.stage == UploadStage.FAILED) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = if (isEnglish) "Dismiss" else "Tutup",
-                        tint = c.soft,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            IconButton(
+                onClick = if (isActive) onCancel else onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = if (isActive) {
+                        if (isEnglish) "Cancel upload" else "Batalkan unggahan"
+                    } else {
+                        if (isEnglish) "Dismiss" else "Tutup"
+                    },
+                    tint = if (isActive) c.error else c.soft,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
-        if (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PROCESSING || task.stage == UploadStage.PREPARING) {
-            if (frac != null && task.stage == UploadStage.UPLOADING) {
+        if (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PAUSED || task.stage == UploadStage.PROCESSING || task.stage == UploadStage.PREPARING) {
+            if (frac != null && (task.stage == UploadStage.UPLOADING || task.stage == UploadStage.PAUSED)) {
                 LinearProgressIndicator(
                     progress = { frac },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                    color = c.vault,
+                    color = if (task.stage == UploadStage.PAUSED) c.accent.copy(alpha = 0.72f) else c.vault,
                     trackColor = c.lowest,
                     strokeCap = StrokeCap.Round,
                 )
