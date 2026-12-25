@@ -1190,6 +1190,19 @@ fn render_sec_02_display(
                                 this.set_lyric_lift_mode("char");
                                 cx.notify();
                             })),
+                        )
+                        .child(
+                            hard_key(
+                                "s02-llift-wave",
+                                if en { "Wave" } else { "Ombak" },
+                                app.settings.lyric_lift_mode == "wave",
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_lyric_lift_mode("wave");
+                                cx.notify();
+                            })),
                         ),
                 ),
         )

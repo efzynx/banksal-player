@@ -167,6 +167,7 @@ import id.banksal.player.ui.theme.CoverColorExtractor
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -2429,9 +2430,10 @@ private fun LyricsPanel(
                                     val glowScale = state.settings.lyricGlowPct.coerceIn(0, 150) / 100f
                                     val glowMode = if (state.settings.lyricGlowMode == "char") "char" else "word"
                                     val liftMode = when (state.settings.lyricLiftMode) {
-                                        "off", "char" -> state.settings.lyricLiftMode
+                                        "off", "char", "wave" -> state.settings.lyricLiftMode
                                         else -> "word"
                                     }
+                                    val isWave = liftMode == "wave"
                                     val maxGlowAlpha = ((if (c.isDark) 0.42f else 0.18f) * glowScale).coerceIn(0f, 0.85f)
                                     val glowBlurBase = 6f * glowScale
                                     val glowBlurPeak = 14f * glowScale
@@ -2439,17 +2441,75 @@ private fun LyricsPanel(
                                         val dimInk = c.ink.copy(alpha = 0.34f)
                                         val litInk = if (c.isDark) Color(0xFFFFFAF0) else c.ink
                                         val liftMaxPx = with(density) { 2.8.dp.toPx() }
+                                        val waveMaxPx = with(density) { 4.8.dp.toPx() }
+                                        val wordClusters = if (isWave) {
+                                            remember(line.words) { line.words.map { splitGraphemeClusters(it.text) } }
+                                        } else {
+                                            emptyList()
+                                        }
+                                        val wordStarts = if (isWave) {
+                                            IntArray(line.words.size).also { arr ->
+                                                var cursor = 0
+                                                for (wi in line.words.indices) {
+                                                    arr[wi] = cursor
+                                                    cursor += wordClusters[wi].size.coerceAtLeast(1) + 1
+                                                }
+                                            }
+                                        } else {
+                                            IntArray(0)
+                                        }
+                                        val wavePos = if (isWave) {
+                                            var wp = -4f
+                                            var found = false
+                                            var totalCursor = 0
+                                            for (wi in line.words.indices) {
+                                                totalCursor += wordClusters[wi].size.coerceAtLeast(1) + 1
+                                            }
+                                            for (wi in line.words.indices) {
+                                                val w = line.words[wi]
+                                                val gLen = wordClusters[wi].size.coerceAtLeast(1).toFloat()
+                                                val ws = wordStarts[wi].toFloat()
+                                                if (syncPosMs < w.startMs) {
+                                                    wp = if (wi == 0) {
+                                                        val pre = ((w.startMs - syncPosMs).toFloat() / 350f).coerceIn(0f, 1f)
+                                                        ws - pre * 4f
+                                                    } else {
+                                                        val prev = line.words[wi - 1]
+                                                        val gap = (w.startMs - prev.endMs).coerceAtLeast(1L).toFloat()
+                                                        val t = ((syncPosMs - prev.endMs).toFloat() / gap).coerceIn(0f, 1f)
+                                                        val prevEnd = wordStarts[wi - 1].toFloat() + wordClusters[wi - 1].size.coerceAtLeast(1).toFloat()
+                                                        prevEnd + (ws - prevEnd) * t
+                                                    }
+                                                    found = true
+                                                    break
+                                                } else if (syncPosMs <= w.endMs) {
+                                                    val spanW = (w.endMs - w.startMs).coerceAtLeast(100L).toFloat()
+                                                    val pW = ((syncPosMs - w.startMs).toFloat() / spanW).coerceIn(0f, 1f)
+                                                    wp = ws + pW * gLen
+                                                    found = true
+                                                    break
+                                                }
+                                            }
+                                            if (!found) {
+                                                val last = line.words.last()
+                                                val tail = ((syncPosMs - last.endMs).toFloat() / 350f).coerceIn(0f, 1f)
+                                                wp = totalCursor.toFloat() + tail * 4f
+                                            }
+                                            wp
+                                        } else {
+                                            -10f
+                                        }
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            line.words.forEach { w ->
+                                            line.words.forEachIndexed { wi, w ->
                                                 val span = (w.endMs - w.startMs).coerceAtLeast(110L).toFloat()
                                                 val rawProg = ((syncPosMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
                                                 // Smoothstep easing prevents harsh snap at word start & end
                                                 val eased = rawProg * rawProg * (3f - 2f * rawProg)
-                                                val perChar = glowMode == "char" || liftMode == "char"
+                                                val perChar = glowMode == "char" || liftMode == "char" || isWave
                                                 val usePerChar = perChar && !requiresWordShaping(w.text)
                                                 val wordLiftY = if (liftMode == "word" && !state.settings.reduceMotion) {
                                                     -(sin(eased * Math.PI).toFloat() * liftMaxPx)
@@ -2457,9 +2517,10 @@ private fun LyricsPanel(
                                                     0f
                                                 }
                                                 if (usePerChar) {
-                                                    val chars = splitGraphemeClusters(w.text)
+                                                    val chars = if (isWave) wordClusters[wi] else splitGraphemeClusters(w.text)
                                                     val count = chars.size.coerceAtLeast(1)
                                                     val pad = 0.25f / count
+                                                    val gStart = if (isWave) wordStarts[wi] else 0
                                                     Row(
                                                         horizontalArrangement = Arrangement.Start,
                                                         verticalAlignment = Alignment.CenterVertically,
@@ -2473,11 +2534,19 @@ private fun LyricsPanel(
                                                             val cSpan = (cEnd - cStart).coerceAtLeast(0.08f)
                                                             val cRaw = ((rawProg - cStart) / cSpan).coerceIn(0f, 1f)
                                                             val cEased = cRaw * cRaw * (3f - 2f * cRaw)
-                                                            val cLiftY = if (liftMode == "char" && !state.settings.reduceMotion) {
-                                                                -(sin(cEased * Math.PI).toFloat() * liftMaxPx)
+                                                            val crest = if (isWave && !state.settings.reduceMotion) {
+                                                                val d = (gStart + ci) - wavePos
+                                                                exp(-(d * d) / 6.5f)
                                                             } else {
                                                                 0f
                                                             }
+                                                            val cLiftY = when {
+                                                                state.settings.reduceMotion -> 0f
+                                                                isWave -> -(crest * waveMaxPx)
+                                                                liftMode == "char" -> -(sin(cEased * Math.PI).toFloat() * liftMaxPx)
+                                                                else -> 0f
+                                                            }
+                                                            val cScale = if (isWave && !state.settings.reduceMotion) 1f + 0.05f * crest else 1f
                                                             val tColor = if (glowMode == "char") cEased else eased
                                                             val charShadow = if (glowScale > 0.01f) {
                                                                 Shadow(
@@ -2498,6 +2567,8 @@ private fun LyricsPanel(
                                                                 ),
                                                                 modifier = Modifier.graphicsLayer {
                                                                     translationY = cLiftY
+                                                                    scaleX = cScale
+                                                                    scaleY = cScale
                                                                 },
                                                             )
                                                         }

@@ -134,6 +134,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 account = null,
                                 savedAccounts = remaining,
+                                expiredSessionInfo = ExpiredSessionInfo(
+                                    username = activeAcct.username,
+                                    serverUrl = activeAcct.serverUrl,
+                                    message = msg,
+                                ),
                                 profileOpen = false,
                                 vaultOpen = false,
                                 nowPlayingOpen = false,
@@ -168,7 +173,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 passwordOtpSentTo = "",
                                 vaultUploads = emptyList(),
                                 vaultBulkBusy = false,
+                                resetStep = "",
+                                resetInfo = null,
+                                resetError = null,
+                                resetBusy = false,
+                                resetGen = it.resetGen + 1L,
                                 statusMessage = msg,
+                                statusIsError = false,
                             )
                         }
                     }
@@ -437,7 +448,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAddAccountOpen(open: Boolean) {
-        _ui.update { it.copy(addAccountOpen = open, statusMessage = null) }
+        _ui.update { it.copy(addAccountOpen = open, expiredSessionInfo = null, statusMessage = null, statusIsError = false) }
+    }
+
+    fun retryExpiredLogin() {
+        _ui.update {
+            it.copy(
+                expiredSessionInfo = null,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+                resetBusy = false,
+                resetGen = it.resetGen + 1L,
+                statusMessage = null,
+                statusIsError = false,
+            )
+        }
+    }
+
+    fun dismissExpiredToOtherLogin() {
+        _ui.update {
+            it.copy(
+                expiredSessionInfo = null,
+                resetStep = "",
+                resetInfo = null,
+                resetError = null,
+                resetBusy = false,
+                resetGen = it.resetGen + 1L,
+                statusMessage = null,
+                statusIsError = false,
+            )
+        }
+    }
+
+    private fun friendlyAuthError(raw: String?, isEn: Boolean, isToken: Boolean = false): String {
+        val text = raw?.trim().orEmpty()
+        val low = text.lowercase()
+        if (low.contains("invalid credentials") || low.contains("unauthorized") || low.contains("401") ||
+            low.contains("wrong password") || low.contains("kata sandi salah")
+        ) {
+            return if (isToken) {
+                if (isEn) "Invalid or revoked API token." else "Token API tidak valid atau sudah dicabut."
+            } else {
+                if (isEn) "Incorrect username or password." else "Username atau kata sandi salah."
+            }
+        }
+        if (low.contains("403") || low.contains("forbidden")) {
+            return if (isEn) "Access denied. Check your account status." else "Akses ditolak. Periksa status akun kamu."
+        }
+        if ((low.contains("429") || low.contains("too many")) &&
+            !low.contains("try again in") && !low.contains("coba lagi dalam")
+        ) {
+            return if (isEn) "Too many attempts. Wait a moment and try again." else "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
+        }
+        if (low.contains("timeout") || low.contains("timed out") || low.contains("failed to connect") ||
+            low.contains("connection") || low.contains("resolve") || low.contains("dns") ||
+            low.contains("network") || low.contains("unreachable")
+        ) {
+            return if (isEn) "Unable to connect to the server. Check your internet connection." else "Tidak dapat terhubung ke server. Periksa koneksi internet."
+        }
+        if (low.contains("server response error") || low.contains("http ") ||
+            Regex("""\b5\d{2}\b""").containsMatchIn(low)
+        ) {
+            return if (isEn) "Server error. Please try again in a moment." else "Server sedang mengalami gangguan. Coba lagi sebentar."
+        }
+        if (text.isEmpty() || Regex("""\b[45]\d{2}\b""").containsMatchIn(low) || low.contains("error (")) {
+            return if (isToken) {
+                if (isEn) "Invalid API token. Please check and try again." else "Token API tidak valid. Periksa lalu coba lagi."
+            } else {
+                if (isEn) "Sign in failed. Check your account details and try again." else "Gagal masuk. Periksa data akun lalu coba lagi."
+            }
+        }
+        return text
     }
 
     fun closeDetailSheet() {
@@ -448,10 +530,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun login(server: String, user: String, pass: String) {
         if (server.isBlank() || user.isBlank() || pass.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Server, username, dan kata sandi wajib diisi.") }
+            _ui.update { it.copy(statusMessage = "Server, username, dan kata sandi wajib diisi.", statusIsError = true) }
             return
         }
-        _ui.update { it.copy(busy = true, statusMessage = null) }
+        _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.login(server, user, pass)
                 .onSuccess { acct ->
@@ -466,6 +548,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             busy = false,
                             account = acct,
                             addAccountOpen = false,
+                            expiredSessionInfo = null,
                             profileOpen = false,
                     vaultOpen = false,
                             nowPlayingOpen = false,
@@ -513,17 +596,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshOffline()
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Login gagal") }
+                    val isEn = !uiStrings().isIndonesian
+                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn), statusIsError = true) }
                 }
         }
     }
 
     fun loginToken(server: String, token: String) {
         if (server.isBlank() || token.isBlank()) {
-            _ui.update { it.copy(statusMessage = "Server dan token bks_pat_ wajib diisi.") }
+            _ui.update { it.copy(statusMessage = "Server dan token bks_pat_ wajib diisi.", statusIsError = true) }
             return
         }
-        _ui.update { it.copy(busy = true, statusMessage = null) }
+        _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.loginToken(server, token)
                 .onSuccess { acct ->
@@ -538,6 +622,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             busy = false,
                             account = acct,
                             addAccountOpen = false,
+                            expiredSessionInfo = null,
                             profileOpen = false,
                     vaultOpen = false,
                             nowPlayingOpen = false,
@@ -585,7 +670,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshOffline()
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(busy = false, statusMessage = err.message ?: "Token tidak valid") }
+                    val isEn = !uiStrings().isIndonesian
+                    _ui.update { it.copy(busy = false, statusMessage = friendlyAuthError(err.message, isEn, isToken = true), statusIsError = true) }
                 }
         }
     }
@@ -606,6 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     profileOpen = false,
                     vaultOpen = false,
                     addAccountOpen = false,
+                    expiredSessionInfo = null,
                     detailSheet = null,
                     serverTracks = emptyList(),
                     serverArtists = emptyList(),
@@ -639,6 +726,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     passwordBusy = false,
                     vaultBulkBusy = false,
                     statusMessage = message,
+                    statusIsError = false,
                 )
             }
         }
@@ -1612,14 +1700,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(passwordBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.changePasswordWithCode(currentPassword, newPassword, if (needsOtp) code.trim() else "")
-                .onSuccess {
+                .onSuccess { keptSession ->
                     if (accountGen.get() != acctGen) return@onSuccess
-                    _ui.update {
-                        it.copy(
-                            passwordBusy = false,
-                            passwordOtpSentTo = "",
-                            statusMessage = str.passwordChangedMsg,
-                        )
+                    if (keptSession) {
+                        val msg = if (str.isIndonesian) {
+                            "Kata sandi diperbarui. Perangkat lain otomatis keluar."
+                        } else {
+                            "Password updated. Other devices have been signed out."
+                        }
+                        _ui.update {
+                            it.copy(
+                                passwordBusy = false,
+                                passwordOtpSentTo = "",
+                                statusMessage = msg,
+                                statusIsError = false,
+                            )
+                        }
+                    } else {
+                        val msg = if (str.isIndonesian) {
+                            "Kata sandi diperbarui. Silakan masuk kembali dengan kata sandi baru."
+                        } else {
+                            "Password updated. Please sign in again with your new password."
+                        }
+                        logout(msg)
                     }
                 }
                 .onFailure { err ->
@@ -2122,6 +2225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { s ->
                         s.copy(
                             account = acct,
+                            expiredSessionInfo = null,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -2154,6 +2258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             passwordBusy = false,
                             vaultBulkBusy = false,
                             statusMessage = "Beralih ke akun ${acct.username}.",
+                            statusIsError = false,
                         )
                     }
                     restorePlaybackSession()
@@ -2191,6 +2296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 account = null,
                                 savedAccounts = remaining,
+                                expiredSessionInfo = null,
                                 profileOpen = false,
                                 vaultOpen = false,
                                 nowPlayingOpen = false,

@@ -403,6 +403,12 @@ pub enum BgEvent {
         info: String,
         error: String,
     },
+    PasswordChanged {
+        gen: u64,
+        account_id: String,
+        new_token: Option<String>,
+        message: String,
+    },
     Toast(String),
     PlaybackError(String),
     StreamCacheStats(banksal_core::StreamCacheStats),
@@ -1407,6 +1413,7 @@ impl BanksalApp {
         let norm = match mode.to_ascii_lowercase().as_str() {
             "off" => "off",
             "char" => "char",
+            "wave" => "wave",
             _ => "word",
         };
         if self.settings.lyric_lift_mode != norm {
@@ -5109,6 +5116,7 @@ impl BanksalApp {
         self.password_otp_input.clear();
         self.password_otp_sent_to.clear();
         let gen = self.account_gen.load(Ordering::SeqCst);
+        let acct_id = self.account_id.clone();
         let agen_ref = self.account_gen.clone();
         let tx = self.bg_tx.clone();
         let code_opt = if needs_otp { Some(otp) } else { None };
@@ -5117,14 +5125,38 @@ impl BanksalApp {
                 .change_password_with_code(&cur, &next, code_opt.as_deref())
                 .await
             {
-                Ok(()) => {
-                    if agen_ref.load(Ordering::SeqCst) == gen {
-                        let _ = tx.send(BgEvent::Toast(if en {
-                            "Password updated successfully.".into()
+                Ok(new_token) => {
+                    // Advance account_gen atomically before queuing PasswordChanged so stale 401s cannot log out the renewed session.
+                    let event_gen = if new_token.is_some() {
+                        match agen_ref.compare_exchange(
+                            gen,
+                            gen + 1,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => gen + 1,
+                            Err(cur) => cur,
+                        }
+                    } else {
+                        gen
+                    };
+                    let msg = if new_token.is_some() {
+                        if en {
+                            "Password updated. Other devices have been signed out.".into()
                         } else {
-                            "Kata sandi berhasil diganti.".into()
-                        }));
-                    }
+                            "Kata sandi diperbarui. Perangkat lain otomatis keluar.".into()
+                        }
+                    } else if en {
+                        "Password updated. Please sign in again.".into()
+                    } else {
+                        "Kata sandi diperbarui. Silakan masuk kembali.".into()
+                    };
+                    let _ = tx.send(BgEvent::PasswordChanged {
+                        gen: event_gen,
+                        account_id: acct_id,
+                        new_token,
+                        message: msg,
+                    });
                 }
                 Err(e) => {
                     if agen_ref.load(Ordering::SeqCst) == gen {
@@ -7509,6 +7541,34 @@ impl BanksalApp {
                         }
                     }
                     self.show_toast(info);
+                }
+            }
+            BgEvent::PasswordChanged {
+                gen,
+                account_id,
+                new_token,
+                message,
+            } => {
+                let is_active = self.account_id == account_id
+                    && self.account_gen.load(Ordering::SeqCst) == gen;
+                if let Some(tok) = new_token {
+                    let save_res = self.store.update_account_token(&account_id, &tok);
+                    if let Ok(list) = self.store.list_accounts() {
+                        self.accounts = list;
+                    }
+                    if let Err(_) = save_res {
+                        let warn = if self.is_english() {
+                            "Password updated, but failed to save the new session locally. You may need to sign in again after restarting."
+                        } else {
+                            "Kata sandi diperbarui, tetapi sesi baru gagal disimpan lokal. Kamu mungkin perlu masuk ulang setelah restart."
+                        };
+                        self.show_toast(warn.to_string());
+                    } else if is_active {
+                        self.show_toast(message);
+                    }
+                } else if is_active {
+                    self.sign_out_preserving_data(cx);
+                    self.show_toast(message);
                 }
             }
             BgEvent::Toast(msg) => self.show_toast(msg),

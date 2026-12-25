@@ -1715,9 +1715,10 @@ private fun SettingsAppearancePage(
                     "off" to if (str.isIndonesian) "Mati" else "Off",
                     "word" to if (str.isIndonesian) "Per kata" else "Word",
                     "char" to if (str.isIndonesian) "Per huruf" else "Letter",
+                    "wave" to if (str.isIndonesian) "Ombak" else "Wave",
                 ),
                 selected = when (s.lyricLiftMode) {
-                    "off", "char" -> s.lyricLiftMode
+                    "off", "char", "wave" -> s.lyricLiftMode
                     else -> "word"
                 },
                 onSelect = { v -> onUpdateSettings { it.copy(lyricLiftMode = v) } },

@@ -523,6 +523,7 @@ private fun BanksalRootApp(
         LoginScreen(
             busy = state.busy,
             statusMessage = state.statusMessage,
+            statusIsError = state.statusIsError,
             onLogin = vm::login,
             onLoginToken = vm::loginToken,
             canCancel = state.loggedIn && state.addAccountOpen,
@@ -538,6 +539,11 @@ private fun BanksalRootApp(
             onConfirmPasswordReset = { srv, em, code, pw ->
                 vm.confirmPasswordReset(srv, em, code, pw, logoutOnSuccess = false)
             },
+            savedAccounts = state.savedAccounts,
+            expiredSession = state.expiredSessionInfo,
+            onSwitchAccount = vm::switchAccount,
+            onRetryExpired = vm::retryExpiredLogin,
+            onDismissExpired = vm::dismissExpiredToOtherLogin,
         )
         return
     }

@@ -1580,7 +1580,50 @@ fn render_lyrics_viewport(
             let glow_mode = app.settings.lyric_glow_mode.as_str();
             let lift_mode = app.settings.lyric_lift_mode.as_str();
             let reduce_motion = app.settings.reduce_motion;
-            let char_mode = glow_mode == "char" || lift_mode == "char";
+            let char_mode = glow_mode == "char" || lift_mode == "char" || lift_mode == "wave";
+            let is_wave = lift_mode == "wave";
+            let (word_starts, wave_pos): (Vec<usize>, f32) = if is_wave && !line.words.is_empty() && is_active {
+                let mut starts = Vec::with_capacity(line.words.len());
+                let mut cursor = 0usize;
+                for w in &line.words {
+                    starts.push(cursor);
+                    cursor += w.text.graphemes(true).count().max(1) + 1;
+                }
+                let mut wp = -4.0_f32;
+                let mut found = false;
+                for (wi, w) in line.words.iter().enumerate() {
+                    let g_len = w.text.graphemes(true).count().max(1) as f32;
+                    let ws = starts[wi] as f32;
+                    if eff_ms < w.start_ms {
+                        if wi == 0 {
+                            let pre = ((w.start_ms - eff_ms) as f32 / 350.0).clamp(0.0, 1.0);
+                            wp = ws - pre * 4.0;
+                        } else {
+                            let prev = &line.words[wi - 1];
+                            let gap = (w.start_ms - prev.end_ms).max(1) as f32;
+                            let t = ((eff_ms - prev.end_ms) as f32 / gap).clamp(0.0, 1.0);
+                            let prev_end = starts[wi - 1] as f32 + prev.text.graphemes(true).count().max(1) as f32;
+                            wp = prev_end + (ws - prev_end) * t;
+                        }
+                        found = true;
+                        break;
+                    } else if eff_ms <= w.end_ms {
+                        let span = (w.end_ms - w.start_ms).max(100) as f32;
+                        let p_w = ((eff_ms - w.start_ms) as f32 / span).clamp(0.0, 1.0);
+                        wp = ws + p_w * g_len;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    let last = line.words.last().unwrap();
+                    let tail = ((eff_ms - last.end_ms) as f32 / 350.0).clamp(0.0, 1.0);
+                    wp = (cursor as f32) + tail * 4.0;
+                }
+                (starts, wp)
+            } else {
+                (Vec::new(), -10.0)
+            };
             let line_el = if !line.words.is_empty() && is_active {
                 let mut row = div()
                     .w_full()
@@ -1588,7 +1631,7 @@ fn render_lyrics_viewport(
                     .flex_wrap()
                     .gap_x(px(5.0))
                     .gap_y(px(6.0));
-                for w in &line.words {
+                for (wi, w) in line.words.iter().enumerate() {
                     let span = (w.end_ms - w.start_ms).max(100) as f32;
                     let raw_prog = ((eff_ms - w.start_ms) as f32 / span).clamp(0.0, 1.0);
                     let w_eased = raw_prog * raw_prog * (3.0 - 2.0 * raw_prog);
@@ -1605,6 +1648,7 @@ fn render_lyrics_viewport(
                     if char_mode && !requires_word_shaping(&w.text) {
                         let graphemes: Vec<&str> = w.text.graphemes(true).collect();
                         let total_c = graphemes.len().max(1) as f32;
+                        let g_start = word_starts.get(wi).copied().unwrap_or(0);
                         let mut word_group = div()
                             .relative()
                             .top(px(word_lift))
@@ -1614,7 +1658,12 @@ fn render_lyrics_viewport(
                             let c_raw = (raw_prog * total_c - ci as f32).clamp(0.0, 1.0);
                             let c_eased = c_raw * c_raw * (3.0 - 2.0 * c_raw);
                             let g_p = if glow_mode == "char" { c_eased } else { w_eased };
-                            let c_lift = if !reduce_motion && lift_mode == "char" && c_raw > 0.0 && c_raw < 1.0 {
+                            let c_lift = if reduce_motion {
+                                0.0
+                            } else if is_wave {
+                                let d = (g_start + ci) as f32 - wave_pos;
+                                -((-(d * d) / 6.5_f32).exp() * 5.0)
+                            } else if lift_mode == "char" && c_raw > 0.0 && c_raw < 1.0 {
                                 -((c_eased * PI).sin() * 2.8)
                             } else {
                                 0.0

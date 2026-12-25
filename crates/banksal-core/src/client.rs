@@ -1280,24 +1280,28 @@ impl BanksalClient {
         &self,
         current_password: &str,
         new_password: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<String>, ApiError> {
         self.change_password_with_code(current_password, new_password, None)
             .await
     }
 
-    /// Mengganti kata sandi akun aktif beserta kode OTP email opsional (wajib bila email terverifikasi).
     pub async fn change_password_with_code(
         &self,
         current_password: &str,
         new_password: &str,
         code: Option<&str>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<String>, ApiError> {
         #[derive(Serialize)]
         struct Body<'a> {
             current_password: &'a str,
             new_password: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             code: Option<&'a str>,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct Resp {
+            #[serde(default)]
+            token: String,
         }
         let url = self.endpoint("/api/v1/me/password")?;
         let resp = self
@@ -1315,7 +1319,15 @@ impl BanksalClient {
         if !status.is_success() {
             return Err(parse_http_error(resp, status).await);
         }
-        Ok(())
+        let body: Resp = resp.json().await.unwrap_or_default();
+        let trimmed = body.token.trim().to_string();
+        if !trimmed.is_empty() {
+            if let Ok(mut auth) = self.auth.write() {
+                auth.bearer_token = Some(trimmed.clone());
+            }
+            return Ok(Some(trimmed));
+        }
+        Ok(None)
     }
 
     /// Mengajukan kode OTP reset kata sandi (endpoint publik anti-enumerasi).
@@ -1619,7 +1631,7 @@ impl BanksalClient {
                 let sc = if init_resp.chunk_size > 0 {
                     init_resp.chunk_size
                 } else {
-                    4 * 1024 * 1024
+                    1024 * 1024
                 };
                 (init_resp.upload_id, 0u64, sc)
             }
@@ -1664,8 +1676,8 @@ impl BanksalClient {
             });
         }
 
-        // Cap chunks at 1 MiB so pause yields quickly to the next queued file.
-        let mut chunk_size = server_chunk.clamp(256 * 1024, 1024 * 1024);
+        // 4 MiB chunks balance upload throughput over WAN/tunnels with responsive pause.
+        let mut chunk_size = server_chunk.clamp(256 * 1024, 4 * 1024 * 1024);
 
         let mut file = match std::fs::File::open(file_path) {
             Ok(f) => f,
@@ -1826,9 +1838,9 @@ impl BanksalClient {
                 server_chunk = if init_resp.chunk_size > 0 {
                     init_resp.chunk_size
                 } else {
-                    4 * 1024 * 1024
+                    1024 * 1024
                 };
-                chunk_size = server_chunk.clamp(256 * 1024, 1024 * 1024);
+                chunk_size = server_chunk.clamp(256 * 1024, 4 * 1024 * 1024);
                 buf.resize(chunk_size, 0);
                 offset = 0;
                 file.seek(SeekFrom::Start(0))
