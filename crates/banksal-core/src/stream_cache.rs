@@ -27,8 +27,10 @@ use symphonia::core::io::MediaSource;
 pub const CHUNK_SIZE: u64 = 256 * 1024;
 /// Unduhan awal untuk kebutuhan probe codec (512 KiB).
 const INITIAL_FETCH_BYTES: u64 = 512 * 1024;
-/// Maksimum chunk per request Range (1 MiB).
-const MAX_BATCH_CHUNKS: u64 = 4;
+/// Maksimum chunk per request Range untuk URL Worker yang mengiklankan batas `max` (4 MiB).
+const MAX_BATCH_CHUNKS: u64 = 16;
+/// Batas default per request Range untuk stream non-Worker (1 MiB).
+const DEFAULT_BATCH_CHUNKS: u64 = 4;
 /// Entri cache yang tidak disentuh selama 7 hari akan dibersihkan.
 const MAX_CACHE_AGE_SECS: u64 = 7 * 24 * 3600;
 /// Estimasi bitrate fallback bila metadata tidak tersedia (~150 KB/s).
@@ -113,7 +115,49 @@ fn fnv1a_hex(input: &str) -> String {
 fn url_cache_key(url: &str) -> String {
     let no_fragment = url.split('#').next().unwrap_or(url);
     let base = no_fragment.split('?').next().unwrap_or(no_fragment);
-    fnv1a_hex(base)
+    let mut identity_parts: Vec<String> = Vec::new();
+    if let Ok(parsed) = reqwest::Url::parse(no_fragment) {
+        for (k, v) in parsed.query_pairs() {
+            // Keep stable track/object identity params while ignoring rotating signatures (exp, sig, X-Amz-*).
+            if matches!(k.as_ref(), "tid" | "key" | "id") && !v.is_empty() {
+                let escaped = v.replace('\\', "\\\\").replace('\n', "\\n");
+                identity_parts.push(format!("{k}={escaped}"));
+            }
+        }
+    }
+    if identity_parts.is_empty() {
+        return fnv1a_hex(base);
+    }
+    identity_parts.sort();
+    let mut canonical = String::from(base);
+    for part in identity_parts {
+        canonical.push('\n');
+        canonical.push_str(&part);
+    }
+    fnv1a_hex(&canonical)
+}
+
+fn url_worker_max_chunks(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let (mut has_tid, mut has_key, mut has_sig) = (false, false, false);
+    let mut max_bytes: Option<u64> = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "tid" if !v.is_empty() => has_tid = true,
+            "key" if !v.is_empty() => has_key = true,
+            "sig" if !v.is_empty() => has_sig = true,
+            "max" => max_bytes = v.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    if !(has_tid && has_key && has_sig) {
+        return None;
+    }
+    let bytes = max_bytes?;
+    if bytes < CHUNK_SIZE {
+        return None;
+    }
+    Some((bytes / CHUNK_SIZE).clamp(1, MAX_BATCH_CHUNKS))
 }
 
 fn account_dir(base_dir: &Path, account: &str) -> PathBuf {
@@ -802,6 +846,8 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
         return sequential_fill(shared, resp);
     }
 
+    let worker_batch_chunks = url_worker_max_chunks(&shared.url);
+
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -940,8 +986,12 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     match start {
                         None => None,
                         Some(start) => {
-                            let limit_end = if start >= window_end {
-                                start.saturating_add(MAX_BATCH_CHUNKS)
+                            // Ordinary streams respect window_end and 1 MiB seek batches; Worker URLs
+                            // advertise `max` so batching up to that cap cuts Worker request volume.
+                            let limit_end = if let Some(wc) = worker_batch_chunks {
+                                start.saturating_add(wc)
+                            } else if start >= window_end {
+                                start.saturating_add(DEFAULT_BATCH_CHUNKS)
                             } else {
                                 window_end.max(start + 1)
                             };
@@ -2216,6 +2266,143 @@ mod tests {
             "cache tetap melebihi batas setelah worker keluar: {}",
             after.bytes_used
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn url_cache_key_distinguishes_worker_tracks_and_ignores_signatures() {
+        let a1 = "https://stream.banksal.my.id/stream?exp=100&key=Music%2Fvault%2F1%2Fa.flac&max=4194304&sig=aaa&tid=trk-a&uid=1";
+        let a2 = "https://stream.banksal.my.id/stream?tid=trk-a&sig=bbb&exp=999&key=Music/vault/1/a.flac&uid=1&max=4194304";
+        let b1 = "https://stream.banksal.my.id/stream?exp=100&key=Music%2Fvault%2F1%2Fb.flac&max=4194304&sig=ccc&tid=trk-b&uid=1";
+
+        assert_eq!(url_cache_key(a1), url_cache_key(a2));
+        assert_ne!(url_cache_key(a1), url_cache_key(b1));
+
+        let r2_1 = "https://acct.r2.cloudflarestorage.com/bucket/a.flac?X-Amz-Date=20261226T000000Z&X-Amz-Signature=111";
+        let r2_2 = "https://acct.r2.cloudflarestorage.com/bucket/a.flac?X-Amz-Date=20261226T010000Z&X-Amz-Signature=222";
+        assert_eq!(url_cache_key(r2_1), url_cache_key(r2_2));
+
+        let sub_a = "https://api.banksal.my.id/rest/stream?id=trk-1&u=alice&t=111&s=aaa";
+        let sub_b = "https://api.banksal.my.id/rest/stream?id=trk-2&u=alice&t=111&s=aaa";
+        assert_ne!(url_cache_key(sub_a), url_cache_key(sub_b));
+    }
+
+    #[test]
+    fn shared_stream_path_does_not_collide_in_disk_cache() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let payload_a = vec![b'A'; 4096];
+        let payload_b = vec![b'B'; 4096];
+        let pa = payload_a.clone();
+        let pb = payload_b.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                                break;
+                            }
+                        }
+                        let body = if req_line.contains("tid=trk-b") { &pb } else { &pa };
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len() - 1,
+                            body.len(),
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base = temp_dir("worker-key");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-free".into(),
+            prefetch_secs: 6,
+            max_cache_mb: 64,
+        };
+        let url_a = format!("http://{addr}/stream?exp=9999999999&key=Music/vault/1/a.flac&tid=trk-a&sig=111");
+        let url_b = format!("http://{addr}/stream?exp=9999999999&key=Music/vault/1/b.flac&tid=trk-b&sig=222");
+
+        let mut src_a = open_cached_source(&url_a, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default())).unwrap();
+        let got_a = read_n(&mut src_a, payload_a.len());
+        drop(src_a);
+
+        let mut src_b = open_cached_source(&url_b, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default())).unwrap();
+        let got_b = read_n(&mut src_b, payload_b.len());
+        drop(src_b);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        assert_eq!(got_a, payload_a);
+        assert_eq!(got_b, payload_b);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn range_prefetch_batches_up_to_4mib_for_worker_and_respects_window_otherwise() {
+        let payload = test_payload(10 * 1024 * 1024);
+        let server = start_test_server(payload.clone(), true);
+        let base = temp_dir("batch-4mib");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-batch".into(),
+            prefetch_secs: 6,
+            max_cache_mb: 64,
+        };
+        let worker_url = format!(
+            "{}?exp=9999999999&key=Music/a.flac&tid=trk-1&sig=aaa&max=4194304",
+            server.url
+        );
+        let mut src =
+            open_cached_source(&worker_url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let all = read_n(&mut src, payload.len());
+        drop(src);
+        let reqs = server.requests.load(Ordering::SeqCst);
+        assert_eq!(all.len(), payload.len());
+        // 512 KiB initial probe + ceil(9.5 MiB / 4 MiB) = 4 requests total.
+        assert!(reqs <= 5, "expected <= 5 ranged requests for 10 MiB Worker stream, got {reqs}");
+
+        let server_std = start_test_server(payload.clone(), true);
+        let mut src_std =
+            open_cached_source(&server_std.url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let _ = read_n(&mut src_std, 1024);
+        thread::sleep(Duration::from_millis(200));
+        drop(src_std);
+        for r in server_std.ranges.lock().unwrap().iter() {
+            let mut parts = r.trim_start_matches("bytes=").split('-');
+            let s: u64 = parts.next().unwrap().parse().unwrap();
+            let e: u64 = parts.next().unwrap().parse().unwrap();
+            assert!(
+                e - s + 1 <= DEFAULT_BATCH_CHUNKS * CHUNK_SIZE,
+                "non-Worker stream exceeded 1 MiB batch window: {r}"
+            );
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }
