@@ -189,8 +189,32 @@ pub fn render_vault(
     // ─── Top Card: Storage Quota + 2-Column Upload Dropzone (1:1 Image 14) ───
     let target_id_now = app.vault_upload_target_id.clone();
     let target_label_now = app.upload_target_label(&target_id_now);
+    let selected_byo = if target_id_now.is_empty() {
+        None
+    } else {
+        app.vault_quota
+            .byo_storages
+            .iter()
+            .find(|s| s.id == target_id_now)
+    };
     let server_quota_empty =
         app.vault_quota_loaded && !is_unlimited && app.vault_quota.quota_bytes <= 0;
+    let selected_byo_usage = selected_byo.map(|st| {
+        let count = st.track_count.unwrap_or_else(|| {
+            app.vault_tracks
+                .iter()
+                .filter(|t| t.storage_id.as_deref() == Some(st.id.as_str()))
+                .count() as u64
+        });
+        let bytes = st.used_bytes.unwrap_or_else(|| {
+            app.vault_tracks
+                .iter()
+                .filter(|t| t.storage_id.as_deref() == Some(st.id.as_str()))
+                .map(|t| t.size_bytes.max(0) as u64)
+                .sum()
+        });
+        (count, bytes as i64)
+    });
     let mut top_card = surface_card(p, neu)
         .flex_shrink_0()
         .p(px(20.0))
@@ -213,7 +237,16 @@ pub fn render_vault(
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.ink)
-                                .child(tr("storage_quota", en)),
+                                .child(if let Some(st) = selected_byo {
+                                    let name = if st.label.trim().is_empty() {
+                                        st.bucket.as_str()
+                                    } else {
+                                        st.label.as_str()
+                                    };
+                                    format!("BYO R2 · {name}")
+                                } else {
+                                    tr("storage_quota", en).to_string()
+                                }),
                         )
                         .child(tier_badge_styled(
                             tier,
@@ -227,7 +260,17 @@ pub fn render_vault(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.vault)
-                        .child(if is_unlimited {
+                        .child(if let Some((_, bytes)) = selected_byo_usage {
+                            format!(
+                                "{} · {}",
+                                format_bytes(bytes),
+                                if en {
+                                    "No server quota"
+                                } else {
+                                    "Tanpa kuota server"
+                                }
+                            )
+                        } else if is_unlimited {
                             format!(
                                 "{} / {unlimited_label}",
                                 format_bytes(app.vault_quota.used_bytes)
@@ -247,11 +290,23 @@ pub fn render_vault(
                 .justify_between()
                 .text_size(px(11.5))
                 .text_color(p.soft)
-                .child(format!(
-                    "{server_count} {} · {byo_track_count} BYO R2",
-                    if en { "server tracks" } else { "file server" }
-                ))
-                .child(if is_unlimited {
+                .child(if let Some((count, _)) = selected_byo_usage {
+                    format!(
+                        "{count} {} · {} {} ({})",
+                        if en { "tracks in bucket" } else { "file di bucket ini" },
+                        server_count,
+                        if en { "server tracks" } else { "file server" },
+                        format_bytes(app.vault_quota.used_bytes)
+                    )
+                } else {
+                    format!(
+                        "{server_count} {} · {byo_track_count} BYO R2",
+                        if en { "server tracks" } else { "file server" }
+                    )
+                })
+                .child(if selected_byo.is_some() {
+                    "BYO R2".to_string()
+                } else if is_unlimited {
                     unlimited_label.to_string()
                 } else {
                     format!("{quota_pct}%")
@@ -377,19 +432,21 @@ pub fn render_vault(
                     }),
             )
         })
-        .child(
-            recessed_box(p, neu)
-                .w_full()
-                .h(px(6.0))
-                .rounded(px(999.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(quota_ratio as f32))
-                        .bg(p.vault),
-                ),
-        )
+        .when(selected_byo.is_none(), |el| {
+            el.child(
+                recessed_box(p, neu)
+                    .w_full()
+                    .h(px(6.0))
+                    .rounded(px(999.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(quota_ratio as f32))
+                            .bg(p.vault),
+                    ),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -726,10 +783,35 @@ pub fn render_vault(
                                             .font_family(font_mono())
                                             .text_size(px(11.0))
                                             .text_color(stage_col)
-                                            .child(format!(
-                                                "{stage_txt} · {}%",
-                                                up.pct
-                                            )),
+                                            .child(if up.total_bytes > 0 {
+                                                format!(
+                                                    "{stage_txt} · {} / {} · {}%",
+                                                    format_bytes(up.sent_bytes as i64),
+                                                    format_bytes(up.total_bytes as i64),
+                                                    up.pct
+                                                )
+                                            } else {
+                                                format!("{stage_txt} · {}%", up.pct)
+                                            }),
+                                    )
+                                    .when(
+                                        matches!(up.stage.as_str(), "failed" | "cancelled")
+                                            && !up.path.as_os_str().is_empty(),
+                                        |el| {
+                                            el.child(
+                                                hard_key(
+                                                    SharedString::from(format!("up-retry-{item_id}")),
+                                                    if en { "Retry" } else { "Coba lagi" },
+                                                    false,
+                                                    p,
+                                                    neu,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.retry_upload_item(item_id);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        },
                                     )
                                     .when(is_active, |el| {
                                         el.child(
@@ -1748,17 +1830,19 @@ fn render_byo_section(
         for st in app.vault_quota.byo_storages.clone() {
             let sid = st.id.clone();
             let sid_up = sid.clone();
-            let count = app
-                .vault_tracks
-                .iter()
-                .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
-                .count();
-            let bytes: i64 = app
-                .vault_tracks
-                .iter()
-                .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
-                .map(|t| t.size_bytes.max(0))
-                .sum();
+            let count = st.track_count.unwrap_or_else(|| {
+                app.vault_tracks
+                    .iter()
+                    .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
+                    .count() as u64
+            });
+            let bytes = st.used_bytes.unwrap_or_else(|| {
+                app.vault_tracks
+                    .iter()
+                    .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
+                    .map(|t| t.size_bytes.max(0) as u64)
+                    .sum()
+            }) as i64;
             let verified = st.status == "verified";
             left_card = left_card.child(
                 recessed_box(p, neu)

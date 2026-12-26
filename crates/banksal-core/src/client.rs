@@ -1,9 +1,10 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, RANGE,
+    HeaderMap, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_TYPE, RANGE,
 };
 use reqwest::{Client, Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -361,6 +362,13 @@ impl ApiError {
                                 "Server sedang tidak tersedia sementara. Coba lagi nanti."
                             }
                         }
+                        StatusCode::REQUEST_TIMEOUT => {
+                            if en {
+                                "Upload timed out. Please try again."
+                            } else {
+                                "Waktu unggah habis. Silakan coba lagi."
+                            }
+                        }
                         StatusCode::PAYLOAD_TOO_LARGE => {
                             if let Some(ref d) = clean_detail {
                                 return d.clone();
@@ -447,6 +455,7 @@ pub struct BanksalClient {
     base_url: Url,
     http: Client,
     download_http: Client,
+    upload_http: Client,
     auth: Arc<RwLock<AuthState>>,
 }
 
@@ -459,19 +468,29 @@ impl BanksalClient {
             return Err(ApiError::InvalidUrl("harus http:// atau https://".into()));
         }
 
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+
         let http = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
             .user_agent("BANKSAL-Player/0.2")
             .build()?;
 
-        // Klien khusus unduhan file besar (Hi-Res FLAC): tanpa batas total timeout,
-        // hanya connect_timeout + read_timeout per chunk agar unduhan besar tidak terputus.
+        // Keep offline download read timeout short so stalled connections retry quickly.
         let download_http = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
+            .tcp_keepalive(Duration::from_secs(20))
+            .user_agent("BANKSAL-Player/0.2")
+            .build()?;
+
+        // Separate upload client gives slow chunk PUTs and server-side R2 complete calls 180s.
+        let upload_http = Client::builder()
+            .cookie_provider(jar)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
             .user_agent("BANKSAL-Player/0.2")
             .build()?;
@@ -480,6 +499,7 @@ impl BanksalClient {
             base_url: parsed,
             http,
             download_http,
+            upload_http,
             auth: Arc::new(RwLock::new(AuthState {
                 bearer_token: bearer_token.filter(|t| !t.trim().is_empty()),
                 csrf_token: None,
@@ -1860,18 +1880,61 @@ impl BanksalClient {
                         headers.insert(AUTHORIZATION, val);
                     }
                 }
-                let res = self
-                    .download_http
+                let total_chunk = chunk_bytes.len();
+                headers.insert(CONTENT_LENGTH, HeaderValue::from(total_chunk as u64));
+                let sent_atomic = Arc::new(AtomicU64::new(0));
+                let sent_reader = sent_atomic.clone();
+                let stream = futures_util::stream::unfold(
+                    (chunk_bytes.clone(), 0usize),
+                    move |(data, pos)| {
+                        let sent_reader = sent_reader.clone();
+                        async move {
+                            if pos >= data.len() {
+                                return None;
+                            }
+                            let end = (pos + 64 * 1024).min(data.len());
+                            let slice = data[pos..end].to_vec();
+                            sent_reader.store(end as u64, Ordering::Relaxed);
+                            Some((Ok::<Vec<u8>, std::io::Error>(slice), (data, end)))
+                        }
+                    },
+                );
+                let send_fut = self
+                    .upload_http
                     .put(chunk_url.clone())
                     .headers(headers)
-                    .body(chunk_bytes.clone())
-                    .send()
-                    .await;
-                if cancel.load(Ordering::SeqCst) {
+                    .body(reqwest::Body::wrap_stream(stream))
+                    .send();
+                tokio::pin!(send_fut);
+                let mut tick = tokio::time::interval(Duration::from_millis(120));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                tick.tick().await;
+                let mut aborted_by_cancel = false;
+                let res = loop {
+                    tokio::select! {
+                        r = &mut send_fut => break Some(r),
+                        _ = tick.tick() => {
+                            if cancel.load(Ordering::SeqCst) {
+                                aborted_by_cancel = true;
+                                break None;
+                            }
+                            let partial = sent_atomic.load(Ordering::Relaxed).min(total_chunk as u64);
+                            if partial > 0 {
+                                on_progress(offset + partial, total_size, "uploading");
+                            }
+                        }
+                    }
+                };
+                if aborted_by_cancel || cancel.load(Ordering::SeqCst) {
                     self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
+                let Some(res) = res else {
+                    self.cancel_vault_upload_logged(&upload_id).await;
+                    clear_active();
+                    return Err(ApiError::InvalidUrl("CANCELLED".into()));
+                };
                 match res {
                     Ok(resp) => {
                         let status = resp.status();
@@ -1893,6 +1956,7 @@ impl BanksalClient {
                     }
                 }
                 if attempt < 2 {
+                    on_progress(offset, total_size, "uploading");
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                 }
             }
@@ -1981,7 +2045,7 @@ impl BanksalClient {
             }
         }
         let resp = match self
-            .download_http
+            .upload_http
             .post(complete_url)
             .headers(headers)
             .send()
@@ -1989,15 +2053,18 @@ impl BanksalClient {
         {
             Ok(r) => r,
             Err(e) => {
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(ApiError::Network(e));
             }
         };
         let status = resp.status();
-        clear_active();
         if !status.is_success() {
+            self.cancel_vault_upload_logged(&upload_id).await;
+            clear_active();
             return Err(parse_http_error(resp, status).await);
         }
+        clear_active();
         Ok(UploadOutcome::Completed)
     }
 

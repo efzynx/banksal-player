@@ -637,6 +637,10 @@ pub struct BYOStorageSummary {
     pub prefix: String,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub used_bytes: Option<u64>,
+    #[serde(default)]
+    pub track_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

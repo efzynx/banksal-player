@@ -242,6 +242,8 @@ pub struct UploadProgress {
 #[derive(Clone, Debug)]
 pub struct VaultUploadItem {
     pub id: u64,
+    pub path: PathBuf,
+    pub storage_id: String,
     pub filename: String,
     pub target_label: String,
     pub sent_bytes: u64,
@@ -3903,6 +3905,37 @@ impl BanksalApp {
             .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
     }
 
+    pub fn retry_upload_item(&mut self, item_id: u64) {
+        let en = self.is_english();
+        if self.upload_progress.is_some() {
+            self.show_toast(if en {
+                "Wait for the current upload batch to finish before retrying."
+            } else {
+                "Tunggu antrean unggah selesai sebelum mengulang."
+            });
+            return;
+        }
+        let Some(pos) = self.upload_queue.iter().position(|u| u.id == item_id) else {
+            return;
+        };
+        if !matches!(self.upload_queue[pos].stage.as_str(), "failed" | "cancelled") {
+            return;
+        }
+        let path = self.upload_queue[pos].path.clone();
+        let storage_id = self.upload_queue[pos].storage_id.clone();
+        if !path.is_file() {
+            self.show_toast(if en {
+                "Local file is no longer accessible."
+            } else {
+                "Berkas lokal sudah tidak dapat diakses."
+            });
+            return;
+        }
+        if self.start_vault_upload_batch(vec![path], storage_id, false) {
+            self.upload_queue.retain(|u| u.id != item_id);
+        }
+    }
+
     pub fn cancel_current_upload(&mut self) {
         if self.upload_progress.is_none() {
             return;
@@ -4107,11 +4140,20 @@ impl BanksalApp {
     }
 
     pub fn upload_vault_files_to(&mut self, paths: Vec<PathBuf>, storage_id: String) {
+        let _ = self.start_vault_upload_batch(paths, storage_id, true);
+    }
+
+    fn start_vault_upload_batch(
+        &mut self,
+        paths: Vec<PathBuf>,
+        storage_id: String,
+        clear_finished: bool,
+    ) -> bool {
         let Some(cli) = self.client.clone() else {
-            return;
+            return false;
         };
         if paths.is_empty() {
-            return;
+            return false;
         }
         let en = self.is_english();
         let target_sid = storage_id.trim().to_string();
@@ -4131,7 +4173,7 @@ impl BanksalApp {
             } else {
                 "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
             });
-            return;
+            return false;
         }
         if !target_sid.is_empty() && self.vault_quota_loaded && !self.vault_quota.byo_active {
             self.show_toast(if en {
@@ -4139,7 +4181,7 @@ impl BanksalApp {
             } else {
                 "Fitur BYO R2 belum aktif pada akun ini."
             });
-            return;
+            return false;
         }
         if self.upload_progress.is_some() {
             self.show_toast(if en {
@@ -4147,7 +4189,7 @@ impl BanksalApp {
             } else {
                 "Unggahan sedang berlangsung. Batalkan dulu atau tunggu selesai."
             });
-            return;
+            return false;
         }
 
         let target_label = self.upload_target_label(&target_sid);
@@ -4165,8 +4207,10 @@ impl BanksalApp {
         let abort_slot = self.upload_active_abort.clone();
 
         let total_files = paths.len();
-        self.upload_queue
-            .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
+        if clear_finished {
+            self.upload_queue
+                .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
+        }
         self.upload_paused_all = false;
         struct UploadJobSpec {
             id: u64,
@@ -4193,6 +4237,8 @@ impl BanksalApp {
             let saved_upload_id = Arc::new(std::sync::RwLock::new(None));
             self.upload_queue.push(VaultUploadItem {
                 id,
+                path: p.clone(),
+                storage_id: target_sid.clone(),
                 filename: fname.clone(),
                 target_label: target_label.clone(),
                 sent_bytes: 0,
@@ -4516,6 +4562,7 @@ impl BanksalApp {
                 }));
             }
         });
+        true
     }
 
     pub fn set_vault_visibility(&mut self, ids: Vec<String>, visibility: &str) {
