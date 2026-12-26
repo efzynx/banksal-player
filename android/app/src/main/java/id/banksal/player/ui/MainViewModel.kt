@@ -158,6 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 plainLyrics = "",
                                 player = PlayerStatePayload(),
                                 vaultQuota = VaultQuota(),
+                                vaultQuotaLoaded = false,
+                                vaultUploadTargetId = "",
+                                vaultUploadTargetTouched = false,
                                 profileStats = ProfileStatsPayload(),
                                 statsPeriodPayload = null,
                                 statsChartLoading = false,
@@ -568,6 +571,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
+                            vaultQuotaLoaded = false,
+                            vaultUploadTargetId = "",
+                            vaultUploadTargetTouched = false,
                             profileStats = ProfileStatsPayload(),
                             statsPeriodPayload = null,
                             statsChartLoading = false,
@@ -642,6 +648,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
+                            vaultQuotaLoaded = false,
+                            vaultUploadTargetId = "",
+                            vaultUploadTargetTouched = false,
                             profileStats = ProfileStatsPayload(),
                             statsPeriodPayload = null,
                             statsChartLoading = false,
@@ -708,6 +717,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     plainLyrics = "",
                     player = PlayerStatePayload(),
                     vaultQuota = VaultQuota(),
+                    vaultQuotaLoaded = false,
+                    vaultUploadTargetId = "",
+                    vaultUploadTargetTouched = false,
                     profileStats = ProfileStatsPayload(),
                     statsPeriodPayload = null,
                     statsChartLoading = false,
@@ -1310,16 +1322,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val avatarPath = profile?.let { resolveAvatarPath(it) }
             if (accountGen.get() != gen) return@launch
             _ui.update { s ->
-                s.copy(
+                val nextProfile = profile ?: s.profileUser
+                val base = s.copy(
                     savedAccounts = accts,
-                    vaultQuota = quota ?: s.vaultQuota,
                     profileStats = stats ?: s.profileStats,
                     profileStatsLoading = false,
-                    profileUser = profile ?: s.profileUser,
+                    profileUser = nextProfile,
                     profileAvatarPath = if (profile != null) avatarPath else s.profileAvatarPath,
                     vaultTracks = vaultLib?.tracks ?: s.vaultTracks,
                     vaultTracksLoading = false,
                 )
+                if (quota != null) reconcileVaultQuotaState(base, quota) else base
             }
             refreshStatsForPeriod(_ui.value.statsPeriod, force = true)
             if (stats != null && stats.topSongs.isNotEmpty()) {
@@ -2603,12 +2616,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = bridge.uploadVaultFileResumable(
+            val res = bridge.uploadVaultFileResumableTo(
                 taskId,
                 file.absolutePath,
                 task.filename,
                 savedResume?.first.orEmpty(),
                 savedResume?.second ?: 0L,
+                task.storageId,
             )
             lastUploadSample = null
             res.onSuccess { out ->
@@ -2728,8 +2742,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uploadVaultUris(uris: List<Uri>) {
+    fun setVaultUploadTarget(storageId: String) {
+        _ui.update { it.copy(vaultUploadTargetId = storageId.trim(), vaultUploadTargetTouched = true) }
+    }
+
+    private fun reconcileVaultQuotaState(s: MainUiState, nextQuota: VaultQuota): MainUiState {
+        val isOwner = s.profileUser?.role.equals("owner", ignoreCase = true)
+        var nextTarget = s.vaultUploadTargetId
+        var nextTouched = s.vaultUploadTargetTouched
+        if (!nextQuota.byoActive || (nextTarget.isNotEmpty() && nextQuota.byoStorages.none { it.id == nextTarget })) {
+            if (nextTarget.isNotEmpty()) {
+                nextTouched = true
+            }
+            nextTarget = ""
+        }
+        if (!nextTouched && nextTarget.isEmpty() && nextQuota.byoActive && !isOwner && !nextQuota.quotaUnlimited && nextQuota.quotaBytes <= 0L) {
+            nextTarget = nextQuota.byoStorages.firstOrNull { it.status == "verified" }?.id.orEmpty()
+        }
+        return s.copy(
+            vaultQuota = nextQuota,
+            vaultQuotaLoaded = true,
+            vaultUploadTargetId = nextTarget,
+            vaultUploadTargetTouched = nextTouched,
+        )
+    }
+
+    private fun uploadTargetLabelFor(storageId: String, state: MainUiState, isEn: Boolean): String {
+        val sid = storageId.trim()
+        if (sid.isEmpty()) return if (isEn) "Server Vault" else "Vault Server"
+        val found = state.vaultQuota.byoStorages.firstOrNull { it.id == sid }
+        return if (found != null) {
+            val name = found.label.ifBlank { found.bucket }
+            "BYO R2 · $name"
+        } else {
+            "BYO R2"
+        }
+    }
+
+    fun uploadVaultUris(uris: List<Uri>, explicitStorageId: String? = null) {
         if (uris.isEmpty()) return
+        val cur = _ui.value
+        val isEn = !uiStrings().isIndonesian
+        val targetStorageId = (explicitStorageId ?: cur.vaultUploadTargetId).trim()
+        val isOwner = cur.profileUser?.role.equals("owner", ignoreCase = true)
+        if (targetStorageId.isEmpty() && cur.vaultQuotaLoaded && !isOwner && !cur.vaultQuota.quotaUnlimited && cur.vaultQuota.quotaBytes <= 0L) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (isEn) {
+                        "Server Vault quota is 0 B. Select a BYO R2 bucket or upgrade your plan."
+                    } else {
+                        "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
+                    },
+                    statusIsError = true,
+                )
+            }
+            return
+        }
+        if (targetStorageId.isNotEmpty() && cur.vaultQuotaLoaded && !cur.vaultQuota.byoActive) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (isEn) {
+                        "BYO R2 is not enabled on this account."
+                    } else {
+                        "Fitur BYO R2 belum aktif pada akun ini."
+                    },
+                    statusIsError = true,
+                )
+            }
+            return
+        }
+        val targetLabel = uploadTargetLabelFor(targetStorageId, cur, isEn)
         val app = getApplication<Application>()
         val resolver = app.contentResolver
 
@@ -2737,13 +2819,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val displayName = resolveDisplayName(resolver, uri) ?: "track_${System.currentTimeMillis()}.flac"
             val size = resolveFileSize(resolver, uri)
             val id = UUID.randomUUID().toString()
-            Triple(id, uri, VaultUploadTask(id = id, filename = displayName, stage = UploadStage.QUEUED, totalBytes = size))
+            Triple(
+                id,
+                uri,
+                VaultUploadTask(
+                    id = id,
+                    filename = displayName,
+                    stage = UploadStage.QUEUED,
+                    totalBytes = size,
+                    storageId = targetStorageId,
+                    targetLabel = targetLabel,
+                ),
+            )
         }
 
         _ui.update { s ->
             s.copy(
                 vaultUploads = s.vaultUploads + tasks.map { it.third },
-                statusMessage = "${tasks.size} berkas siap diunggah ke Vault Pribadi.",
+                statusMessage = if (isEn) {
+                    "${tasks.size} file(s) queued for $targetLabel."
+                } else {
+                    "${tasks.size} berkas siap diunggah ke $targetLabel."
+                },
             )
         }
 
@@ -2917,12 +3014,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val uploadRes = bridge.uploadVaultFileResumable(
+                val uploadRes = bridge.uploadVaultFileResumableTo(
                     taskId,
                     tmpFile.absolutePath,
                     initialTask.filename,
                     savedResume?.first.orEmpty(),
                     savedResume?.second ?: 0L,
+                    initialTask.storageId,
                 )
                 lastUploadSample = null
 
@@ -3080,10 +3178,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadVaultQuota() {
+        val gen = accountGen.get()
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.vaultQuota().onSuccess { q ->
-                _ui.update { it.copy(vaultQuota = q) }
-            }
+            val q = bridge.vaultQuota().getOrNull() ?: return@launch
+            if (accountGen.get() != gen) return@launch
+            _ui.update { s -> reconcileVaultQuotaState(s, q) }
         }
     }
 

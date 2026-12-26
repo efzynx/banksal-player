@@ -134,6 +134,14 @@ object BanksalNativeBridge {
         resumeUploadId: String,
         resumeOffset: Long,
     ): String
+    @JvmStatic private external fun nativeUploadVaultFileResumableTo(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String,
+        resumeOffset: Long,
+        storageId: String,
+    ): String
     @JvmStatic private external fun nativeSetUploadPaused(taskId: String, paused: Boolean): String
     @JvmStatic private external fun nativeCancelUpload(taskId: String): String
     @JvmStatic private external fun nativeCancelUploadSession(taskId: String, savedUploadId: String): String
@@ -339,6 +347,15 @@ object BanksalNativeBridge {
         resumeOffset: Long = 0L,
     ): Result<UploadResumeResult> =
         decode(nativeUploadVaultFileResumable(taskId, localPath, filename, resumeUploadId, resumeOffset))
+    fun uploadVaultFileResumableTo(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String = "",
+        resumeOffset: Long = 0L,
+        storageId: String = "",
+    ): Result<UploadResumeResult> =
+        decode(nativeUploadVaultFileResumableTo(taskId, localPath, filename, resumeUploadId, resumeOffset, storageId))
     fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> =
         decode(nativeSetUploadPaused(taskId, paused))
     fun cancelUpload(taskId: String): Result<Boolean> =

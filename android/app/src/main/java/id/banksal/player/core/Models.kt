@@ -35,6 +35,15 @@ fun normalizeTier(raw: String): String {
 }
 
 @Serializable
+data class ByoStorageSummary(
+    val id: String = "",
+    val label: String = "",
+    val bucket: String = "",
+    val prefix: String = "",
+    val status: String = "",
+)
+
+@Serializable
 data class VaultQuota(
     val tier: String = "free",
     @SerialName("tier_name") val tierName: String = "",
@@ -42,6 +51,9 @@ data class VaultQuota(
     @SerialName("used_bytes") val usedBytes: Long = 0,
     @SerialName("quota_bytes") val quotaBytes: Long = 0,
     @SerialName("quota_unlimited") val quotaUnlimited: Boolean = false,
+    @SerialName("byo_enabled") val byoEnabled: Boolean = false,
+    @SerialName("byo_active") val byoActive: Boolean = false,
+    @SerialName("byo_storages") val byoStorages: List<ByoStorageSummary> = emptyList(),
 )
 
 @Serializable
