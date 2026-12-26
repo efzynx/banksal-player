@@ -94,11 +94,6 @@ open class BanksalBridge {
         resumeOffset: Long = 0L,
         storageId: String = "",
     ): Result<UploadResumeResult> = BanksalNativeBridge.uploadVaultFileResumableTo(taskId, localPath, filename, resumeUploadId, resumeOffset, storageId)
-    open fun listByoStorages(): Result<ByoStorageListPayload> = BanksalNativeBridge.listByoStorages()
-    open fun putByoStorage(body: ByoStoragePutBody): Result<ByoStorageItem> = BanksalNativeBridge.putByoStorage(body)
-    open fun testByoStorage(id: String): Result<ByoStorageTestPayload> = BanksalNativeBridge.testByoStorage(id)
-    open fun syncByoStorage(id: String): Result<Boolean> = BanksalNativeBridge.syncByoStorage(id)
-    open fun deleteByoStorage(id: String): Result<Boolean> = BanksalNativeBridge.deleteByoStorage(id)
     open fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> = BanksalNativeBridge.setUploadPaused(taskId, paused)
     open fun cancelUpload(taskId: String): Result<Boolean> = BanksalNativeBridge.cancelUpload(taskId)
     open fun cancelUploadSession(taskId: String, savedUploadId: String = ""): Result<Boolean> = BanksalNativeBridge.cancelUploadSession(taskId, savedUploadId)

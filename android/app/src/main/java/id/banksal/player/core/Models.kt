@@ -35,6 +35,15 @@ fun normalizeTier(raw: String): String {
 }
 
 @Serializable
+data class ByoStorageSummary(
+    val id: String = "",
+    val label: String = "",
+    val bucket: String = "",
+    val prefix: String = "",
+    val status: String = "",
+)
+
+@Serializable
 data class VaultQuota(
     val tier: String = "free",
     @SerialName("tier_name") val tierName: String = "",
@@ -44,45 +53,7 @@ data class VaultQuota(
     @SerialName("quota_unlimited") val quotaUnlimited: Boolean = false,
     @SerialName("byo_enabled") val byoEnabled: Boolean = false,
     @SerialName("byo_active") val byoActive: Boolean = false,
-)
-
-@Serializable
-data class ByoStorageItem(
-    val id: String = "",
-    val label: String = "",
-    val provider: String = "r2",
-    val endpoint: String = "",
-    val bucket: String = "",
-    val region: String = "auto",
-    val prefix: String = "",
-    val status: String = "",
-    @SerialName("last_verified_at") val lastVerifiedAt: Long? = null,
-    @SerialName("created_at") val createdAt: Long = 0,
-    @SerialName("updated_at") val updatedAt: Long = 0,
-)
-
-@Serializable
-data class ByoStorageListPayload(
-    @SerialName("byo_active") val byoActive: Boolean = false,
-    val storages: List<ByoStorageItem> = emptyList(),
-)
-
-@Serializable
-data class ByoStoragePutBody(
-    val id: String = "",
-    val label: String = "",
-    val endpoint: String,
-    val bucket: String,
-    val region: String = "auto",
-    val prefix: String = "",
-    @SerialName("access_key") val accessKey: String,
-    @SerialName("secret_key") val secretKey: String,
-)
-
-@Serializable
-data class ByoStorageTestPayload(
-    val ok: Boolean = false,
-    val status: String = "",
+    @SerialName("byo_storages") val byoStorages: List<ByoStorageSummary> = emptyList(),
 )
 
 @Serializable

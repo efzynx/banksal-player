@@ -55,7 +55,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,7 +72,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -128,6 +126,26 @@ private fun visibilityShortLabel(visibility: String, str: BanksalStrings): Strin
     else -> str.vaultVisibilityPrivateShort
 }
 
+private fun webVaultUrl(serverUrl: String): String? {
+    val clean = serverUrl.trim().trimEnd('/')
+    if (clean.isEmpty()) return null
+    return try {
+        val uri = java.net.URI(clean)
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase() ?: return null
+        val portalOrigin = if (host == "api.banksal.my.id") {
+            "https://banksal.my.id"
+        } else {
+            val portPart = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://$host$portPart"
+        }
+        "$portalOrigin/app/vault"
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VaultScreen(
@@ -136,10 +154,6 @@ fun VaultScreen(
     onRefresh: () -> Unit,
     onPickVaultFiles: () -> Unit,
     onSelectUploadTarget: (String) -> Unit = {},
-    onSaveByoStorage: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
-    onTestByoStorage: (String) -> Unit = {},
-    onSyncByoStorage: (String) -> Unit = {},
-    onDeleteByoStorage: (String) -> Unit = {},
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
     onPauseUpload: (String) -> Unit = {},
@@ -162,20 +176,17 @@ fun VaultScreen(
     val tracks = state.vaultTracks
     val isOwner = state.profileUser?.role.equals("owner", ignoreCase = true)
     val isQuotaUnlimited = quota.quotaUnlimited || isOwner
-    val serverQuotaEmpty = !isQuotaUnlimited && quota.quotaBytes <= 0L
+    val serverQuotaEmpty = state.vaultQuotaLoaded && !isQuotaUnlimited && quota.quotaBytes <= 0L
     val quotaRatio = if (!isQuotaUnlimited && quota.quotaBytes > 0L) {
         (quota.usedBytes.toFloat() / quota.quotaBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val vaultWebUrl = remember(state.account?.serverUrl) {
+        webVaultUrl(state.account?.serverUrl.orEmpty())
+    }
 
     var section by remember { mutableStateOf("vault") } // "vault" | "byo"
     var sourceFilter by remember { mutableStateOf("all") } // "all" | "server" | "byo"
     var showByoGuide by remember { mutableStateOf(false) }
-    var byoLabel by remember { mutableStateOf("") }
-    var byoEndpoint by remember { mutableStateOf("") }
-    var byoBucket by remember { mutableStateOf("") }
-    var byoPrefix by remember { mutableStateOf("") }
-    var byoAccessKey by remember { mutableStateOf("") }
-    var byoSecretKey by remember { mutableStateOf("") }
 
     val serverCount = remember(tracks) { tracks.count { it.storageId.isNullOrBlank() } }
     val byoTrackCount = tracks.size - serverCount
@@ -200,13 +211,13 @@ fun VaultScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var editTrack by remember { mutableStateOf<PlayerTrack?>(null) }
 
-    LaunchedEffect(tracks) {
-        val validIds = tracks.mapTo(HashSet()) { it.id }
+    LaunchedEffect(visibleTracks) {
+        val validIds = visibleTracks.mapTo(HashSet()) { it.id }
         selectedIds = selectedIds.intersect(validIds)
     }
 
-    val selectedTracks = remember(tracks, selectedIds) { tracks.filter { it.id in selectedIds } }
-    val allSelected = tracks.isNotEmpty() && selectedIds.size == tracks.size
+    val selectedTracks = remember(visibleTracks, selectedIds) { visibleTracks.filter { it.id in selectedIds } }
+    val allSelected = visibleTracks.isNotEmpty() && selectedIds.size == visibleTracks.size
     val selectionMode = selectedIds.isNotEmpty()
 
     Box(
@@ -298,7 +309,7 @@ fun VaultScreen(
                         ) {
                             listOf(
                                 "vault" to (if (isEn) "Vault & Files" else "Vault & File"),
-                                "byo" to "BYO R2 (${state.byoStorages.size})",
+                                "byo" to "BYO R2 (${quota.byoStorages.size})",
                             ).forEach { (id, label) ->
                                 val active = section == id
                                 Surface(
@@ -331,7 +342,7 @@ fun VaultScreen(
                 }
 
                 if (section == "byo") {
-                    if (!state.byoActive) {
+                    if (state.vaultQuotaLoaded && !quota.byoActive) {
                         item(key = "byo_inactive_notice") {
                             BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                                 Text(
@@ -361,14 +372,14 @@ fun VaultScreen(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
-                                if (state.byoStorages.isEmpty()) {
+                                if (quota.byoStorages.isEmpty()) {
                                     Text(
-                                        text = if (isEn) "No BYO R2 buckets connected yet." else "Belum ada bucket BYO R2 terhubung.",
+                                        text = if (isEn) "No BYO R2 buckets connected yet. Add one in the Web Console." else "Belum ada bucket BYO R2 terhubung. Tambahkan lewat Web Console.",
                                         color = c.soft,
                                         fontSize = 12.sp,
                                     )
                                 } else {
-                                    state.byoStorages.forEach { st ->
+                                    quota.byoStorages.forEach { st ->
                                         val bTracks = tracks.filter { it.storageId == st.id }
                                         val bBytes = bTracks.sumOf { it.sizeBytes.coerceAtLeast(0L) }
                                         Column(
@@ -407,72 +418,22 @@ fun VaultScreen(
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                             }
-                                            Row(
-                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            Button(
+                                                onClick = {
+                                                    onSelectUploadTarget(st.id)
+                                                    section = "vault"
+                                                    onPickVaultFiles()
+                                                },
+                                                enabled = quota.byoActive && !state.vaultBulkBusy,
+                                                shape = RoundedCornerShape(999.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(34.dp),
                                             ) {
-                                                Button(
-                                                    onClick = {
-                                                        onSelectUploadTarget(st.id)
-                                                        section = "vault"
-                                                        onPickVaultFiles()
-                                                    },
-                                                    enabled = state.byoActive && !state.byoBusy,
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                    modifier = Modifier.height(32.dp),
-                                                ) {
-                                                    Text(
-                                                        text = if (isEn) "Upload here" else "Unggah",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                    )
-                                                }
-                                                Surface(
-                                                    onClick = { onTestByoStorage(st.id) },
-                                                    enabled = state.byoActive && !state.byoBusy,
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = c.lowest,
-                                                    border = BorderStroke(1.dp, c.borderSolid),
-                                                ) {
-                                                    Text(
-                                                        text = if (isEn) "Test" else "Uji",
-                                                        color = c.ink,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                                    )
-                                                }
-                                                Surface(
-                                                    onClick = { onSyncByoStorage(st.id) },
-                                                    enabled = state.byoActive && !state.byoBusy,
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = c.lowest,
-                                                    border = BorderStroke(1.dp, c.borderSolid),
-                                                ) {
-                                                    Text(
-                                                        text = if (isEn) "Index" else "Indeks",
-                                                        color = c.ink,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                                    )
-                                                }
-                                                Surface(
-                                                    onClick = { onDeleteByoStorage(st.id) },
-                                                    enabled = !state.byoBusy,
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = c.error.copy(alpha = 0.12f),
-                                                    border = BorderStroke(1.dp, c.error.copy(alpha = 0.35f)),
-                                                ) {
-                                                    Text(
-                                                        text = if (isEn) "Remove" else "Hapus",
-                                                        color = c.error,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                                    )
-                                                }
+                                                Text(
+                                                    text = if (isEn) "Upload here" else "Unggah ke sini",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
                                             }
                                         }
                                     }
@@ -481,23 +442,44 @@ fun VaultScreen(
                         }
                     }
 
-                    item(key = "byo_connect_form") {
+                    item(key = "byo_web_manage") {
                         BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Text(
+                                    text = if (isEn) "Manage Credentials in Web Console" else "Kelola Kredensial di Web Console",
+                                    color = c.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    text = if (isEn) {
+                                        "For security, adding, testing, indexing, or deleting BYO R2 credentials requires a browser session in the Web Console. Once connected, you can upload straight from Android."
+                                    } else {
+                                        "Demi keamanan, menambah, menguji, mengindeks, atau menghapus kredensial BYO R2 dilakukan melalui sesi browser di Web Console. Setelah tersambung, kamu bisa langsung unggah dari Android."
+                                    },
+                                    color = c.soft,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 ) {
-                                    Text(
-                                        text = if (isEn) "Connect R2 Bucket" else "Hubungkan Bucket R2",
-                                        color = c.ink,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                    )
+                                    if (vaultWebUrl != null) {
+                                        Button(
+                                            onClick = { uriHandler.openUri(vaultWebUrl) },
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isEn) "Open Web Console" else "Buka Web Console",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
                                     Surface(
                                         onClick = { showByoGuide = true },
                                         shape = RoundedCornerShape(999.dp),
@@ -505,105 +487,13 @@ fun VaultScreen(
                                         border = BorderStroke(1.dp, c.accentBorder),
                                     ) {
                                         Text(
-                                            text = if (isEn) "Guide" else "Panduan",
+                                            text = if (isEn) "Where to get keys?" else "Cara dapat kredensial?",
                                             color = c.accent,
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                         )
                                     }
-                                }
-                                OutlinedTextField(
-                                    value = byoLabel,
-                                    onValueChange = { byoLabel = it },
-                                    label = { Text("Label") },
-                                    singleLine = true,
-                                    enabled = state.byoActive && !state.byoBusy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = byoEndpoint,
-                                    onValueChange = { byoEndpoint = it },
-                                    label = { Text("Endpoint S3 R2 (HTTPS)") },
-                                    placeholder = { Text("https://<account_id>.r2.cloudflarestorage.com") },
-                                    supportingText = {
-                                        Text(
-                                            if (isEn) "From R2 → Bucket Settings (no bucket name at the end)."
-                                            else "Dari R2 → Settings bucket (tanpa nama bucket di belakang).",
-                                        )
-                                    },
-                                    singleLine = true,
-                                    enabled = state.byoActive && !state.byoBusy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
-                                        value = byoBucket,
-                                        onValueChange = { byoBucket = it },
-                                        label = { Text(if (isEn) "Bucket" else "Nama bucket") },
-                                        singleLine = true,
-                                        enabled = state.byoActive && !state.byoBusy,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedTextField(
-                                        value = byoPrefix,
-                                        onValueChange = { byoPrefix = it },
-                                        label = { Text("Prefix") },
-                                        singleLine = true,
-                                        enabled = state.byoActive && !state.byoBusy,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = byoAccessKey,
-                                    onValueChange = { byoAccessKey = it },
-                                    label = { Text("Access Key ID") },
-                                    supportingText = {
-                                        Text("R2 → Manage R2 API Tokens → Create API Token (Object Read & Write).")
-                                    },
-                                    singleLine = true,
-                                    enabled = state.byoActive && !state.byoBusy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = byoSecretKey,
-                                    onValueChange = { byoSecretKey = it },
-                                    label = { Text("Secret Access Key") },
-                                    supportingText = {
-                                        Text(
-                                            if (isEn) "Shown once after creation (not REST Token value)."
-                                            else "Muncul sekali saat token dibuat (bukan nilai REST Token).",
-                                        )
-                                    },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    enabled = state.byoActive && !state.byoBusy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Button(
-                                    onClick = {
-                                        onSaveByoStorage(byoLabel, byoEndpoint, byoBucket, byoPrefix, byoAccessKey, byoSecretKey)
-                                        byoLabel = ""
-                                        byoEndpoint = ""
-                                        byoBucket = ""
-                                        byoPrefix = ""
-                                        byoAccessKey = ""
-                                        byoSecretKey = ""
-                                    },
-                                    enabled = state.byoActive && !state.byoBusy && byoEndpoint.isNotBlank() && byoBucket.isNotBlank() && byoAccessKey.isNotBlank() && byoSecretKey.isNotBlank(),
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = if (state.byoBusy) {
-                                            if (isEn) "Saving..." else "Menyimpan..."
-                                        } else if (isEn) {
-                                            "Save BYO R2 Connection"
-                                        } else {
-                                            "Simpan Koneksi BYO R2"
-                                        },
-                                        fontWeight = FontWeight.Bold,
-                                    )
                                 }
                             }
                         }
@@ -629,7 +519,7 @@ fun VaultScreen(
                                 ratio = if (isQuotaUnlimited) 0f else quotaRatio,
                                 fillColor = c.vault,
                             )
-                            if (state.byoActive && state.byoStorages.isNotEmpty()) {
+                            if (quota.byoActive && quota.byoStorages.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -655,7 +545,7 @@ fun VaultScreen(
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                         )
                                     }
-                                    state.byoStorages.forEach { st ->
+                                    quota.byoStorages.forEach { st ->
                                         val selected = state.vaultUploadTargetId == st.id
                                         Surface(
                                             onClick = { onSelectUploadTarget(st.id) },
@@ -676,6 +566,7 @@ fun VaultScreen(
                                 }
                             }
                             if (serverQuotaEmpty && state.vaultUploadTargetId.isEmpty()) {
+                                val hasVerifiedByo = quota.byoStorages.any { it.status == "verified" }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -687,9 +578,17 @@ fun VaultScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = if (state.byoActive) {
-                                            if (isEn) "Server quota is 0 B. Use BYO R2 to upload."
-                                            else "Kuota server 0 B. Gunakan BYO R2 untuk mengunggah."
+                                        text = if (quota.byoActive) {
+                                            if (hasVerifiedByo) {
+                                                if (isEn) "Server quota is 0 B. Choose a BYO R2 bucket to upload."
+                                                else "Kuota server 0 B. Pilih bucket BYO R2 untuk mengunggah."
+                                            } else if (quota.byoStorages.isNotEmpty()) {
+                                                if (isEn) "Server quota is 0 B. Verify your BYO R2 bucket in Web Console."
+                                                else "Kuota server 0 B. Verifikasi bucket BYO R2 di Web Console."
+                                            } else {
+                                                if (isEn) "Server quota is 0 B. Connect BYO R2 in Web Console."
+                                                else "Kuota server 0 B. Hubungkan BYO R2 di Web Console."
+                                            }
                                         } else {
                                             if (isEn) "Server quota is 0 B. Upgrade plan to upload."
                                             else "Kuota server 0 B. Upgrade paket untuk mengunggah."
@@ -698,7 +597,7 @@ fun VaultScreen(
                                         fontSize = 11.sp,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (state.byoActive) {
+                                    if (quota.byoActive) {
                                         TextButton(onClick = { section = "byo" }) {
                                             Text(if (isEn) "Open BYO" else "Buka BYO", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
@@ -1070,7 +969,7 @@ fun VaultScreen(
                     } else {
                         IconButton(
                             onClick = {
-                                selectedIds = if (allSelected) emptySet() else tracks.mapTo(HashSet()) { it.id }
+                                selectedIds = if (allSelected) emptySet() else visibleTracks.mapTo(HashSet()) { it.id }
                             },
                             modifier = Modifier.size(40.dp),
                         ) {
@@ -1263,9 +1162,9 @@ fun VaultScreen(
                     )
                     Text(
                         text = if (isEn) {
-                            "4. Save, tap Test, then tap Upload or Index for existing files."
+                            "4. Open the Web Console to save, verify (Test), and index existing files. Once connected, you can upload straight from Android."
                         } else {
-                            "4. Simpan, tekan Uji, lalu tekan Unggah atau Indeks untuk file yang sudah ada."
+                            "4. Buka Web Console untuk menyimpan, menguji (Uji Koneksi), dan mengindeks file yang sudah ada. Setelah tersambung, kamu bisa langsung unggah dari Android."
                         },
                         color = c.soft,
                         fontSize = 12.5.sp,

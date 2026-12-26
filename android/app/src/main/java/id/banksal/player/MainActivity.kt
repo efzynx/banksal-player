@@ -1228,10 +1228,6 @@ private fun BanksalRootApp(
                     )
                 },
                 onSelectUploadTarget = vm::setVaultUploadTarget,
-                onSaveByoStorage = vm::saveByoStorage,
-                onTestByoStorage = vm::testByoStorage,
-                onSyncByoStorage = vm::syncByoStorage,
-                onDeleteByoStorage = vm::deleteByoStorage,
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
                 onPauseUpload = vm::pauseUploadTask,

@@ -16,6 +16,7 @@ use crate::i18n::tr;
 use crate::icons::icon;
 use crate::state::{format_bytes, format_ms, ActiveInput, BanksalApp};
 use crate::theme::{font_mono, Palette};
+use crate::views::profile::web_vault_url;
 
 const PER_PAGE: usize = 25;
 
@@ -152,7 +153,7 @@ pub fn render_vault(
                     .child(
                         neu_pill(
                             "vault-sec-byo",
-                            format!("BYO R2 ({})", app.byo_storages.len()),
+                            format!("BYO R2 ({})", app.vault_quota.byo_storages.len()),
                             in_byo,
                             p,
                             neu,
@@ -188,7 +189,8 @@ pub fn render_vault(
     // ─── Top Card: Storage Quota + 2-Column Upload Dropzone (1:1 Image 14) ───
     let target_id_now = app.vault_upload_target_id.clone();
     let target_label_now = app.upload_target_label(&target_id_now);
-    let server_quota_empty = !is_unlimited && app.vault_quota.quota_bytes <= 0;
+    let server_quota_empty =
+        app.vault_quota_loaded && !is_unlimited && app.vault_quota.quota_bytes <= 0;
     let mut top_card = surface_card(p, neu)
         .flex_shrink_0()
         .p(px(20.0))
@@ -255,58 +257,66 @@ pub fn render_vault(
                     format!("{quota_pct}%")
                 }),
         )
-        .when(app.byo_active && !app.byo_storages.is_empty(), |el| {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.soft)
-                        .child(if en { "Upload target:" } else { "Tujuan unggah:" }),
-                )
-                .child(
-                    neu_pill(
-                        "vtgt-server",
-                        if en { "Server Vault" } else { "Vault Server" },
-                        target_id_now.is_empty(),
-                        p,
-                        neu,
+        .when(
+            app.vault_quota.byo_active && !app.vault_quota.byo_storages.is_empty(),
+            |el| {
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.soft)
+                            .child(if en { "Upload target:" } else { "Tujuan unggah:" }),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.vault_upload_target_id.clear();
-                        this.vault_upload_target_touched = true;
-                        cx.notify();
-                    })),
-                );
-            for st in &app.byo_storages {
-                let sid = st.id.clone();
-                let st_name = if st.label.trim().is_empty() {
-                    st.bucket.clone()
-                } else {
-                    st.label.clone()
-                };
-                row = row.child(
-                    neu_pill(
-                        SharedString::from(format!("vtgt-byo-{}", sid)),
-                        format!("BYO · {st_name}"),
-                        target_id_now == sid,
-                        p,
-                        neu,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.vault_upload_target_id = sid.clone();
-                        this.vault_upload_target_touched = true;
-                        cx.notify();
-                    })),
-                );
-            }
-            el.child(row)
-        })
+                    .child(
+                        neu_pill(
+                            "vtgt-server",
+                            if en { "Server Vault" } else { "Vault Server" },
+                            target_id_now.is_empty(),
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.vault_upload_target_id.clear();
+                            this.vault_upload_target_touched = true;
+                            cx.notify();
+                        })),
+                    );
+                for st in &app.vault_quota.byo_storages {
+                    let sid = st.id.clone();
+                    let st_name = if st.label.trim().is_empty() {
+                        st.bucket.clone()
+                    } else {
+                        st.label.clone()
+                    };
+                    row = row.child(
+                        neu_pill(
+                            SharedString::from(format!("vtgt-byo-{}", sid)),
+                            format!("BYO · {st_name}"),
+                            target_id_now == sid,
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.vault_upload_target_id = sid.clone();
+                            this.vault_upload_target_touched = true;
+                            cx.notify();
+                        })),
+                    );
+                }
+                el.child(row)
+            },
+        )
         .when(server_quota_empty && target_id_now.is_empty(), |el| {
+            let has_verified_byo = app
+                .vault_quota
+                .byo_storages
+                .iter()
+                .any(|s| s.status == "verified");
             el.child(
                 div()
                     .w_full()
@@ -326,11 +336,23 @@ pub fn render_vault(
                             .min_w_0()
                             .text_size(px(11.5))
                             .text_color(p.ink)
-                            .child(if app.byo_active {
-                                if en {
-                                    "Server Vault quota is 0 B. Choose a BYO R2 bucket or open the BYO R2 tab to upload."
+                            .child(if app.vault_quota.byo_active {
+                                if has_verified_byo {
+                                    if en {
+                                        "Server Vault quota is 0 B. Choose a BYO R2 bucket or open the BYO R2 tab to upload."
+                                    } else {
+                                        "Kuota Vault server 0 B. Pilih bucket BYO R2 atau buka tab BYO R2 untuk mengunggah."
+                                    }
+                                } else if !app.vault_quota.byo_storages.is_empty() {
+                                    if en {
+                                        "Server Vault quota is 0 B. Verify your BYO R2 bucket in the Web Console before uploading."
+                                    } else {
+                                        "Kuota Vault server 0 B. Verifikasi bucket BYO R2 di Web Console sebelum mengunggah."
+                                    }
+                                } else if en {
+                                    "Server Vault quota is 0 B. Connect a BYO R2 bucket in the Web Console to start uploading."
                                 } else {
-                                    "Kuota Vault server 0 B. Pilih bucket BYO R2 atau buka tab BYO R2 untuk mengunggah."
+                                    "Kuota Vault server 0 B. Hubungkan bucket BYO R2 di Web Console untuk mulai mengunggah."
                                 }
                             } else if en {
                                 "Server Vault quota is 0 B. Upgrade your plan to add Vault quota or enable BYO R2."
@@ -338,7 +360,7 @@ pub fn render_vault(
                                 "Kuota Vault server 0 B. Upgrade paket untuk menambah kuota atau mengaktifkan BYO R2."
                             }),
                     )
-                    .when(app.byo_active, |row| {
+                    .when(app.vault_quota.byo_active, |row| {
                         row.child(
                             secondary_btn(
                                 "vault-open-byo-btn",
@@ -865,9 +887,12 @@ pub fn render_vault(
                                 neu,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.vault_source_filter = "all".into();
-                                this.vault_page = 0;
-                                cx.notify();
+                                if this.vault_source_filter != "all" {
+                                    this.vault_source_filter = "all".into();
+                                    this.vault_selected.clear();
+                                    this.vault_page = 0;
+                                    cx.notify();
+                                }
                             })),
                         )
                         .child(
@@ -879,9 +904,12 @@ pub fn render_vault(
                                 neu,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.vault_source_filter = "server".into();
-                                this.vault_page = 0;
-                                cx.notify();
+                                if this.vault_source_filter != "server" {
+                                    this.vault_source_filter = "server".into();
+                                    this.vault_selected.clear();
+                                    this.vault_page = 0;
+                                    cx.notify();
+                                }
                             })),
                         )
                         .child(
@@ -893,9 +921,12 @@ pub fn render_vault(
                                 neu,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.vault_source_filter = "byo".into();
-                                this.vault_page = 0;
-                                cx.notify();
+                                if this.vault_source_filter != "byo" {
+                                    this.vault_source_filter = "byo".into();
+                                    this.vault_selected.clear();
+                                    this.vault_page = 0;
+                                    cx.notify();
+                                }
                             })),
                         ),
                 )
@@ -1651,9 +1682,10 @@ fn render_byo_section(
     cx: &mut Context<BanksalApp>,
 ) -> Div {
     let wide = app.content_width() >= 980.0;
+    let vault_web_url = web_vault_url(&app.server_url);
     let mut wrap = div().w_full().flex().flex_col().gap(px(14.0));
 
-    if !app.byo_active {
+    if app.vault_quota_loaded && !app.vault_quota.byo_active {
         wrap = wrap.child(
             div()
                 .w_full()
@@ -1665,9 +1697,9 @@ fn render_byo_section(
                 .text_size(px(12.0))
                 .text_color(p.ink)
                 .child(if en {
-                    "BYO R2 is not enabled on this account yet. Ask an admin or upgrade to a BYO plan to connect your bucket."
+                    "BYO R2 is not enabled on this account yet. Ask an admin or upgrade to a BYO plan."
                 } else {
-                    "Fitur BYO R2 belum aktif pada akun ini. Hubungi admin atau pilih paket BYO untuk menghubungkan bucket."
+                    "Fitur BYO R2 belum aktif pada akun ini. Hubungi admin atau pilih paket BYO."
                 }),
         );
     }
@@ -1695,30 +1727,27 @@ fn render_byo_section(
                 .text_size(px(12.0))
                 .text_color(p.soft)
                 .child(if en {
-                    "Credentials are encrypted with AES-256-GCM. Audio streams directly from your own Cloudflare R2 bucket."
+                    "Pick a connected bucket below to upload directly from Desktop without using server quota."
                 } else {
-                    "Kredensial dienkripsi AES-256-GCM. Audio di-stream langsung dari bucket Cloudflare R2 milikmu."
+                    "Pilih bucket tersambung di bawah untuk mengunggah langsung dari Desktop tanpa memakan kuota server."
                 }),
         );
 
-    if app.byo_storages.is_empty() {
+    if app.vault_quota.byo_storages.is_empty() {
         left_card = left_card.child(
             div()
                 .text_size(px(12.5))
                 .text_color(p.soft)
                 .child(if en {
-                    "No BYO R2 buckets connected yet."
+                    "No BYO R2 buckets connected yet. Add one in the Web Console."
                 } else {
-                    "Belum ada bucket BYO R2 terhubung."
+                    "Belum ada bucket BYO R2 terhubung. Tambahkan lewat Web Console."
                 }),
         );
     } else {
-        for st in app.byo_storages.clone() {
+        for st in app.vault_quota.byo_storages.clone() {
             let sid = st.id.clone();
             let sid_up = sid.clone();
-            let sid_test = sid.clone();
-            let sid_sync = sid.clone();
-            let sid_del = sid.clone();
             let count = app
                 .vault_tracks
                 .iter()
@@ -1778,14 +1807,6 @@ fn render_byo_section(
                                                 if en { "tracks" } else { "file" },
                                                 format_bytes(bytes)
                                             )),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(font_mono())
-                                            .text_size(px(10.5))
-                                            .text_color(p.placeholder)
-                                            .truncate()
-                                            .child(st.endpoint.clone()),
                                     ),
                             )
                             .child(badge_pill(
@@ -1795,118 +1816,98 @@ fn render_byo_section(
                             )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                primary_btn(
-                                    SharedString::from(format!("byo-up-{sid}")),
-                                    if en { "Upload here" } else { "Unggah ke sini" },
-                                    p,
-                                    neu,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.byo_active {
-                                        return;
+                        primary_btn(
+                            SharedString::from(format!("byo-up-{sid}")),
+                            if en { "Upload here" } else { "Unggah ke sini" },
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.vault_quota.byo_active {
+                                return;
+                            }
+                            let target_id = sid_up.clone();
+                            this.vault_upload_target_id = target_id.clone();
+                            this.vault_upload_target_touched = true;
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: true,
+                                prompt: Some(
+                                    if this.is_english() {
+                                        "Select audio files to upload to BYO R2"
+                                    } else {
+                                        "Pilih berkas audio untuk diunggah ke BYO R2"
                                     }
-                                    let target_id = sid_up.clone();
-                                    this.vault_upload_target_id = target_id.clone();
-                                    this.vault_upload_target_touched = true;
-                                    let rx = cx.prompt_for_paths(PathPromptOptions {
-                                        files: true,
-                                        directories: false,
-                                        multiple: true,
-                                        prompt: Some(
-                                            if this.is_english() {
-                                                "Select audio files to upload to BYO R2"
-                                            } else {
-                                                "Pilih berkas audio untuk diunggah ke BYO R2"
-                                            }
-                                            .into(),
-                                        ),
+                                    .into(),
+                                ),
+                            });
+                            cx.spawn(async move |weak, cx| {
+                                if let Ok(Ok(Some(paths))) = rx.await {
+                                    let _ = weak.update(cx, |app, cx| {
+                                        app.vault_section = "vault".into();
+                                        app.upload_vault_files_to(paths, target_id);
+                                        cx.notify();
                                     });
-                                    cx.spawn(async move |weak, cx| {
-                                        if let Ok(Ok(Some(paths))) = rx.await {
-                                            let _ = weak.update(cx, |app, cx| {
-                                                app.vault_section = "vault".into();
-                                                app.upload_vault_files_to(paths, target_id);
-                                                cx.notify();
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                })),
-                            )
-                            .child(
-                                secondary_btn(
-                                    SharedString::from(format!("byo-test-{sid}")),
-                                    if en { "Test" } else { "Uji" },
-                                    false,
-                                    p,
-                                    neu,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.test_byo_storage(sid_test.clone());
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                secondary_btn(
-                                    SharedString::from(format!("byo-sync-{sid}")),
-                                    if en { "Index bucket" } else { "Indeks bucket" },
-                                    false,
-                                    p,
-                                    neu,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sync_byo_storage(sid_sync.clone());
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                danger_btn(
-                                    SharedString::from(format!("byo-del-{sid}")),
-                                    if en { "Remove" } else { "Hapus" },
-                                    p,
-                                    neu,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_byo_storage(sid_del.clone());
-                                    cx.notify();
-                                })),
-                            ),
+                                }
+                            })
+                            .detach();
+                        })),
                     ),
             );
         }
     }
 
     let right_card = surface_card(p, neu)
-        .when(wide, |el| el.w(px(420.0)).flex_shrink_0())
+        .when(wide, |el| el.w(px(390.0)).flex_shrink_0())
         .when(!wide, |el| el.w_full())
         .p(px(20.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(12.0))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.ink)
+                .child(if en {
+                    "Manage Credentials in Web Console"
+                } else {
+                    "Kelola Kredensial di Web Console"
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.soft)
+                .child(if en {
+                    "For security, adding, testing, indexing, or deleting BYO R2 credentials requires a browser cookie session in the Web Console. Once connected, you can upload directly from Desktop."
+                } else {
+                    "Demi keamanan, menambah, menguji, mengindeks, atau menghapus kredensial BYO R2 dilakukan melalui sesi browser di Web Console. Setelah tersambung, kamu bisa langsung unggah dari Desktop."
+                }),
+        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
-                .items_center()
-                .justify_between()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.ink)
-                        .child(if en {
-                            "Connect R2 Bucket"
-                        } else {
-                            "Hubungkan Bucket R2"
-                        }),
-                )
+                .when_some(vault_web_url, |row, url| {
+                    row.child(
+                        primary_btn(
+                            "byo-open-web-console",
+                            if en {
+                                "Open Web Console"
+                            } else {
+                                "Buka Web Console"
+                            },
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.open_url(&url);
+                        })),
+                    )
+                })
                 .child(
                     secondary_btn(
                         "byo-guide-open",
@@ -1924,198 +1925,6 @@ fn render_byo_section(
                         cx.notify();
                     })),
                 ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.soft)
-                        .child("Label"),
-                )
-                .child(text_input_box(
-                    app,
-                    "byo-label-in",
-                    ActiveInput::ByoLabel,
-                    if en { "e.g. My Lossless R2" } else { "Mis. R2 Lossless Pribadi" },
-                    false,
-                    p,
-                    neu,
-                    cx,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.soft)
-                        .child("Endpoint S3 R2 (HTTPS)"),
-                )
-                .child(text_input_box(
-                    app,
-                    "byo-endpoint-in",
-                    ActiveInput::ByoEndpoint,
-                    "https://<account_id>.r2.cloudflarestorage.com",
-                    false,
-                    p,
-                    neu,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(p.placeholder)
-                        .child(if en {
-                            "From R2 → Bucket Settings (without bucket name at the end)."
-                        } else {
-                            "Dari R2 → Settings bucket (tanpa nama bucket di belakang)."
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .grid()
-                .grid_cols(2)
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.soft)
-                                .child(if en { "Bucket name" } else { "Nama bucket" }),
-                        )
-                        .child(text_input_box(
-                            app,
-                            "byo-bucket-in",
-                            ActiveInput::ByoBucket,
-                            "music-flac",
-                            false,
-                            p,
-                            neu,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.soft)
-                                .child(if en { "Prefix (optional)" } else { "Prefix (opsional)" }),
-                        )
-                        .child(text_input_box(
-                            app,
-                            "byo-prefix-in",
-                            ActiveInput::ByoPrefix,
-                            "FLAC",
-                            false,
-                            p,
-                            neu,
-                            cx,
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.soft)
-                        .child("Access Key ID"),
-                )
-                .child(text_input_box(
-                    app,
-                    "byo-ak-in",
-                    ActiveInput::ByoAccessKey,
-                    "Access Key ID",
-                    false,
-                    p,
-                    neu,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(p.placeholder)
-                        .child(if en {
-                            "R2 → Manage R2 API Tokens → Create API Token (Object Read & Write)."
-                        } else {
-                            "R2 → Manage R2 API Tokens → Create API Token (Object Read & Write)."
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.soft)
-                        .child("Secret Access Key"),
-                )
-                .child(text_input_box(
-                    app,
-                    "byo-sk-in",
-                    ActiveInput::ByoSecretKey,
-                    "Secret Access Key",
-                    true,
-                    p,
-                    neu,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(p.placeholder)
-                        .child(if en {
-                            "Shown once right after creating the token (not the REST Token value)."
-                        } else {
-                            "Muncul sekali saat token dibuat (bukan nilai REST API Token biasa)."
-                        }),
-                ),
-        )
-        .child(
-            primary_btn(
-                "byo-save-btn",
-                if app.byo_busy {
-                    if en { "Saving..." } else { "Menyimpan..." }
-                } else if en {
-                    "Save BYO R2 Connection"
-                } else {
-                    "Simpan Koneksi BYO R2"
-                },
-                p,
-                neu,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.save_byo_storage();
-                cx.notify();
-            })),
         );
 
     wrap = wrap.child(

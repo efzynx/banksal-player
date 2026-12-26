@@ -15,7 +15,6 @@ import androidx.lifecycle.viewModelScope
 import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
-import id.banksal.player.core.ByoStorageItem
 import id.banksal.player.core.AutoSyncPrefs
 import id.banksal.player.core.BanksalBridge
 import id.banksal.player.core.computeAutoSyncPlan
@@ -160,9 +159,7 @@ data class MainUiState(
     val vaultTracks: List<PlayerTrack> = emptyList(),
     val vaultTracksLoading: Boolean = false,
     val vaultBulkBusy: Boolean = false,
-    val byoActive: Boolean = false,
-    val byoStorages: List<ByoStorageItem> = emptyList(),
-    val byoBusy: Boolean = false,
+    val vaultQuotaLoaded: Boolean = false,
     val vaultUploadTargetId: String = "",
     val vaultUploadTargetTouched: Boolean = false,
 

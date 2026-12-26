@@ -13,8 +13,7 @@ use url::Url;
 
 use crate::models::{
     AlbumDetailResponse, AlbumsPage,
-    ApiErrorBody, ArtistsPage, BYOStorage, BYOStorageListResponse, BYOStoragePutBody,
-    BYOStorageSaveResponse, BYOStorageTestResponse, BillingChannelsResponse, BillingCheckoutInput,
+    ApiErrorBody, ArtistsPage, BillingChannelsResponse, BillingCheckoutInput,
     BillingConfirmInput, BillingOrder, BillingOrderResponse, BillingOrdersResponse,
     BillingPlansResponse, BillingSubscriptionResponse, EmailRequestResponse,
     FavoritesResponse, HistoryResponse,
@@ -1071,62 +1070,6 @@ impl BanksalClient {
         let url = self.endpoint("/api/v1/me/vault/quota")?;
         self.send_json::<VaultQuota, ()>(Method::GET, url, None)
             .await
-    }
-
-    pub async fn list_byo_storages(&self) -> Result<BYOStorageListResponse, ApiError> {
-        let url = self.endpoint("/api/v1/me/byo-storage")?;
-        self.send_json::<BYOStorageListResponse, ()>(Method::GET, url, None)
-            .await
-    }
-
-    pub async fn put_byo_storage(&self, body: &BYOStoragePutBody) -> Result<BYOStorage, ApiError> {
-        let url = self.endpoint("/api/v1/me/byo-storage")?;
-        let resp: BYOStorageSaveResponse = self.send_json(Method::PUT, url, Some(body)).await?;
-        Ok(resp.storage)
-    }
-
-    pub async fn test_byo_storage(&self, id: &str) -> Result<BYOStorageTestResponse, ApiError> {
-        let mut url = self.base_url.clone();
-        {
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-            segs.extend(["api", "v1", "me", "byo-storage", id, "test"]);
-        }
-        self.send_json::<BYOStorageTestResponse, ()>(Method::POST, url, None)
-            .await
-    }
-
-    pub async fn sync_byo_storage(&self, id: &str) -> Result<(), ApiError> {
-        let mut url = self.base_url.clone();
-        {
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-            segs.extend(["api", "v1", "me", "byo-storage", id, "sync"]);
-        }
-        let resp = self.send_raw::<()>(Method::POST, url, None).await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(parse_http_error(resp, status).await);
-        }
-        Ok(())
-    }
-
-    pub async fn delete_byo_storage(&self, id: &str) -> Result<(), ApiError> {
-        let mut url = self.base_url.clone();
-        {
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
-            segs.extend(["api", "v1", "me", "byo-storage", id]);
-        }
-        let resp = self.send_raw::<()>(Method::DELETE, url, None).await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(parse_http_error(resp, status).await);
-        }
-        Ok(())
     }
 
     /// Menghapus satu atau beberapa lagu Personal Vault (`POST /api/v1/me/vault/delete`).
