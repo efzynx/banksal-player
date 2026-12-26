@@ -41,8 +41,8 @@ data class ByoStorageSummary(
     val bucket: String = "",
     val prefix: String = "",
     val status: String = "",
-    @SerialName("used_bytes") val usedBytes: Long = 0,
-    @SerialName("track_count") val trackCount: Long = 0,
+    @SerialName("used_bytes") val usedBytes: Long? = null,
+    @SerialName("track_count") val trackCount: Long? = null,
 )
 
 @Serializable

@@ -199,6 +199,22 @@ pub fn render_vault(
     };
     let server_quota_empty =
         app.vault_quota_loaded && !is_unlimited && app.vault_quota.quota_bytes <= 0;
+    let selected_byo_usage = selected_byo.map(|st| {
+        let count = st.track_count.unwrap_or_else(|| {
+            app.vault_tracks
+                .iter()
+                .filter(|t| t.storage_id.as_deref() == Some(st.id.as_str()))
+                .count() as u64
+        });
+        let bytes = st.used_bytes.unwrap_or_else(|| {
+            app.vault_tracks
+                .iter()
+                .filter(|t| t.storage_id.as_deref() == Some(st.id.as_str()))
+                .map(|t| t.size_bytes.max(0) as u64)
+                .sum()
+        });
+        (count, bytes as i64)
+    });
     let mut top_card = surface_card(p, neu)
         .flex_shrink_0()
         .p(px(20.0))
@@ -244,10 +260,10 @@ pub fn render_vault(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.vault)
-                        .child(if let Some(st) = selected_byo {
+                        .child(if let Some((_, bytes)) = selected_byo_usage {
                             format!(
                                 "{} · {}",
-                                format_bytes(st.used_bytes as i64),
+                                format_bytes(bytes),
                                 if en {
                                     "No server quota"
                                 } else {
@@ -274,10 +290,9 @@ pub fn render_vault(
                 .justify_between()
                 .text_size(px(11.5))
                 .text_color(p.soft)
-                .child(if let Some(st) = selected_byo {
+                .child(if let Some((count, _)) = selected_byo_usage {
                     format!(
-                        "{} {} · {} {} ({})",
-                        st.track_count,
+                        "{count} {} · {} {} ({})",
                         if en { "tracks in bucket" } else { "file di bucket ini" },
                         server_count,
                         if en { "server tracks" } else { "file server" },
@@ -1815,8 +1830,19 @@ fn render_byo_section(
         for st in app.vault_quota.byo_storages.clone() {
             let sid = st.id.clone();
             let sid_up = sid.clone();
-            let count = st.track_count;
-            let bytes = st.used_bytes as i64;
+            let count = st.track_count.unwrap_or_else(|| {
+                app.vault_tracks
+                    .iter()
+                    .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
+                    .count() as u64
+            });
+            let bytes = st.used_bytes.unwrap_or_else(|| {
+                app.vault_tracks
+                    .iter()
+                    .filter(|t| t.storage_id.as_deref() == Some(sid.as_str()))
+                    .map(|t| t.size_bytes.max(0) as u64)
+                    .sum()
+            }) as i64;
             let verified = st.status == "verified";
             left_card = left_card.child(
                 recessed_box(p, neu)

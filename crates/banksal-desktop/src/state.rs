@@ -3931,8 +3931,9 @@ impl BanksalApp {
             });
             return;
         }
-        self.upload_queue.remove(pos);
-        self.upload_vault_files_to(vec![path], storage_id);
+        if self.start_vault_upload_batch(vec![path], storage_id, false) {
+            self.upload_queue.retain(|u| u.id != item_id);
+        }
     }
 
     pub fn cancel_current_upload(&mut self) {
@@ -4139,11 +4140,20 @@ impl BanksalApp {
     }
 
     pub fn upload_vault_files_to(&mut self, paths: Vec<PathBuf>, storage_id: String) {
+        let _ = self.start_vault_upload_batch(paths, storage_id, true);
+    }
+
+    fn start_vault_upload_batch(
+        &mut self,
+        paths: Vec<PathBuf>,
+        storage_id: String,
+        clear_finished: bool,
+    ) -> bool {
         let Some(cli) = self.client.clone() else {
-            return;
+            return false;
         };
         if paths.is_empty() {
-            return;
+            return false;
         }
         let en = self.is_english();
         let target_sid = storage_id.trim().to_string();
@@ -4163,7 +4173,7 @@ impl BanksalApp {
             } else {
                 "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
             });
-            return;
+            return false;
         }
         if !target_sid.is_empty() && self.vault_quota_loaded && !self.vault_quota.byo_active {
             self.show_toast(if en {
@@ -4171,7 +4181,7 @@ impl BanksalApp {
             } else {
                 "Fitur BYO R2 belum aktif pada akun ini."
             });
-            return;
+            return false;
         }
         if self.upload_progress.is_some() {
             self.show_toast(if en {
@@ -4179,7 +4189,7 @@ impl BanksalApp {
             } else {
                 "Unggahan sedang berlangsung. Batalkan dulu atau tunggu selesai."
             });
-            return;
+            return false;
         }
 
         let target_label = self.upload_target_label(&target_sid);
@@ -4197,8 +4207,10 @@ impl BanksalApp {
         let abort_slot = self.upload_active_abort.clone();
 
         let total_files = paths.len();
-        self.upload_queue
-            .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
+        if clear_finished {
+            self.upload_queue
+                .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
+        }
         self.upload_paused_all = false;
         struct UploadJobSpec {
             id: u64,
@@ -4550,6 +4562,7 @@ impl BanksalApp {
                 }));
             }
         });
+        true
     }
 
     pub fn set_vault_visibility(&mut self, ids: Vec<String>, visibility: &str) {

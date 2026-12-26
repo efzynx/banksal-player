@@ -380,6 +380,9 @@ fun VaultScreen(
                                     )
                                 } else {
                                     quota.byoStorages.forEach { st ->
+                                        val localTracks = tracks.filter { it.storageId == st.id }
+                                        val bCount = st.trackCount ?: localTracks.size.toLong()
+                                        val bBytes = st.usedBytes ?: localTracks.sumOf { it.sizeBytes.coerceAtLeast(0L) }
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -404,7 +407,7 @@ fun VaultScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
-                                                        text = "${st.bucket}${if (st.prefix.isNotBlank()) " / ${st.prefix}" else ""} · ${st.trackCount} ${if (isEn) "tracks" else "file"} · ${formatBytesPrecise(st.usedBytes)}",
+                                                        text = "${st.bucket}${if (st.prefix.isNotBlank()) " / ${st.prefix}" else ""} · $bCount ${if (isEn) "tracks" else "file"} · ${formatBytesPrecise(bBytes)}",
                                                         color = c.soft,
                                                         fontSize = 11.sp,
                                                     )
@@ -509,6 +512,9 @@ fun VaultScreen(
                                 .takeIf { it.isNotEmpty() }
                                 ?.let { id -> quota.byoStorages.find { it.id == id } }
                             if (selectedByo != null) {
+                                val localSelectedTracks = tracks.filter { it.storageId == selectedByo.id }
+                                val selCount = selectedByo.trackCount ?: localSelectedTracks.size.toLong()
+                                val selBytes = selectedByo.usedBytes ?: localSelectedTracks.sumOf { it.sizeBytes.coerceAtLeast(0L) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -524,7 +530,7 @@ fun VaultScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "${formatBytesPrecise(selectedByo.usedBytes)} · ${selectedByo.trackCount} ${if (isEn) "tracks" else "file"}",
+                                        text = "${formatBytesPrecise(selBytes)} · $selCount ${if (isEn) "tracks" else "file"}",
                                         color = c.vault,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,

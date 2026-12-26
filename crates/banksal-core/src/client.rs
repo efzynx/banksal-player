@@ -455,6 +455,7 @@ pub struct BanksalClient {
     base_url: Url,
     http: Client,
     download_http: Client,
+    upload_http: Client,
     auth: Arc<RwLock<AuthState>>,
 }
 
@@ -467,19 +468,28 @@ impl BanksalClient {
             return Err(ApiError::InvalidUrl("harus http:// atau https://".into()));
         }
 
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+
         let http = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
             .user_agent("BANKSAL-Player/0.2")
             .build()?;
 
-        // Klien khusus unduhan file besar (Hi-Res FLAC): tanpa batas total timeout,
-        // hanya connect_timeout + read_timeout per chunk agar unduhan besar tidak terputus.
+        // Keep offline download read timeout short so stalled connections retry quickly.
         let download_http = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(15))
-            // Allow slow chunk uploads and server-side R2 complete/indexing on large FLACs.
+            .read_timeout(Duration::from_secs(60))
+            .tcp_keepalive(Duration::from_secs(20))
+            .user_agent("BANKSAL-Player/0.2")
+            .build()?;
+
+        // Separate upload client gives slow chunk PUTs and server-side R2 complete calls 180s.
+        let upload_http = Client::builder()
+            .cookie_provider(jar)
+            .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
             .user_agent("BANKSAL-Player/0.2")
@@ -489,6 +499,7 @@ impl BanksalClient {
             base_url: parsed,
             http,
             download_http,
+            upload_http,
             auth: Arc::new(RwLock::new(AuthState {
                 bearer_token: bearer_token.filter(|t| !t.trim().is_empty()),
                 csrf_token: None,
@@ -1889,7 +1900,7 @@ impl BanksalClient {
                     },
                 );
                 let send_fut = self
-                    .download_http
+                    .upload_http
                     .put(chunk_url.clone())
                     .headers(headers)
                     .body(reqwest::Body::wrap_stream(stream))
@@ -2034,7 +2045,7 @@ impl BanksalClient {
             }
         }
         let resp = match self
-            .download_http
+            .upload_http
             .post(complete_url)
             .headers(headers)
             .send()
@@ -2042,15 +2053,18 @@ impl BanksalClient {
         {
             Ok(r) => r,
             Err(e) => {
+                self.cancel_vault_upload_logged(&upload_id).await;
                 clear_active();
                 return Err(ApiError::Network(e));
             }
         };
         let status = resp.status();
-        clear_active();
         if !status.is_success() {
+            self.cancel_vault_upload_logged(&upload_id).await;
+            clear_active();
             return Err(parse_http_error(resp, status).await);
         }
+        clear_active();
         Ok(UploadOutcome::Completed)
     }
 
