@@ -380,8 +380,6 @@ fun VaultScreen(
                                     )
                                 } else {
                                     quota.byoStorages.forEach { st ->
-                                        val bTracks = tracks.filter { it.storageId == st.id }
-                                        val bBytes = bTracks.sumOf { it.sizeBytes.coerceAtLeast(0L) }
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -406,7 +404,7 @@ fun VaultScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
-                                                        text = "${st.bucket}${if (st.prefix.isNotBlank()) " / ${st.prefix}" else ""} · ${bTracks.size} · ${formatBytes(bBytes)}",
+                                                        text = "${st.bucket}${if (st.prefix.isNotBlank()) " / ${st.prefix}" else ""} · ${st.trackCount} ${if (isEn) "tracks" else "file"} · ${formatBytesPrecise(st.usedBytes)}",
                                                         color = c.soft,
                                                         fontSize = 11.sp,
                                                     )
@@ -507,18 +505,54 @@ fun VaultScreen(
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            BanksalMeterBar(
-                                label = if (isEn) "Server Vault Usage" else "Pemakaian Vault Server",
-                                valueText = if (isQuotaUnlimited) {
-                                    "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
-                                } else if (quota.quotaBytes > 0L) {
-                                    "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
-                                } else {
-                                    formatBytesPrecise(quota.usedBytes)
-                                },
-                                ratio = if (isQuotaUnlimited) 0f else quotaRatio,
-                                fillColor = c.vault,
-                            )
+                            val selectedByo = state.vaultUploadTargetId
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { id -> quota.byoStorages.find { it.id == id } }
+                            if (selectedByo != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "BYO R2 · ${selectedByo.label.ifBlank { selectedByo.bucket }}",
+                                        color = c.soft,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${formatBytesPrecise(selectedByo.usedBytes)} · ${selectedByo.trackCount} ${if (isEn) "tracks" else "file"}",
+                                        color = c.vault,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    text = if (isEn) {
+                                        "No server quota · Server Vault: ${formatBytesPrecise(quota.usedBytes)}"
+                                    } else {
+                                        "Tanpa kuota server · Vault Server: ${formatBytesPrecise(quota.usedBytes)}"
+                                    },
+                                    color = c.placeholder,
+                                    fontSize = 10.5.sp,
+                                )
+                            } else {
+                                BanksalMeterBar(
+                                    label = if (isEn) "Server Vault Usage" else "Pemakaian Vault Server",
+                                    valueText = if (isQuotaUnlimited) {
+                                        "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
+                                    } else if (quota.quotaBytes > 0L) {
+                                        "${formatBytesPrecise(quota.usedBytes)} / ${formatBytes(quota.quotaBytes)}"
+                                    } else {
+                                        formatBytesPrecise(quota.usedBytes)
+                                    },
+                                    ratio = if (isQuotaUnlimited) 0f else quotaRatio,
+                                    fillColor = c.vault,
+                                )
+                            }
                             if (quota.byoActive && quota.byoStorages.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),

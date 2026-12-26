@@ -242,6 +242,8 @@ pub struct UploadProgress {
 #[derive(Clone, Debug)]
 pub struct VaultUploadItem {
     pub id: u64,
+    pub path: PathBuf,
+    pub storage_id: String,
     pub filename: String,
     pub target_label: String,
     pub sent_bytes: u64,
@@ -3903,6 +3905,36 @@ impl BanksalApp {
             .retain(|u| !matches!(u.stage.as_str(), "done" | "cancelled" | "failed"));
     }
 
+    pub fn retry_upload_item(&mut self, item_id: u64) {
+        let en = self.is_english();
+        if self.upload_progress.is_some() {
+            self.show_toast(if en {
+                "Wait for the current upload batch to finish before retrying."
+            } else {
+                "Tunggu antrean unggah selesai sebelum mengulang."
+            });
+            return;
+        }
+        let Some(pos) = self.upload_queue.iter().position(|u| u.id == item_id) else {
+            return;
+        };
+        if !matches!(self.upload_queue[pos].stage.as_str(), "failed" | "cancelled") {
+            return;
+        }
+        let path = self.upload_queue[pos].path.clone();
+        let storage_id = self.upload_queue[pos].storage_id.clone();
+        if !path.is_file() {
+            self.show_toast(if en {
+                "Local file is no longer accessible."
+            } else {
+                "Berkas lokal sudah tidak dapat diakses."
+            });
+            return;
+        }
+        self.upload_queue.remove(pos);
+        self.upload_vault_files_to(vec![path], storage_id);
+    }
+
     pub fn cancel_current_upload(&mut self) {
         if self.upload_progress.is_none() {
             return;
@@ -4193,6 +4225,8 @@ impl BanksalApp {
             let saved_upload_id = Arc::new(std::sync::RwLock::new(None));
             self.upload_queue.push(VaultUploadItem {
                 id,
+                path: p.clone(),
+                storage_id: target_sid.clone(),
                 filename: fname.clone(),
                 target_label: target_label.clone(),
                 sent_bytes: 0,
