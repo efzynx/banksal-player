@@ -64,6 +64,8 @@ data class VaultUploadTask(
     val bytesPerSec: Long = 0L,
     val errorMessage: String? = null,
     val localPath: String = "",
+    val storageId: String = "",
+    val targetLabel: String = "",
 ) {
     val progressFraction: Float?
         get() = when (stage) {
@@ -157,6 +159,9 @@ data class MainUiState(
     val vaultTracks: List<PlayerTrack> = emptyList(),
     val vaultTracksLoading: Boolean = false,
     val vaultBulkBusy: Boolean = false,
+    val vaultQuotaLoaded: Boolean = false,
+    val vaultUploadTargetId: String = "",
+    val vaultUploadTargetTouched: Boolean = false,
 
     // Sleep Timer & DAC Volume HUD (Fase 7)
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,

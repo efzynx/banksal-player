@@ -626,6 +626,20 @@ pub struct HistoryResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BYOStorageSummary {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct VaultQuota {
     #[serde(default)]
     pub tier: String,
@@ -647,6 +661,8 @@ pub struct VaultQuota {
     pub byo_active: bool,
     #[serde(default)]
     pub byo_expires_at: Option<i64>,
+    #[serde(default)]
+    pub byo_storages: Vec<BYOStorageSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

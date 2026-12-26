@@ -13,9 +13,9 @@ use url::Url;
 
 use crate::models::{
     AlbumDetailResponse, AlbumsPage,
-    ApiErrorBody, ArtistsPage, BillingChannelsResponse, BillingCheckoutInput, BillingConfirmInput,
-    BillingOrder, BillingOrderResponse, BillingOrdersResponse, BillingPlansResponse,
-    BillingSubscriptionResponse, EmailRequestResponse,
+    ApiErrorBody, ArtistsPage, BillingChannelsResponse, BillingCheckoutInput,
+    BillingConfirmInput, BillingOrder, BillingOrderResponse, BillingOrdersResponse,
+    BillingPlansResponse, BillingSubscriptionResponse, EmailRequestResponse,
     FavoritesResponse, HistoryResponse,
     LyricsResponse, PasswordCodeResponse, PasswordResetRequestResponse, PlaylistCreatedResponse,
     PlaylistDetailResponse, PlaylistSummary, PlaylistsResponse, ProfileResponse,
@@ -276,6 +276,48 @@ impl ApiError {
                             "Penyimpanan audio sedang tidak tersedia."
                         }
                     }
+                    "quota exceeded" => {
+                        if en {
+                            "Server Vault quota is full or 0 B. Switch upload target to BYO R2 or upgrade your plan."
+                        } else {
+                            "Kuota Vault server penuh atau 0 B. Pilih tujuan unggah BYO R2 atau upgrade paket."
+                        }
+                    }
+                    "byo not enabled" => {
+                        if en {
+                            "BYO R2 is not enabled on this account."
+                        } else {
+                            "Fitur BYO R2 belum aktif pada akun ini."
+                        }
+                    }
+                    "storage not found" => {
+                        if en {
+                            "The selected BYO R2 bucket could not be found."
+                        } else {
+                            "Bucket BYO R2 yang dipilih tidak ditemukan."
+                        }
+                    }
+                    "encryption unavailable" => {
+                        if en {
+                            "Server encryption key is not configured for BYO R2."
+                        } else {
+                            "Kunci enkripsi server belum diatur untuk BYO R2."
+                        }
+                    }
+                    "incomplete credentials" => {
+                        if en {
+                            "Bucket name, Access Key ID, and Secret Access Key are required."
+                        } else {
+                            "Nama bucket, Access Key ID, dan Secret Access Key wajib diisi."
+                        }
+                    }
+                    "invalid endpoint" => {
+                        if en {
+                            "Invalid R2 S3 endpoint URL. Use https://<account_id>.r2.cloudflarestorage.com."
+                        } else {
+                            "URL endpoint S3 R2 tidak valid. Gunakan https://<account_id>.r2.cloudflarestorage.com."
+                        }
+                    }
                     _ => match *status {
                         StatusCode::UNAUTHORIZED => {
                             if en {
@@ -387,6 +429,8 @@ pub enum UploadOutcome {
 struct UploadInitBody<'a> {
     filename: &'a str,
     size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage_id: Option<&'a str>,
     auto_organize: bool,
 }
 
@@ -1601,7 +1645,36 @@ impl BanksalClient {
     where
         F: FnMut(u64, u64, &'static str),
     {
+        self.upload_vault_file_resumable_to(
+            file_path,
+            filename,
+            None,
+            resume,
+            pause,
+            cancel,
+            active_upload_id,
+            on_progress,
+        )
+        .await
+    }
+
+    pub async fn upload_vault_file_resumable_to<F>(
+        &self,
+        file_path: &std::path::Path,
+        filename: &str,
+        storage_id: Option<&str>,
+        resume: Option<(String, u64)>,
+        pause: Arc<AtomicBool>,
+        cancel: Arc<AtomicBool>,
+        active_upload_id: Option<Arc<RwLock<Option<String>>>>,
+        on_progress: &mut F,
+    ) -> Result<UploadOutcome, ApiError>
+    where
+        F: FnMut(u64, u64, &'static str),
+    {
         use std::io::{Read, Seek, SeekFrom};
+
+        let target_storage_id = storage_id.map(str::trim).filter(|s| !s.is_empty());
 
         if cancel.load(Ordering::SeqCst) {
             if let Some((uid, _)) = resume {
@@ -1632,6 +1705,7 @@ impl BanksalClient {
                         Some(&UploadInitBody {
                             filename,
                             size_bytes: total_size,
+                            storage_id: target_storage_id,
                             auto_organize: true,
                         }),
                     )
@@ -1834,6 +1908,7 @@ impl BanksalClient {
                         Some(&UploadInitBody {
                             filename,
                             size_bytes: total_size,
+                            storage_id: target_storage_id,
                             auto_organize: true,
                         }),
                     )
@@ -2608,6 +2683,51 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_path);
         assert!(stages.iter().any(|&(_, _, st)| st == "uploading"));
         assert_eq!(stages.last().map(|&(_, _, st)| st), Some("processing"));
+    }
+
+    #[tokio::test]
+    async fn upload_vault_file_sends_storage_id_and_quota_error_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tmp_path = std::env::temp_dir().join("banksal_byo_upload_test.flac");
+        let payload = vec![0x42u8; 1024];
+        std::fs::write(&tmp_path, &payload).unwrap();
+
+        tokio::spawn(async move {
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut b1 = [0u8; 4096];
+            let n1 = s1.read(&mut b1).await.unwrap();
+            let r1_txt = String::from_utf8_lossy(&b1[..n1]);
+            assert!(r1_txt.contains("\"storage_id\":\"byo-1\""));
+            let body1 = r#"{"error":"quota exceeded","detail":"Kuota Vault penuh"}"#;
+            let resp1 = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+        });
+
+        let client =
+            BanksalClient::new(&format!("http://{addr}"), Some("bks_pat_byo".into())).unwrap();
+        let mut on_prog = |_sent: u64, _tot: u64, _stage: &'static str| {};
+        let err = client
+            .upload_vault_file_resumable_to(
+                &tmp_path,
+                "byo.flac",
+                Some("byo-1"),
+                None,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                None,
+                &mut on_prog,
+            )
+            .await
+            .unwrap_err();
+        let _ = std::fs::remove_file(&tmp_path);
+        let msg = err.user_message(true);
+        assert!(msg.contains("BYO R2"), "unexpected msg: {msg}");
+        assert!(!msg.contains("permission"), "unexpected generic 403: {msg}");
     }
 
     #[tokio::test]

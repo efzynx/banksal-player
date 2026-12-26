@@ -3409,6 +3409,17 @@ pub fn op_upload_vault_file_resumable(
     resume_upload_id: &str,
     resume_offset: u64,
 ) -> String {
+    op_upload_vault_file_resumable_to(task_id, local_path, filename, resume_upload_id, resume_offset, "")
+}
+
+pub fn op_upload_vault_file_resumable_to(
+    task_id: &str,
+    local_path: &str,
+    filename: &str,
+    resume_upload_id: &str,
+    resume_offset: u64,
+    storage_id: &str,
+) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
@@ -3509,9 +3520,14 @@ pub fn op_upload_vault_file_resumable(
             });
         }
     };
-    let res = core.rt.block_on(cli.upload_vault_file_resumable(
+    let target_storage = {
+        let s = storage_id.trim();
+        if s.is_empty() { None } else { Some(s) }
+    };
+    let res = core.rt.block_on(cli.upload_vault_file_resumable_to(
         &path,
         &fname,
+        target_storage,
         resume,
         ctrl.pause.clone(),
         ctrl.cancel.clone(),
@@ -4893,6 +4909,26 @@ mod android_jni {
         let rid = jstr(&mut env, resume_upload_id);
         let off = resume_offset.max(0) as u64;
         ret_str(&env, op_upload_vault_file_resumable(&tid, &lp, &fnm, &rid, off))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUploadVaultFileResumableTo(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        task_id: JString<'_>,
+        local_path: JString<'_>,
+        filename: JString<'_>,
+        resume_upload_id: JString<'_>,
+        resume_offset: jni::sys::jlong,
+        storage_id: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, task_id);
+        let lp = jstr(&mut env, local_path);
+        let fnm = jstr(&mut env, filename);
+        let rid = jstr(&mut env, resume_upload_id);
+        let off = resume_offset.max(0) as u64;
+        let sid = jstr(&mut env, storage_id);
+        ret_str(&env, op_upload_vault_file_resumable_to(&tid, &lp, &fnm, &rid, off, &sid))
     }
 
     #[unsafe(no_mangle)]

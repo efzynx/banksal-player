@@ -243,6 +243,7 @@ pub struct UploadProgress {
 pub struct VaultUploadItem {
     pub id: u64,
     pub filename: String,
+    pub target_label: String,
     pub sent_bytes: u64,
     pub total_bytes: u64,
     pub stage: String, // "queued" | "uploading" | "paused" | "processing" | "done" | "cancelled" | "failed"
@@ -280,7 +281,7 @@ pub enum BgEvent {
         chart_gen: u64,
         chart_period: String,
         chart_state: StatsChartState,
-        vault_quota: VaultQuota,
+        vault_quota: Option<VaultQuota>,
         vault_tracks: Vec<PlayerTrack>,
         restored_session: Option<PlaybackSessionSnapshot>,
         accounts: Vec<SavedAccount>,
@@ -547,6 +548,12 @@ pub struct BanksalApp {
     // Vault State
     pub vault_tracks: Vec<PlayerTrack>,
     pub vault_quota: VaultQuota,
+    pub vault_quota_loaded: bool,
+    pub vault_section: String,
+    pub vault_source_filter: String,
+    pub byo_guide_open: bool,
+    pub vault_upload_target_id: String,
+    pub vault_upload_target_touched: bool,
     pub vault_tab: String,
     pub vault_search: String,
     pub vault_page: usize,
@@ -967,6 +974,12 @@ impl BanksalApp {
             cache_bytes,
             vault_tracks: Vec::new(),
             vault_quota: VaultQuota::default(),
+            vault_quota_loaded: false,
+            vault_section: "vault".to_string(),
+            vault_source_filter: "all".to_string(),
+            byo_guide_open: false,
+            vault_upload_target_id: String::new(),
+            vault_upload_target_touched: false,
             vault_tab: "artists".to_string(),
             vault_search: String::new(),
             vault_page: 0,
@@ -1809,7 +1822,7 @@ impl BanksalApp {
                 chart_gen,
                 chart_period,
                 chart_state,
-                vault_quota: quota_res.unwrap_or_default(),
+                vault_quota: quota_res.ok(),
                 vault_tracks: v_tracks,
                 restored_session,
                 accounts: accounts.clone(),
@@ -1992,6 +2005,12 @@ impl BanksalApp {
         self.vault_selected.clear();
         self.vault_expanded.clear();
         self.vault_quota = VaultQuota::default();
+        self.vault_quota_loaded = false;
+        self.byo_guide_open = false;
+        self.vault_upload_target_id.clear();
+        self.vault_upload_target_touched = false;
+        self.vault_section = "vault".to_string();
+        self.vault_source_filter = "all".to_string();
         self.favorite_tracks.clear();
         self.favorite_ids.clear();
         self.history_items.clear();
@@ -4026,6 +4045,68 @@ impl BanksalApp {
     }
 
     pub fn upload_vault_files(&mut self, paths: Vec<PathBuf>) {
+        let target = self.vault_upload_target_id.clone();
+        self.upload_vault_files_to(paths, target);
+    }
+
+    pub fn upload_target_label(&self, storage_id: &str) -> String {
+        let sid = storage_id.trim();
+        if sid.is_empty() {
+            return if self.is_english() {
+                "Server Vault".to_string()
+            } else {
+                "Vault Server".to_string()
+            };
+        }
+        if let Some(st) = self.vault_quota.byo_storages.iter().find(|s| s.id == sid) {
+            let name = if st.label.trim().is_empty() {
+                st.bucket.as_str()
+            } else {
+                st.label.as_str()
+            };
+            format!("BYO R2 · {name}")
+        } else {
+            "BYO R2".to_string()
+        }
+    }
+
+    pub fn reconcile_vault_upload_target(&mut self) {
+        let is_owner = self
+            .profile
+            .as_ref()
+            .map(|u| u.role.eq_ignore_ascii_case("owner"))
+            .unwrap_or(false);
+        if !self.vault_quota.byo_active
+            || (!self.vault_upload_target_id.is_empty()
+                && !self
+                    .vault_quota
+                    .byo_storages
+                    .iter()
+                    .any(|s| s.id == self.vault_upload_target_id))
+        {
+            if !self.vault_upload_target_id.is_empty() {
+                self.vault_upload_target_touched = true;
+            }
+            self.vault_upload_target_id.clear();
+        }
+        if !self.vault_upload_target_touched
+            && self.vault_upload_target_id.is_empty()
+            && self.vault_quota.byo_active
+            && !is_owner
+            && !self.vault_quota.quota_unlimited
+            && self.vault_quota.quota_bytes <= 0
+        {
+            self.vault_upload_target_id = self
+                .vault_quota
+                .byo_storages
+                .iter()
+                .find(|s| s.status == "verified")
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn upload_vault_files_to(&mut self, paths: Vec<PathBuf>, storage_id: String) {
         let Some(cli) = self.client.clone() else {
             return;
         };
@@ -4033,6 +4114,33 @@ impl BanksalApp {
             return;
         }
         let en = self.is_english();
+        let target_sid = storage_id.trim().to_string();
+        let is_owner = self
+            .profile
+            .as_ref()
+            .map(|u| u.role.eq_ignore_ascii_case("owner"))
+            .unwrap_or(false);
+        if target_sid.is_empty()
+            && self.vault_quota_loaded
+            && !is_owner
+            && !self.vault_quota.quota_unlimited
+            && self.vault_quota.quota_bytes <= 0
+        {
+            self.show_toast(if en {
+                "Server Vault quota is 0 B. Select a BYO R2 bucket or upgrade your plan."
+            } else {
+                "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
+            });
+            return;
+        }
+        if !target_sid.is_empty() && self.vault_quota_loaded && !self.vault_quota.byo_active {
+            self.show_toast(if en {
+                "BYO R2 is not enabled on this account."
+            } else {
+                "Fitur BYO R2 belum aktif pada akun ini."
+            });
+            return;
+        }
         if self.upload_progress.is_some() {
             self.show_toast(if en {
                 "An upload is already in progress. Cancel it first or wait."
@@ -4041,6 +4149,8 @@ impl BanksalApp {
             });
             return;
         }
+
+        let target_label = self.upload_target_label(&target_sid);
 
         let run_gen = self.upload_run_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let run_gen_arc = self.upload_run_gen.clone();
@@ -4084,6 +4194,7 @@ impl BanksalApp {
             self.upload_queue.push(VaultUploadItem {
                 id,
                 filename: fname.clone(),
+                target_label: target_label.clone(),
                 sent_bytes: 0,
                 total_bytes: size,
                 stage: "queued".into(),
@@ -4119,6 +4230,11 @@ impl BanksalApp {
 
         let tx = self.bg_tx.clone();
         let rt_inner = self.rt.clone();
+        let target_sid_arc = if target_sid.is_empty() {
+            None
+        } else {
+            Some(target_sid)
+        };
         self.rt.spawn(async move {
             let mut ok_cnt = 0usize;
             let mut cancelled_cnt = 0usize;
@@ -4218,6 +4334,7 @@ impl BanksalApp {
                 let ip = job.pause.clone();
                 let rg_p = run_gen_arc.clone();
                 let aid = active_id_slot.clone();
+                let tsid = target_sid_arc.clone();
 
                 let child = rt_inner.spawn(async move {
                     let mut on_prog = move |sent: u64, total: u64, stage: &'static str| {
@@ -4255,9 +4372,10 @@ impl BanksalApp {
                         });
                     };
                     cli_f
-                        .upload_vault_file_resumable(
+                        .upload_vault_file_resumable_to(
                             &p_c,
                             &fname_arg,
+                            tsid.as_deref(),
                             resume_arg,
                             ip,
                             ic,
@@ -7121,8 +7239,12 @@ impl BanksalApp {
                 self.favorite_tracks = favorite_tracks;
                 self.playlists = playlists;
                 self.history_items = history_items;
-                self.vault_quota = vault_quota;
                 self.vault_tracks = vault_tracks;
+                if let Some(q) = vault_quota {
+                    self.vault_quota = q;
+                    self.vault_quota_loaded = true;
+                    self.reconcile_vault_upload_target();
+                }
 
                 if let Some(st) = stats {
                     self.top_song_tracks = st.top_songs.iter().map(|s| s.track.clone()).collect();

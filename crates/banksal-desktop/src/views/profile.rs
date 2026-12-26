@@ -48,6 +48,10 @@ pub(crate) fn web_admin_url(server_url: &str) -> Option<String> {
     web_portal_origin(server_url).map(|origin| format!("{origin}/admin"))
 }
 
+pub(crate) fn web_vault_url(server_url: &str) -> Option<String> {
+    web_portal_origin(server_url).map(|origin| format!("{origin}/app/vault"))
+}
+
 #[cfg(test)]
 mod web_admin_url_tests {
     use super::web_admin_url;
