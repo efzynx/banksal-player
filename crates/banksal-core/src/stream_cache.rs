@@ -27,8 +27,10 @@ use symphonia::core::io::MediaSource;
 pub const CHUNK_SIZE: u64 = 256 * 1024;
 /// Unduhan awal untuk kebutuhan probe codec (512 KiB).
 const INITIAL_FETCH_BYTES: u64 = 512 * 1024;
-/// Maksimum chunk per request Range (4 MiB, selaras dengan batas chunk Worker).
+/// Maksimum chunk per request Range untuk URL Worker yang mengiklankan batas `max` (4 MiB).
 const MAX_BATCH_CHUNKS: u64 = 16;
+/// Batas default per request Range untuk stream non-Worker (1 MiB).
+const DEFAULT_BATCH_CHUNKS: u64 = 4;
 /// Entri cache yang tidak disentuh selama 7 hari akan dibersihkan.
 const MAX_CACHE_AGE_SECS: u64 = 7 * 24 * 3600;
 /// Estimasi bitrate fallback bila metadata tidak tersedia (~150 KB/s).
@@ -133,6 +135,29 @@ fn url_cache_key(url: &str) -> String {
         canonical.push_str(&part);
     }
     fnv1a_hex(&canonical)
+}
+
+fn url_worker_max_chunks(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let (mut has_tid, mut has_key, mut has_sig) = (false, false, false);
+    let mut max_bytes: Option<u64> = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "tid" if !v.is_empty() => has_tid = true,
+            "key" if !v.is_empty() => has_key = true,
+            "sig" if !v.is_empty() => has_sig = true,
+            "max" => max_bytes = v.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    if !(has_tid && has_key && has_sig) {
+        return None;
+    }
+    let bytes = max_bytes?;
+    if bytes < CHUNK_SIZE {
+        return None;
+    }
+    Some((bytes / CHUNK_SIZE).clamp(1, MAX_BATCH_CHUNKS))
 }
 
 fn account_dir(base_dir: &Path, account: &str) -> PathBuf {
@@ -821,6 +846,8 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
         return sequential_fill(shared, resp);
     }
 
+    let worker_batch_chunks = url_worker_max_chunks(&shared.url);
+
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return Ok(());
@@ -959,14 +986,21 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     match start {
                         None => None,
                         Some(start) => {
-                            // Keep window_end as the trigger to start prefetching, while fetching up to
-                            // MAX_BATCH_CHUNKS (4 MiB) per Range request to minimize Worker invocations.
+                            // Ordinary streams respect window_end and 1 MiB seek batches; Worker URLs
+                            // advertise `max` so batching up to that cap cuts Worker request volume.
+                            let limit_end = if let Some(wc) = worker_batch_chunks {
+                                start.saturating_add(wc)
+                            } else if start >= window_end {
+                                start.saturating_add(DEFAULT_BATCH_CHUNKS)
+                            } else {
+                                window_end.max(start + 1)
+                            };
                             let mut end = start;
                             while end < start + MAX_BATCH_CHUNKS {
                                 if end != start && m.chunks.contains(&end) {
                                     break;
                                 }
-                                if end >= total_chunks {
+                                if end >= limit_end || end >= total_chunks {
                                     break;
                                 }
                                 end += 1;
@@ -2329,7 +2363,7 @@ mod tests {
     }
 
     #[test]
-    fn range_prefetch_batches_up_to_4mib_per_request() {
+    fn range_prefetch_batches_up_to_4mib_for_worker_and_respects_window_otherwise() {
         let payload = test_payload(10 * 1024 * 1024);
         let server = start_test_server(payload.clone(), true);
         let base = temp_dir("batch-4mib");
@@ -2339,15 +2373,36 @@ mod tests {
             prefetch_secs: 6,
             max_cache_mb: 64,
         };
+        let worker_url = format!(
+            "{}?exp=9999999999&key=Music/a.flac&tid=trk-1&sig=aaa&max=4194304",
+            server.url
+        );
         let mut src =
-            open_cached_source(&server.url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+            open_cached_source(&worker_url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
                 .unwrap();
         let all = read_n(&mut src, payload.len());
         drop(src);
         let reqs = server.requests.load(Ordering::SeqCst);
         assert_eq!(all.len(), payload.len());
         // 512 KiB initial probe + ceil(9.5 MiB / 4 MiB) = 4 requests total.
-        assert!(reqs <= 5, "expected <= 5 ranged requests for 10 MiB, got {reqs}");
+        assert!(reqs <= 5, "expected <= 5 ranged requests for 10 MiB Worker stream, got {reqs}");
+
+        let server_std = start_test_server(payload.clone(), true);
+        let mut src_std =
+            open_cached_source(&server_std.url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let _ = read_n(&mut src_std, 1024);
+        thread::sleep(Duration::from_millis(200));
+        drop(src_std);
+        for r in server_std.ranges.lock().unwrap().iter() {
+            let mut parts = r.trim_start_matches("bytes=").split('-');
+            let s: u64 = parts.next().unwrap().parse().unwrap();
+            let e: u64 = parts.next().unwrap().parse().unwrap();
+            assert!(
+                e - s + 1 <= DEFAULT_BATCH_CHUNKS * CHUNK_SIZE,
+                "non-Worker stream exceeded 1 MiB batch window: {r}"
+            );
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }
