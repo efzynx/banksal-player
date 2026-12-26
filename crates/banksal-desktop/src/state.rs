@@ -17,9 +17,9 @@ use banksal_core::lyrics::{
 use banksal_core::{
     normalize_tier,
     AlbumSummary, AppSettings, AudioEngine, AudioInput, AudioSnapshot,
-    BanksalClient, DacDeviceInfo, HistoryItem, ListeningChartPoint, LocalStore, LyricLine,
-    PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary, ProfileStatsResponse,
-    SavedAccount, ThemeMode, UserInfo, VaultQuota,
+    BanksalClient, BYOStorage, BYOStoragePutBody, DacDeviceInfo, HistoryItem, ListeningChartPoint,
+    LocalStore, LyricLine, PlaybackSessionSnapshot, PlaybackStatus, PlayerTrack, PlaylistSummary,
+    ProfileStatsResponse, SavedAccount, ThemeMode, UserInfo, VaultQuota,
 };
 use gpui::{
     point, px, Bounds, ClipboardItem, Context, KeystrokeEvent, Pixels, RenderImage, ScrollHandle,
@@ -171,6 +171,12 @@ pub enum ActiveInput {
     VaultEditArtist,
     VaultEditAlbum,
     VaultUploadPath,
+    ByoLabel,
+    ByoEndpoint,
+    ByoBucket,
+    ByoPrefix,
+    ByoAccessKey,
+    ByoSecretKey,
     LoginServer,
     LoginUsername,
     LoginPassword,
@@ -243,6 +249,7 @@ pub struct UploadProgress {
 pub struct VaultUploadItem {
     pub id: u64,
     pub filename: String,
+    pub target_label: String,
     pub sent_bytes: u64,
     pub total_bytes: u64,
     pub stage: String, // "queued" | "uploading" | "paused" | "processing" | "done" | "cancelled" | "failed"
@@ -282,6 +289,8 @@ pub enum BgEvent {
         chart_state: StatsChartState,
         vault_quota: VaultQuota,
         vault_tracks: Vec<PlayerTrack>,
+        byo_active: bool,
+        byo_storages: Vec<BYOStorage>,
         restored_session: Option<PlaybackSessionSnapshot>,
         accounts: Vec<SavedAccount>,
         session_expired: bool,
@@ -430,6 +439,14 @@ pub enum BgEvent {
         is_action: bool,
         conflict_active_order: Option<banksal_core::BillingOrder>,
     },
+    ByoActionDone {
+        gen: u64,
+        account_id: String,
+        ok: bool,
+        clear_form: bool,
+        message: String,
+        refresh: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -547,6 +564,20 @@ pub struct BanksalApp {
     // Vault State
     pub vault_tracks: Vec<PlayerTrack>,
     pub vault_quota: VaultQuota,
+    pub vault_section: String, // "vault" | "byo"
+    pub vault_source_filter: String, // "all" | "server" | "byo"
+    pub byo_active: bool,
+    pub byo_storages: Vec<BYOStorage>,
+    pub byo_busy: bool,
+    pub byo_guide_open: bool,
+    pub vault_upload_target_id: String,
+    pub vault_upload_target_touched: bool,
+    pub byo_label_input: String,
+    pub byo_endpoint_input: String,
+    pub byo_bucket_input: String,
+    pub byo_prefix_input: String,
+    pub byo_access_key_input: String,
+    pub byo_secret_key_input: String,
     pub vault_tab: String,
     pub vault_search: String,
     pub vault_page: usize,
@@ -967,6 +998,20 @@ impl BanksalApp {
             cache_bytes,
             vault_tracks: Vec::new(),
             vault_quota: VaultQuota::default(),
+            vault_section: "vault".to_string(),
+            vault_source_filter: "all".to_string(),
+            byo_active: false,
+            byo_storages: Vec::new(),
+            byo_busy: false,
+            byo_guide_open: false,
+            vault_upload_target_id: String::new(),
+            vault_upload_target_touched: false,
+            byo_label_input: String::new(),
+            byo_endpoint_input: String::new(),
+            byo_bucket_input: String::new(),
+            byo_prefix_input: String::new(),
+            byo_access_key_input: String::new(),
+            byo_secret_key_input: String::new(),
             vault_tab: "artists".to_string(),
             vault_search: String::new(),
             vault_page: 0,
@@ -1699,6 +1744,7 @@ impl BanksalApp {
                 chart_res,
                 quota_res,
                 vault_res,
+                byo_res,
             ) = tokio::join!(
                 cli.get_me_profile(),
                 cli.list_all_albums("all", "", ""),
@@ -1710,6 +1756,7 @@ impl BanksalApp {
                 cli.get_me_stats_for_period(5, &chart_period, tz_offset, tz_iana.as_deref()),
                 cli.vault_quota(),
                 cli.list_all_tracks("personal", "", "", ""),
+                cli.list_byo_storages(),
             );
 
             let mut avatar_path = None;
@@ -1792,6 +1839,10 @@ impl BanksalApp {
             let restored_session = store.load_playback_session(&acct.id).ok().flatten();
             let accounts = store.list_accounts().unwrap_or_default();
 
+            let (byo_active, byo_storages) = match byo_res {
+                Ok(b) => (b.byo_active, b.storages),
+                Err(_) => (false, Vec::new()),
+            };
             let _ = tx.send(BgEvent::AccountSynced {
                 gen,
                 account_id: acct.id.clone(),
@@ -1811,6 +1862,8 @@ impl BanksalApp {
                 chart_state,
                 vault_quota: quota_res.unwrap_or_default(),
                 vault_tracks: v_tracks,
+                byo_active,
+                byo_storages,
                 restored_session,
                 accounts: accounts.clone(),
                 session_expired,
@@ -1992,6 +2045,20 @@ impl BanksalApp {
         self.vault_selected.clear();
         self.vault_expanded.clear();
         self.vault_quota = VaultQuota::default();
+        self.byo_active = false;
+        self.byo_storages.clear();
+        self.byo_busy = false;
+        self.byo_guide_open = false;
+        self.vault_upload_target_id.clear();
+        self.vault_upload_target_touched = false;
+        self.vault_section = "vault".to_string();
+        self.vault_source_filter = "all".to_string();
+        self.byo_label_input.clear();
+        self.byo_endpoint_input.clear();
+        self.byo_bucket_input.clear();
+        self.byo_prefix_input.clear();
+        self.byo_access_key_input.clear();
+        self.byo_secret_key_input.clear();
         self.favorite_tracks.clear();
         self.favorite_ids.clear();
         self.history_items.clear();
@@ -4026,6 +4093,32 @@ impl BanksalApp {
     }
 
     pub fn upload_vault_files(&mut self, paths: Vec<PathBuf>) {
+        let target = self.vault_upload_target_id.clone();
+        self.upload_vault_files_to(paths, target);
+    }
+
+    pub fn upload_target_label(&self, storage_id: &str) -> String {
+        let sid = storage_id.trim();
+        if sid.is_empty() {
+            return if self.is_english() {
+                "Server Vault".to_string()
+            } else {
+                "Vault Server".to_string()
+            };
+        }
+        if let Some(st) = self.byo_storages.iter().find(|s| s.id == sid) {
+            let name = if st.label.trim().is_empty() {
+                st.bucket.as_str()
+            } else {
+                st.label.as_str()
+            };
+            format!("BYO R2 · {name}")
+        } else {
+            "BYO R2".to_string()
+        }
+    }
+
+    pub fn upload_vault_files_to(&mut self, paths: Vec<PathBuf>, storage_id: String) {
         let Some(cli) = self.client.clone() else {
             return;
         };
@@ -4033,6 +4126,32 @@ impl BanksalApp {
             return;
         }
         let en = self.is_english();
+        let target_sid = storage_id.trim().to_string();
+        let is_owner = self
+            .profile
+            .as_ref()
+            .map(|u| u.role.eq_ignore_ascii_case("owner"))
+            .unwrap_or(false);
+        if target_sid.is_empty()
+            && !is_owner
+            && !self.vault_quota.quota_unlimited
+            && self.vault_quota.quota_bytes <= 0
+        {
+            self.show_toast(if en {
+                "Server Vault quota is 0 B. Select a BYO R2 bucket or upgrade your plan."
+            } else {
+                "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
+            });
+            return;
+        }
+        if !target_sid.is_empty() && !self.byo_active {
+            self.show_toast(if en {
+                "BYO R2 is not enabled on this account."
+            } else {
+                "Fitur BYO R2 belum aktif pada akun ini."
+            });
+            return;
+        }
         if self.upload_progress.is_some() {
             self.show_toast(if en {
                 "An upload is already in progress. Cancel it first or wait."
@@ -4041,6 +4160,8 @@ impl BanksalApp {
             });
             return;
         }
+
+        let target_label = self.upload_target_label(&target_sid);
 
         let run_gen = self.upload_run_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let run_gen_arc = self.upload_run_gen.clone();
@@ -4084,6 +4205,7 @@ impl BanksalApp {
             self.upload_queue.push(VaultUploadItem {
                 id,
                 filename: fname.clone(),
+                target_label: target_label.clone(),
                 sent_bytes: 0,
                 total_bytes: size,
                 stage: "queued".into(),
@@ -4119,6 +4241,11 @@ impl BanksalApp {
 
         let tx = self.bg_tx.clone();
         let rt_inner = self.rt.clone();
+        let target_sid_arc = if target_sid.is_empty() {
+            None
+        } else {
+            Some(target_sid)
+        };
         self.rt.spawn(async move {
             let mut ok_cnt = 0usize;
             let mut cancelled_cnt = 0usize;
@@ -4218,6 +4345,7 @@ impl BanksalApp {
                 let ip = job.pause.clone();
                 let rg_p = run_gen_arc.clone();
                 let aid = active_id_slot.clone();
+                let tsid = target_sid_arc.clone();
 
                 let child = rt_inner.spawn(async move {
                     let mut on_prog = move |sent: u64, total: u64, stage: &'static str| {
@@ -4255,9 +4383,10 @@ impl BanksalApp {
                         });
                     };
                     cli_f
-                        .upload_vault_file_resumable(
+                        .upload_vault_file_resumable_to(
                             &p_c,
                             &fname_arg,
+                            tsid.as_deref(),
                             resume_arg,
                             ip,
                             ic,
@@ -4510,6 +4639,210 @@ impl BanksalApp {
             self.vault_selected.contains(&t.id)
                 && t.storage_id.as_deref().is_some_and(|s| !s.trim().is_empty())
         })
+    }
+
+    pub fn save_byo_storage(&mut self) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        if self.byo_busy {
+            return;
+        }
+        let en = self.is_english();
+        let endpoint = self.byo_endpoint_input.trim().to_string();
+        let bucket = self.byo_bucket_input.trim().to_string();
+        let access_key = self.byo_access_key_input.trim().to_string();
+        let secret_key = self.byo_secret_key_input.trim().to_string();
+        if endpoint.is_empty() || bucket.is_empty() || access_key.is_empty() || secret_key.is_empty()
+        {
+            self.show_toast(if en {
+                "Endpoint, bucket name, Access Key ID, and Secret Access Key are required."
+            } else {
+                "Endpoint, nama bucket, Access Key ID, dan Secret Access Key wajib diisi."
+            });
+            return;
+        }
+        let label = {
+            let l = self.byo_label_input.trim();
+            if l.is_empty() {
+                bucket.clone()
+            } else {
+                l.to_string()
+            }
+        };
+        let prefix = self.byo_prefix_input.trim().to_string();
+        self.byo_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let body = BYOStoragePutBody {
+                id: String::new(),
+                label,
+                endpoint,
+                bucket,
+                region: "auto".to_string(),
+                prefix,
+                access_key,
+                secret_key,
+            };
+            match cli.put_byo_storage(&body).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: true,
+                        clear_form: true,
+                        message: if en {
+                            "BYO R2 credentials saved securely."
+                        } else {
+                            "Kredensial BYO R2 disimpan terenkripsi."
+                        }
+                        .to_string(),
+                        refresh: true,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: false,
+                        clear_form: false,
+                        message: e.user_message(en),
+                        refresh: false,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn test_byo_storage(&mut self, id: String) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        if self.byo_busy {
+            return;
+        }
+        let en = self.is_english();
+        self.byo_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.test_byo_storage(&id).await {
+                Ok(_) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: true,
+                        clear_form: false,
+                        message: if en {
+                            "BYO R2 connection verified."
+                        } else {
+                            "Koneksi bucket BYO R2 berhasil diverifikasi."
+                        }
+                        .to_string(),
+                        refresh: true,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: false,
+                        clear_form: false,
+                        message: e.user_message(en),
+                        refresh: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn sync_byo_storage(&mut self, id: String) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        if self.byo_busy {
+            return;
+        }
+        let en = self.is_english();
+        self.byo_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.sync_byo_storage(&id).await {
+                Ok(()) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: true,
+                        clear_form: false,
+                        message: if en {
+                            "BYO R2 indexing started. Refresh shortly to view tracks."
+                        } else {
+                            "Indeks bucket BYO R2 dimulai. Segarkan sebentar lagi."
+                        }
+                        .to_string(),
+                        refresh: true,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: false,
+                        clear_form: false,
+                        message: e.user_message(en),
+                        refresh: false,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn delete_byo_storage(&mut self, id: String) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        if self.byo_busy {
+            return;
+        }
+        let en = self.is_english();
+        self.byo_busy = true;
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.delete_byo_storage(&id).await {
+                Ok(()) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: true,
+                        clear_form: false,
+                        message: if en {
+                            "BYO R2 connection removed."
+                        } else {
+                            "Koneksi BYO R2 dihapus."
+                        }
+                        .to_string(),
+                        refresh: true,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::ByoActionDone {
+                        gen,
+                        account_id,
+                        ok: false,
+                        clear_form: false,
+                        message: e.user_message(en),
+                        refresh: false,
+                    });
+                }
+            }
+        });
     }
 
     pub fn confirm_vault_public_download(&mut self) {
@@ -6054,6 +6387,12 @@ impl BanksalApp {
             ActiveInput::VaultEditArtist => &self.vault_edit_artist,
             ActiveInput::VaultEditAlbum => &self.vault_edit_album,
             ActiveInput::VaultUploadPath => &self.vault_upload_path,
+            ActiveInput::ByoLabel => &self.byo_label_input,
+            ActiveInput::ByoEndpoint => &self.byo_endpoint_input,
+            ActiveInput::ByoBucket => &self.byo_bucket_input,
+            ActiveInput::ByoPrefix => &self.byo_prefix_input,
+            ActiveInput::ByoAccessKey => &self.byo_access_key_input,
+            ActiveInput::ByoSecretKey => &self.byo_secret_key_input,
             ActiveInput::LoginServer => &self.login_server_input,
             ActiveInput::LoginUsername => &self.login_username_input,
             ActiveInput::LoginPassword => &self.login_password_input,
@@ -6114,6 +6453,12 @@ impl BanksalApp {
                 self.upload_selected_paths.clear();
                 &mut self.vault_upload_path
             }
+            ActiveInput::ByoLabel => &mut self.byo_label_input,
+            ActiveInput::ByoEndpoint => &mut self.byo_endpoint_input,
+            ActiveInput::ByoBucket => &mut self.byo_bucket_input,
+            ActiveInput::ByoPrefix => &mut self.byo_prefix_input,
+            ActiveInput::ByoAccessKey => &mut self.byo_access_key_input,
+            ActiveInput::ByoSecretKey => &mut self.byo_secret_key_input,
             ActiveInput::LoginServer => &mut self.login_server_input,
             ActiveInput::LoginUsername => &mut self.login_username_input,
             ActiveInput::LoginPassword => &mut self.login_password_input,
@@ -7086,6 +7431,8 @@ impl BanksalApp {
                 chart_state,
                 vault_quota,
                 vault_tracks,
+                byo_active,
+                byo_storages,
                 restored_session,
                 accounts,
                 session_expired,
@@ -7123,6 +7470,33 @@ impl BanksalApp {
                 self.history_items = history_items;
                 self.vault_quota = vault_quota;
                 self.vault_tracks = vault_tracks;
+                self.byo_active = byo_active;
+                self.byo_storages = byo_storages;
+                if !self.byo_active
+                    || (!self.vault_upload_target_id.is_empty()
+                        && !self
+                            .byo_storages
+                            .iter()
+                            .any(|s| s.id == self.vault_upload_target_id))
+                {
+                    if !self.vault_upload_target_id.is_empty() {
+                        self.vault_upload_target_touched = true;
+                    }
+                    self.vault_upload_target_id.clear();
+                }
+                if !self.vault_upload_target_touched
+                    && self.vault_upload_target_id.is_empty()
+                    && self.byo_active
+                    && !self.vault_quota.quota_unlimited
+                    && self.vault_quota.quota_bytes <= 0
+                {
+                    self.vault_upload_target_id = self
+                        .byo_storages
+                        .iter()
+                        .find(|s| s.status == "verified")
+                        .map(|s| s.id.clone())
+                        .unwrap_or_default();
+                }
 
                 if let Some(st) = stats {
                     self.top_song_tracks = st.top_songs.iter().map(|s| s.track.clone()).collect();
@@ -7650,6 +8024,32 @@ impl BanksalApp {
                 }
                 self.billing_sub = subscription;
                 self.billing_orders = orders;
+            }
+            BgEvent::ByoActionDone {
+                gen,
+                account_id,
+                ok,
+                clear_form,
+                message,
+                refresh,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen || self.account_id != account_id {
+                    return;
+                }
+                self.byo_busy = false;
+                if clear_form {
+                    self.byo_label_input.clear();
+                    self.byo_endpoint_input.clear();
+                    self.byo_bucket_input.clear();
+                    self.byo_prefix_input.clear();
+                    self.byo_access_key_input.clear();
+                    self.byo_secret_key_input.clear();
+                }
+                let _ = ok;
+                self.show_toast(&message);
+                if refresh {
+                    self.refresh_current_account();
+                }
             }
             BgEvent::BillingOrderUpdated {
                 gen,

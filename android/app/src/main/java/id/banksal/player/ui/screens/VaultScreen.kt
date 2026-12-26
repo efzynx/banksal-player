@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +28,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -52,6 +55,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,7 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -129,6 +135,11 @@ fun VaultScreen(
     onClose: () -> Unit,
     onRefresh: () -> Unit,
     onPickVaultFiles: () -> Unit,
+    onSelectUploadTarget: (String) -> Unit = {},
+    onSaveByoStorage: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onTestByoStorage: (String) -> Unit = {},
+    onSyncByoStorage: (String) -> Unit = {},
+    onDeleteByoStorage: (String) -> Unit = {},
     onDismissUpload: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
     onPauseUpload: (String) -> Unit = {},
@@ -146,16 +157,39 @@ fun VaultScreen(
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val isEn = !str.isIndonesian
+    val uriHandler = LocalUriHandler.current
     val quota = state.vaultQuota
     val tracks = state.vaultTracks
-    val isQuotaUnlimited = quota.quotaUnlimited || state.profileUser?.role.equals("owner", ignoreCase = true)
+    val isOwner = state.profileUser?.role.equals("owner", ignoreCase = true)
+    val isQuotaUnlimited = quota.quotaUnlimited || isOwner
+    val serverQuotaEmpty = !isQuotaUnlimited && quota.quotaBytes <= 0L
     val quotaRatio = if (!isQuotaUnlimited && quota.quotaBytes > 0L) {
         (quota.usedBytes.toFloat() / quota.quotaBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    var section by remember { mutableStateOf("vault") } // "vault" | "byo"
+    var sourceFilter by remember { mutableStateOf("all") } // "all" | "server" | "byo"
+    var showByoGuide by remember { mutableStateOf(false) }
+    var byoLabel by remember { mutableStateOf("") }
+    var byoEndpoint by remember { mutableStateOf("") }
+    var byoBucket by remember { mutableStateOf("") }
+    var byoPrefix by remember { mutableStateOf("") }
+    var byoAccessKey by remember { mutableStateOf("") }
+    var byoSecretKey by remember { mutableStateOf("") }
+
+    val serverCount = remember(tracks) { tracks.count { it.storageId.isNullOrBlank() } }
+    val byoTrackCount = tracks.size - serverCount
+    val visibleTracks = remember(tracks, sourceFilter) {
+        when (sourceFilter) {
+            "server" -> tracks.filter { it.storageId.isNullOrBlank() }
+            "byo" -> tracks.filter { !it.storageId.isNullOrBlank() }
+            else -> tracks
+        }
+    }
+
     val unknownArtist = if (isEn) "Unknown Artist" else "Artis Tidak Dikenal"
-    val groups = remember(tracks, isEn) {
-        groupVaultTracks(tracks, unknownArtist, str.singleNoAlbumLabel)
+    val groups = remember(visibleTracks, isEn) {
+        groupVaultTracks(visibleTracks, unknownArtist, str.singleNoAlbumLabel)
     }
 
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
@@ -252,20 +286,339 @@ fun VaultScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = if (selectionMode) 96.dp else 28.dp,
+                    bottom = if (selectionMode && section == "vault") 96.dp else 28.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item(key = "vault_section_tabs") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                "vault" to (if (isEn) "Vault & Files" else "Vault & File"),
+                                "byo" to "BYO R2 (${state.byoStorages.size})",
+                            ).forEach { (id, label) ->
+                                val active = section == id
+                                Surface(
+                                    onClick = { section = id },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) c.primary else c.base,
+                                    border = BorderStroke(1.dp, if (active) c.primary else c.borderSolid),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) c.onPrimary else c.ink,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (isEn) {
+                                "Server Vault uses tier quota · BYO R2 uses your own bucket (no quota, Private or Public download)."
+                            } else {
+                                "Vault Server memakai kuota tier · BYO R2 memakai bucket sendiri (tanpa kuota, Privat atau Publik unduh)."
+                            },
+                            color = c.soft,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+
+                if (section == "byo") {
+                    if (!state.byoActive) {
+                        item(key = "byo_inactive_notice") {
+                            BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
+                                Text(
+                                    text = if (isEn) {
+                                        "BYO R2 is not enabled on this account yet. Ask an admin or upgrade to a BYO plan."
+                                    } else {
+                                        "Fitur BYO R2 belum aktif pada akun ini. Hubungi admin atau pilih paket BYO."
+                                    },
+                                    color = c.accent,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "byo_connected_list") {
+                        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = if (isEn) "Connected BYO R2 Buckets" else "Bucket BYO R2 Tersambung",
+                                    color = c.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                if (state.byoStorages.isEmpty()) {
+                                    Text(
+                                        text = if (isEn) "No BYO R2 buckets connected yet." else "Belum ada bucket BYO R2 terhubung.",
+                                        color = c.soft,
+                                        fontSize = 12.sp,
+                                    )
+                                } else {
+                                    state.byoStorages.forEach { st ->
+                                        val bTracks = tracks.filter { it.storageId == st.id }
+                                        val bBytes = bTracks.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(c.base)
+                                                .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = st.label.ifBlank { st.bucket },
+                                                        color = c.ink,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "${st.bucket}${if (st.prefix.isNotBlank()) " / ${st.prefix}" else ""} · ${bTracks.size} · ${formatBytes(bBytes)}",
+                                                        color = c.soft,
+                                                        fontSize = 11.sp,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = st.status.ifBlank { "active" },
+                                                    color = if (st.status == "verified") c.vault else c.soft,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        onSelectUploadTarget(st.id)
+                                                        section = "vault"
+                                                        onPickVaultFiles()
+                                                    },
+                                                    enabled = state.byoActive && !state.byoBusy,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(32.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (isEn) "Upload here" else "Unggah",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                                Surface(
+                                                    onClick = { onTestByoStorage(st.id) },
+                                                    enabled = state.byoActive && !state.byoBusy,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = c.lowest,
+                                                    border = BorderStroke(1.dp, c.borderSolid),
+                                                ) {
+                                                    Text(
+                                                        text = if (isEn) "Test" else "Uji",
+                                                        color = c.ink,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                    )
+                                                }
+                                                Surface(
+                                                    onClick = { onSyncByoStorage(st.id) },
+                                                    enabled = state.byoActive && !state.byoBusy,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = c.lowest,
+                                                    border = BorderStroke(1.dp, c.borderSolid),
+                                                ) {
+                                                    Text(
+                                                        text = if (isEn) "Index" else "Indeks",
+                                                        color = c.ink,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                    )
+                                                }
+                                                Surface(
+                                                    onClick = { onDeleteByoStorage(st.id) },
+                                                    enabled = !state.byoBusy,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = c.error.copy(alpha = 0.12f),
+                                                    border = BorderStroke(1.dp, c.error.copy(alpha = 0.35f)),
+                                                ) {
+                                                    Text(
+                                                        text = if (isEn) "Remove" else "Hapus",
+                                                        color = c.error,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "byo_connect_form") {
+                        BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Connect R2 Bucket" else "Hubungkan Bucket R2",
+                                        color = c.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Surface(
+                                        onClick = { showByoGuide = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = c.accentSoft,
+                                        border = BorderStroke(1.dp, c.accentBorder),
+                                    ) {
+                                        Text(
+                                            text = if (isEn) "Guide" else "Panduan",
+                                            color = c.accent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = byoLabel,
+                                    onValueChange = { byoLabel = it },
+                                    label = { Text("Label") },
+                                    singleLine = true,
+                                    enabled = state.byoActive && !state.byoBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = byoEndpoint,
+                                    onValueChange = { byoEndpoint = it },
+                                    label = { Text("Endpoint S3 R2 (HTTPS)") },
+                                    placeholder = { Text("https://<account_id>.r2.cloudflarestorage.com") },
+                                    supportingText = {
+                                        Text(
+                                            if (isEn) "From R2 → Bucket Settings (no bucket name at the end)."
+                                            else "Dari R2 → Settings bucket (tanpa nama bucket di belakang).",
+                                        )
+                                    },
+                                    singleLine = true,
+                                    enabled = state.byoActive && !state.byoBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = byoBucket,
+                                        onValueChange = { byoBucket = it },
+                                        label = { Text(if (isEn) "Bucket" else "Nama bucket") },
+                                        singleLine = true,
+                                        enabled = state.byoActive && !state.byoBusy,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = byoPrefix,
+                                        onValueChange = { byoPrefix = it },
+                                        label = { Text("Prefix") },
+                                        singleLine = true,
+                                        enabled = state.byoActive && !state.byoBusy,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = byoAccessKey,
+                                    onValueChange = { byoAccessKey = it },
+                                    label = { Text("Access Key ID") },
+                                    supportingText = {
+                                        Text("R2 → Manage R2 API Tokens → Create API Token (Object Read & Write).")
+                                    },
+                                    singleLine = true,
+                                    enabled = state.byoActive && !state.byoBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = byoSecretKey,
+                                    onValueChange = { byoSecretKey = it },
+                                    label = { Text("Secret Access Key") },
+                                    supportingText = {
+                                        Text(
+                                            if (isEn) "Shown once after creation (not REST Token value)."
+                                            else "Muncul sekali saat token dibuat (bukan nilai REST Token).",
+                                        )
+                                    },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    enabled = state.byoActive && !state.byoBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = {
+                                        onSaveByoStorage(byoLabel, byoEndpoint, byoBucket, byoPrefix, byoAccessKey, byoSecretKey)
+                                        byoLabel = ""
+                                        byoEndpoint = ""
+                                        byoBucket = ""
+                                        byoPrefix = ""
+                                        byoAccessKey = ""
+                                        byoSecretKey = ""
+                                    },
+                                    enabled = state.byoActive && !state.byoBusy && byoEndpoint.isNotBlank() && byoBucket.isNotBlank() && byoAccessKey.isNotBlank() && byoSecretKey.isNotBlank(),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (state.byoBusy) {
+                                            if (isEn) "Saving..." else "Menyimpan..."
+                                        } else if (isEn) {
+                                            "Save BYO R2 Connection"
+                                        } else {
+                                            "Simpan Koneksi BYO R2"
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
                 item(key = "vault_quota_compact") {
                     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             BanksalMeterBar(
-                                label = if (isEn) "Vault Usage" else "Pemakaian Vault",
+                                label = if (isEn) "Server Vault Usage" else "Pemakaian Vault Server",
                                 valueText = if (isQuotaUnlimited) {
                                     "${formatBytesPrecise(quota.usedBytes)} / ${if (isEn) "Unlimited" else "Tanpa batas"}"
                                 } else if (quota.quotaBytes > 0L) {
@@ -276,11 +629,121 @@ fun VaultScreen(
                                 ratio = if (isQuotaUnlimited) 0f else quotaRatio,
                                 fillColor = c.vault,
                             )
+                            if (state.byoActive && state.byoStorages.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Target:" else "Tujuan:",
+                                        color = c.soft,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Surface(
+                                        onClick = { onSelectUploadTarget("") },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (state.vaultUploadTargetId.isEmpty()) c.accentSoft else c.lowest,
+                                        border = BorderStroke(1.dp, if (state.vaultUploadTargetId.isEmpty()) c.accentBorder else c.borderSolid),
+                                    ) {
+                                        Text(
+                                            text = if (isEn) "Server" else "Server",
+                                            color = if (state.vaultUploadTargetId.isEmpty()) c.accent else c.soft,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    state.byoStorages.forEach { st ->
+                                        val selected = state.vaultUploadTargetId == st.id
+                                        Surface(
+                                            onClick = { onSelectUploadTarget(st.id) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (selected) c.vault.copy(alpha = 0.16f) else c.lowest,
+                                            border = BorderStroke(1.dp, if (selected) c.vaultBorder else c.borderSolid),
+                                        ) {
+                                            Text(
+                                                text = "BYO · ${st.label.ifBlank { st.bucket }}",
+                                                color = if (selected) c.vault else c.soft,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (serverQuotaEmpty && state.vaultUploadTargetId.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.accent.copy(alpha = 0.12f))
+                                        .border(1.dp, c.accentBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (state.byoActive) {
+                                            if (isEn) "Server quota is 0 B. Use BYO R2 to upload."
+                                            else "Kuota server 0 B. Gunakan BYO R2 untuk mengunggah."
+                                        } else {
+                                            if (isEn) "Server quota is 0 B. Upgrade plan to upload."
+                                            else "Kuota server 0 B. Upgrade paket untuk mengunggah."
+                                        },
+                                        color = c.ink,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (state.byoActive) {
+                                        TextButton(onClick = { section = "byo" }) {
+                                            Text(if (isEn) "Open BYO" else "Buka BYO", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                             if (tracks.isNotEmpty() && !selectionMode) {
                                 Text(
                                     text = if (isEn) "Long-press a track or folder to select." else "Tekan lama lagu atau folder untuk memilih.",
                                     color = c.placeholder,
                                     fontSize = 10.5.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "vault_source_filters") {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "all" to (if (isEn) "All (${tracks.size})" else "Semua (${tracks.size})"),
+                            "server" to "Server ($serverCount)",
+                            "byo" to "BYO R2 ($byoTrackCount)",
+                        ).forEach { (id, label) ->
+                            val active = sourceFilter == id
+                            Surface(
+                                onClick = {
+                                    if (sourceFilter != id) {
+                                        sourceFilter = id
+                                        selectedIds = emptySet()
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) c.accentSoft else c.base,
+                                border = BorderStroke(1.dp, if (active) c.accentBorder else c.borderSolid),
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) c.accent else c.soft,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
                         }
@@ -417,11 +880,15 @@ fun VaultScreen(
                     }
                 }
 
-                if (tracks.isEmpty()) {
+                if (visibleTracks.isEmpty()) {
                     item(key = "vault_empty") {
                         BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 18.dp) {
                             Text(
-                                text = str.vaultEmptyState,
+                                text = when (sourceFilter) {
+                                    "byo" -> if (isEn) "No BYO R2 tracks yet. Upload or index a bucket from the BYO R2 tab." else "Belum ada lagu BYO R2. Unggah atau indeks bucket dari tab BYO R2."
+                                    "server" -> if (isEn) "No server Vault tracks yet." else "Belum ada lagu di Vault server."
+                                    else -> str.vaultEmptyState
+                                },
                                 color = c.soft,
                                 fontSize = 12.5.sp,
                                 lineHeight = 18.sp,
@@ -551,12 +1018,13 @@ fun VaultScreen(
                         }
                     }
                 }
+                }
             }
         }
 
         // Compact Floating Action Bar (1 slim row, 3 actions: All · Visibility · Delete)
         AnimatedVisibility(
-            visible = selectionMode,
+            visible = selectionMode && section == "vault",
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
             modifier = Modifier
@@ -744,6 +1212,74 @@ fun VaultScreen(
             dismissButton = {
                 TextButton(onClick = { pendingPublicDownloadTracks = null }) {
                     Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
+    }
+
+    if (showByoGuide) {
+        AlertDialog(
+            onDismissRequest = { showByoGuide = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    text = if (isEn) "Cloudflare R2 Credential Guide" else "Panduan Kredensial Cloudflare R2",
+                    color = c.ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (isEn) {
+                            "1. Create a bucket: Cloudflare Dashboard → R2 Object Storage → Create bucket. Use that name in Bucket."
+                        } else {
+                            "1. Buat bucket: Cloudflare Dashboard → R2 Object Storage → Create bucket. Isi namanya ke kolom Nama bucket."
+                        },
+                        color = c.soft,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = if (isEn) {
+                            "2. S3 API Endpoint: open bucket Settings (or Account Details) and use https://<account_id>.r2.cloudflarestorage.com (no bucket name at the end)."
+                        } else {
+                            "2. Endpoint S3 R2: buka Settings bucket (atau Account Details) lalu pakai https://<account_id>.r2.cloudflarestorage.com (tanpa nama bucket di belakang)."
+                        },
+                        color = c.soft,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = if (isEn) {
+                            "3. Access Key ID & Secret Access Key: R2 → Manage R2 API Tokens → Create API Token → Object Read & Write → Apply to specific buckets only. Copy both keys shown once (not the REST Token value)."
+                        } else {
+                            "3. Access Key ID & Secret Access Key: R2 → Manage R2 API Tokens → Create API Token → Object Read & Write → Apply to specific buckets only. Salin kedua key yang muncul sekali (bukan nilai REST API Token)."
+                        },
+                        color = c.soft,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = if (isEn) {
+                            "4. Save, tap Test, then tap Upload or Index for existing files."
+                        } else {
+                            "4. Simpan, tekan Uji, lalu tekan Unggah atau Indeks untuk file yang sudah ada."
+                        },
+                        color = c.soft,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { uriHandler.openUri("https://dash.cloudflare.com/") }) {
+                    Text(if (isEn) "Open Cloudflare" else "Buka Cloudflare", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showByoGuide = false }) {
+                    Text(if (isEn) "Got it" else "Mengerti", color = c.soft)
                 }
             },
         )
@@ -1068,7 +1604,7 @@ internal fun VaultUploadProgressRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = task.filename,
+                    text = if (task.targetLabel.isNotBlank()) "${task.filename} · ${task.targetLabel}" else task.filename,
                     color = c.ink,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,

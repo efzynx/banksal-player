@@ -134,6 +134,19 @@ object BanksalNativeBridge {
         resumeUploadId: String,
         resumeOffset: Long,
     ): String
+    @JvmStatic private external fun nativeUploadVaultFileResumableTo(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String,
+        resumeOffset: Long,
+        storageId: String,
+    ): String
+    @JvmStatic private external fun nativeListByoStorages(): String
+    @JvmStatic private external fun nativePutByoStorage(bodyJson: String): String
+    @JvmStatic private external fun nativeTestByoStorage(id: String): String
+    @JvmStatic private external fun nativeSyncByoStorage(id: String): String
+    @JvmStatic private external fun nativeDeleteByoStorage(id: String): String
     @JvmStatic private external fun nativeSetUploadPaused(taskId: String, paused: Boolean): String
     @JvmStatic private external fun nativeCancelUpload(taskId: String): String
     @JvmStatic private external fun nativeCancelUploadSession(taskId: String, savedUploadId: String): String
@@ -339,6 +352,21 @@ object BanksalNativeBridge {
         resumeOffset: Long = 0L,
     ): Result<UploadResumeResult> =
         decode(nativeUploadVaultFileResumable(taskId, localPath, filename, resumeUploadId, resumeOffset))
+    fun uploadVaultFileResumableTo(
+        taskId: String,
+        localPath: String,
+        filename: String,
+        resumeUploadId: String = "",
+        resumeOffset: Long = 0L,
+        storageId: String = "",
+    ): Result<UploadResumeResult> =
+        decode(nativeUploadVaultFileResumableTo(taskId, localPath, filename, resumeUploadId, resumeOffset, storageId))
+    fun listByoStorages(): Result<ByoStorageListPayload> = decode(nativeListByoStorages())
+    fun putByoStorage(body: ByoStoragePutBody): Result<ByoStorageItem> =
+        decode(nativePutByoStorage(json.encodeToString(ByoStoragePutBody.serializer(), body)))
+    fun testByoStorage(id: String): Result<ByoStorageTestPayload> = decode(nativeTestByoStorage(id))
+    fun syncByoStorage(id: String): Result<Boolean> = decode(nativeSyncByoStorage(id))
+    fun deleteByoStorage(id: String): Result<Boolean> = decode(nativeDeleteByoStorage(id))
     fun setUploadPaused(taskId: String, paused: Boolean): Result<Boolean> =
         decode(nativeSetUploadPaused(taskId, paused))
     fun cancelUpload(taskId: String): Result<Boolean> =

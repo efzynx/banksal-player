@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
+import id.banksal.player.core.ByoStorageItem
 import id.banksal.player.core.AutoSyncPrefs
 import id.banksal.player.core.BanksalBridge
 import id.banksal.player.core.computeAutoSyncPlan
@@ -64,6 +65,8 @@ data class VaultUploadTask(
     val bytesPerSec: Long = 0L,
     val errorMessage: String? = null,
     val localPath: String = "",
+    val storageId: String = "",
+    val targetLabel: String = "",
 ) {
     val progressFraction: Float?
         get() = when (stage) {
@@ -157,6 +160,11 @@ data class MainUiState(
     val vaultTracks: List<PlayerTrack> = emptyList(),
     val vaultTracksLoading: Boolean = false,
     val vaultBulkBusy: Boolean = false,
+    val byoActive: Boolean = false,
+    val byoStorages: List<ByoStorageItem> = emptyList(),
+    val byoBusy: Boolean = false,
+    val vaultUploadTargetId: String = "",
+    val vaultUploadTargetTouched: Boolean = false,
 
     // Sleep Timer & DAC Volume HUD (Fase 7)
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,

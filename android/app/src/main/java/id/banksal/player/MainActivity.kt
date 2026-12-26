@@ -1227,6 +1227,11 @@ private fun BanksalRootApp(
                         arrayOf("audio/flac", "audio/mp4", "audio/x-m4a", "audio/*", "application/octet-stream"),
                     )
                 },
+                onSelectUploadTarget = vm::setVaultUploadTarget,
+                onSaveByoStorage = vm::saveByoStorage,
+                onTestByoStorage = vm::testByoStorage,
+                onSyncByoStorage = vm::syncByoStorage,
+                onDeleteByoStorage = vm::deleteByoStorage,
                 onDismissUpload = vm::dismissUploadTask,
                 onRetryUpload = vm::retryVaultUpload,
                 onPauseUpload = vm::pauseUploadTask,

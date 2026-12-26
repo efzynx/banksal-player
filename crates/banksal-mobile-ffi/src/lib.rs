@@ -3409,6 +3409,17 @@ pub fn op_upload_vault_file_resumable(
     resume_upload_id: &str,
     resume_offset: u64,
 ) -> String {
+    op_upload_vault_file_resumable_to(task_id, local_path, filename, resume_upload_id, resume_offset, "")
+}
+
+pub fn op_upload_vault_file_resumable_to(
+    task_id: &str,
+    local_path: &str,
+    filename: &str,
+    resume_upload_id: &str,
+    resume_offset: u64,
+    storage_id: &str,
+) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
@@ -3509,9 +3520,14 @@ pub fn op_upload_vault_file_resumable(
             });
         }
     };
-    let res = core.rt.block_on(cli.upload_vault_file_resumable(
+    let target_storage = {
+        let s = storage_id.trim();
+        if s.is_empty() { None } else { Some(s) }
+    };
+    let res = core.rt.block_on(cli.upload_vault_file_resumable_to(
         &path,
         &fname,
+        target_storage,
         resume,
         ctrl.pause.clone(),
         ctrl.cancel.clone(),
@@ -3557,6 +3573,118 @@ pub fn op_upload_vault_file_resumable(
                 err_json_api(&e, en)
             }
         }
+    }
+}
+
+pub fn op_list_byo_storages() -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.list_byo_storages()) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_put_byo_storage(body_json: &str) -> String {
+    #[derive(serde::Deserialize, Default)]
+    struct PutArg {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        endpoint: String,
+        #[serde(default)]
+        bucket: String,
+        #[serde(default)]
+        region: String,
+        #[serde(default)]
+        prefix: String,
+        #[serde(default)]
+        access_key: String,
+        #[serde(default)]
+        secret_key: String,
+    }
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let arg: PutArg = match serde_json::from_str(body_json) {
+        Ok(a) => a,
+        Err(e) => return err_json(format!("Payload BYO tidak valid: {e}")),
+    };
+    let en = core_is_english(&core);
+    let body = banksal_core::BYOStoragePutBody {
+        id: arg.id,
+        label: arg.label,
+        endpoint: arg.endpoint,
+        bucket: arg.bucket,
+        region: if arg.region.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            arg.region
+        },
+        prefix: arg.prefix,
+        access_key: arg.access_key,
+        secret_key: arg.secret_key,
+    };
+    match core.rt.block_on(cli.put_byo_storage(&body)) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_test_byo_storage(id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.test_byo_storage(id.trim())) {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_sync_byo_storage(id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.sync_byo_storage(id.trim())) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_delete_byo_storage(id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.delete_byo_storage(id.trim())) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json_api(&e, en),
     }
 }
 
@@ -4893,6 +5021,74 @@ mod android_jni {
         let rid = jstr(&mut env, resume_upload_id);
         let off = resume_offset.max(0) as u64;
         ret_str(&env, op_upload_vault_file_resumable(&tid, &lp, &fnm, &rid, off))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUploadVaultFileResumableTo(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        task_id: JString<'_>,
+        local_path: JString<'_>,
+        filename: JString<'_>,
+        resume_upload_id: JString<'_>,
+        resume_offset: jni::sys::jlong,
+        storage_id: JString<'_>,
+    ) -> jstring {
+        let tid = jstr(&mut env, task_id);
+        let lp = jstr(&mut env, local_path);
+        let fnm = jstr(&mut env, filename);
+        let rid = jstr(&mut env, resume_upload_id);
+        let off = resume_offset.max(0) as u64;
+        let sid = jstr(&mut env, storage_id);
+        ret_str(&env, op_upload_vault_file_resumable_to(&tid, &lp, &fnm, &rid, off, &sid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListByoStorages(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_list_byo_storages())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativePutByoStorage(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        body_json: JString<'_>,
+    ) -> jstring {
+        let bj = jstr(&mut env, body_json);
+        ret_str(&env, op_put_byo_storage(&bj))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeTestByoStorage(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+    ) -> jstring {
+        let sid = jstr(&mut env, id);
+        ret_str(&env, op_test_byo_storage(&sid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeSyncByoStorage(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+    ) -> jstring {
+        let sid = jstr(&mut env, id);
+        ret_str(&env, op_sync_byo_storage(&sid))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDeleteByoStorage(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+    ) -> jstring {
+        let sid = jstr(&mut env, id);
+        ret_str(&env, op_delete_byo_storage(&sid))
     }
 
     #[unsafe(no_mangle)]

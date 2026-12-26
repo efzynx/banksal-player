@@ -649,6 +649,67 @@ pub struct VaultQuota {
     pub byo_expires_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BYOStorage {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub last_verified_at: Option<i64>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BYOStorageListResponse {
+    #[serde(default)]
+    pub byo_active: bool,
+    #[serde(default)]
+    pub storages: Vec<BYOStorage>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct BYOStoragePutBody {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub label: String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    pub prefix: String,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BYOStorageSaveResponse {
+    #[serde(default)]
+    pub storage: BYOStorage,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BYOStorageTestResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct TokenMeta {
     #[serde(default)]

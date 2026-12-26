@@ -17,6 +17,7 @@ import id.banksal.player.core.AppSettings
 import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.AutoSyncPrefs
 import id.banksal.player.core.BanksalBridge
+import id.banksal.player.core.ByoStoragePutBody
 import id.banksal.player.core.computeAutoSyncPlan
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.CachedTrackEntry
@@ -158,6 +159,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 plainLyrics = "",
                                 player = PlayerStatePayload(),
                                 vaultQuota = VaultQuota(),
+                                byoActive = false,
+                                byoStorages = emptyList(),
+                                byoBusy = false,
+                                vaultUploadTargetId = "",
+                                vaultUploadTargetTouched = false,
                                 profileStats = ProfileStatsPayload(),
                                 statsPeriodPayload = null,
                                 statsChartLoading = false,
@@ -568,6 +574,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
+                            byoActive = false,
+                            byoStorages = emptyList(),
+                            byoBusy = false,
+                            vaultUploadTargetId = "",
+                            vaultUploadTargetTouched = false,
                             profileStats = ProfileStatsPayload(),
                             statsPeriodPayload = null,
                             statsChartLoading = false,
@@ -642,6 +653,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             plainLyrics = "",
                             player = PlayerStatePayload(),
                             vaultQuota = VaultQuota(),
+                            byoActive = false,
+                            byoStorages = emptyList(),
+                            byoBusy = false,
+                            vaultUploadTargetId = "",
+                            vaultUploadTargetTouched = false,
                             profileStats = ProfileStatsPayload(),
                             statsPeriodPayload = null,
                             statsChartLoading = false,
@@ -708,6 +724,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     plainLyrics = "",
                     player = PlayerStatePayload(),
                     vaultQuota = VaultQuota(),
+                    byoActive = false,
+                    byoStorages = emptyList(),
+                    byoBusy = false,
+                    vaultUploadTargetId = "",
+                    vaultUploadTargetTouched = false,
                     profileStats = ProfileStatsPayload(),
                     statsPeriodPayload = null,
                     statsChartLoading = false,
@@ -1303,6 +1324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val accts = bridge.listAccounts().getOrDefault(emptyList())
             val quota = bridge.vaultQuota().getOrNull()
+            val byoResp = bridge.listByoStorages().getOrNull()
             val stats = bridge.getProfileStats().getOrNull()
             val profile = bridge.getProfile().getOrNull()
             val vaultLib = bridge.loadLibrary("personal", "").getOrNull()
@@ -1310,9 +1332,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val avatarPath = profile?.let { resolveAvatarPath(it) }
             if (accountGen.get() != gen) return@launch
             _ui.update { s ->
+                val nextQuota = quota ?: s.vaultQuota
+                val nextByoActive = byoResp?.byoActive ?: s.byoActive
+                val nextStorages = byoResp?.storages ?: s.byoStorages
+                var nextTarget = s.vaultUploadTargetId
+                var nextTouched = s.vaultUploadTargetTouched
+                if (!nextByoActive || (nextTarget.isNotEmpty() && nextStorages.none { it.id == nextTarget })) {
+                    if (nextTarget.isNotEmpty()) {
+                        nextTouched = true
+                    }
+                    nextTarget = ""
+                }
+                if (!nextTouched && nextTarget.isEmpty() && nextByoActive && !nextQuota.quotaUnlimited && nextQuota.quotaBytes <= 0L) {
+                    nextTarget = nextStorages.firstOrNull { it.status == "verified" }?.id.orEmpty()
+                }
                 s.copy(
                     savedAccounts = accts,
-                    vaultQuota = quota ?: s.vaultQuota,
+                    vaultQuota = nextQuota,
+                    byoActive = nextByoActive,
+                    byoStorages = nextStorages,
+                    vaultUploadTargetId = nextTarget,
+                    vaultUploadTargetTouched = nextTouched,
                     profileStats = stats ?: s.profileStats,
                     profileStatsLoading = false,
                     profileUser = profile ?: s.profileUser,
@@ -2603,12 +2643,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val res = bridge.uploadVaultFileResumable(
+            val res = bridge.uploadVaultFileResumableTo(
                 taskId,
                 file.absolutePath,
                 task.filename,
                 savedResume?.first.orEmpty(),
                 savedResume?.second ?: 0L,
+                task.storageId,
             )
             lastUploadSample = null
             res.onSuccess { out ->
@@ -2728,8 +2769,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uploadVaultUris(uris: List<Uri>) {
+    fun setVaultUploadTarget(storageId: String) {
+        _ui.update { it.copy(vaultUploadTargetId = storageId.trim(), vaultUploadTargetTouched = true) }
+    }
+
+    private fun uploadTargetLabelFor(storageId: String, state: MainUiState, isEn: Boolean): String {
+        val sid = storageId.trim()
+        if (sid.isEmpty()) return if (isEn) "Server Vault" else "Vault Server"
+        val found = state.byoStorages.firstOrNull { it.id == sid }
+        return if (found != null) {
+            val name = found.label.ifBlank { found.bucket }
+            "BYO R2 · $name"
+        } else {
+            "BYO R2"
+        }
+    }
+
+    fun uploadVaultUris(uris: List<Uri>, explicitStorageId: String? = null) {
         if (uris.isEmpty()) return
+        val cur = _ui.value
+        val isEn = !uiStrings().isIndonesian
+        val targetStorageId = (explicitStorageId ?: cur.vaultUploadTargetId).trim()
+        val isOwner = cur.profileUser?.role.equals("owner", ignoreCase = true)
+        if (targetStorageId.isEmpty() && !isOwner && !cur.vaultQuota.quotaUnlimited && cur.vaultQuota.quotaBytes <= 0L) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (isEn) {
+                        "Server Vault quota is 0 B. Select a BYO R2 bucket or upgrade your plan."
+                    } else {
+                        "Kuota Vault server 0 B. Pilih bucket BYO R2 atau upgrade paket."
+                    },
+                    statusIsError = true,
+                )
+            }
+            return
+        }
+        if (targetStorageId.isNotEmpty() && !cur.byoActive) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (isEn) {
+                        "BYO R2 is not enabled on this account."
+                    } else {
+                        "Fitur BYO R2 belum aktif pada akun ini."
+                    },
+                    statusIsError = true,
+                )
+            }
+            return
+        }
+        val targetLabel = uploadTargetLabelFor(targetStorageId, cur, isEn)
         val app = getApplication<Application>()
         val resolver = app.contentResolver
 
@@ -2737,13 +2825,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val displayName = resolveDisplayName(resolver, uri) ?: "track_${System.currentTimeMillis()}.flac"
             val size = resolveFileSize(resolver, uri)
             val id = UUID.randomUUID().toString()
-            Triple(id, uri, VaultUploadTask(id = id, filename = displayName, stage = UploadStage.QUEUED, totalBytes = size))
+            Triple(
+                id,
+                uri,
+                VaultUploadTask(
+                    id = id,
+                    filename = displayName,
+                    stage = UploadStage.QUEUED,
+                    totalBytes = size,
+                    storageId = targetStorageId,
+                    targetLabel = targetLabel,
+                ),
+            )
         }
 
         _ui.update { s ->
             s.copy(
                 vaultUploads = s.vaultUploads + tasks.map { it.third },
-                statusMessage = "${tasks.size} berkas siap diunggah ke Vault Pribadi.",
+                statusMessage = if (isEn) {
+                    "${tasks.size} file(s) queued for $targetLabel."
+                } else {
+                    "${tasks.size} berkas siap diunggah ke $targetLabel."
+                },
             )
         }
 
@@ -2917,12 +3020,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val uploadRes = bridge.uploadVaultFileResumable(
+                val uploadRes = bridge.uploadVaultFileResumableTo(
                     taskId,
                     tmpFile.absolutePath,
                     initialTask.filename,
                     savedResume?.first.orEmpty(),
                     savedResume?.second ?: 0L,
+                    initialTask.storageId,
                 )
                 lastUploadSample = null
 
@@ -3080,10 +3184,177 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadVaultQuota() {
+        val gen = accountGen.get()
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.vaultQuota().onSuccess { q ->
-                _ui.update { it.copy(vaultQuota = q) }
+            val qRes = bridge.vaultQuota()
+            val bRes = bridge.listByoStorages()
+            if (accountGen.get() != gen) return@launch
+            _ui.update { s ->
+                val nextQuota = qRes.getOrElse { s.vaultQuota }
+                val nextByoActive = bRes.getOrNull()?.byoActive ?: s.byoActive
+                val nextStorages = bRes.getOrNull()?.storages ?: s.byoStorages
+                var nextTarget = s.vaultUploadTargetId
+                var nextTouched = s.vaultUploadTargetTouched
+                if (!nextByoActive || (nextTarget.isNotEmpty() && nextStorages.none { it.id == nextTarget })) {
+                    if (nextTarget.isNotEmpty()) {
+                        nextTouched = true
+                    }
+                    nextTarget = ""
+                }
+                if (!nextTouched && nextTarget.isEmpty() && nextByoActive && !nextQuota.quotaUnlimited && nextQuota.quotaBytes <= 0L) {
+                    nextTarget = nextStorages.firstOrNull { it.status == "verified" }?.id.orEmpty()
+                }
+                s.copy(
+                    vaultQuota = nextQuota,
+                    byoActive = nextByoActive,
+                    byoStorages = nextStorages,
+                    vaultUploadTargetId = nextTarget,
+                    vaultUploadTargetTouched = nextTouched,
+                )
             }
+        }
+    }
+
+    fun saveByoStorage(label: String, endpoint: String, bucket: String, prefix: String, accessKey: String, secretKey: String) {
+        val isEn = !uiStrings().isIndonesian
+        if (endpoint.isBlank() || bucket.isBlank() || accessKey.isBlank() || secretKey.isBlank()) {
+            _ui.update {
+                it.copy(
+                    statusMessage = if (isEn) {
+                        "Endpoint, bucket name, Access Key ID, and Secret Access Key are required."
+                    } else {
+                        "Endpoint, nama bucket, Access Key ID, dan Secret Access Key wajib diisi."
+                    },
+                    statusIsError = true,
+                )
+            }
+            return
+        }
+        val gen = accountGen.get()
+        _ui.update { it.copy(byoBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.putByoStorage(
+                ByoStoragePutBody(
+                    label = label.trim().ifBlank { bucket.trim() },
+                    endpoint = endpoint.trim(),
+                    bucket = bucket.trim(),
+                    region = "auto",
+                    prefix = prefix.trim(),
+                    accessKey = accessKey.trim(),
+                    secretKey = secretKey.trim(),
+                ),
+            ).onSuccess {
+                if (accountGen.get() != gen) return@onSuccess
+                _ui.update {
+                    it.copy(
+                        byoBusy = false,
+                        statusMessage = if (isEn) "BYO R2 credentials saved." else "Kredensial BYO R2 disimpan terenkripsi.",
+                        statusIsError = false,
+                    )
+                }
+                loadVaultQuota()
+            }.onFailure { err ->
+                if (accountGen.get() != gen) return@onFailure
+                _ui.update {
+                    it.copy(
+                        byoBusy = false,
+                        statusMessage = err.message ?: if (isEn) "Failed to save BYO R2." else "Gagal menyimpan BYO R2.",
+                        statusIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun testByoStorage(id: String) {
+        val isEn = !uiStrings().isIndonesian
+        val gen = accountGen.get()
+        _ui.update { it.copy(byoBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.testByoStorage(id)
+                .onSuccess {
+                    if (accountGen.get() != gen) return@onSuccess
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = if (isEn) "BYO R2 connection verified." else "Koneksi bucket BYO R2 berhasil diverifikasi.",
+                            statusIsError = false,
+                        )
+                    }
+                    loadVaultQuota()
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != gen) return@onFailure
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = err.message ?: if (isEn) "Connection test failed." else "Uji koneksi BYO R2 gagal.",
+                            statusIsError = true,
+                        )
+                    }
+                    loadVaultQuota()
+                }
+        }
+    }
+
+    fun syncByoStorage(id: String) {
+        val isEn = !uiStrings().isIndonesian
+        val gen = accountGen.get()
+        _ui.update { it.copy(byoBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.syncByoStorage(id)
+                .onSuccess {
+                    if (accountGen.get() != gen) return@onSuccess
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = if (isEn) "BYO R2 indexing started. Refresh shortly." else "Indeks bucket BYO R2 dimulai. Segarkan sebentar lagi.",
+                            statusIsError = false,
+                        )
+                    }
+                    loadServerLibrary()
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != gen) return@onFailure
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = err.message ?: if (isEn) "Failed to start BYO indexing." else "Gagal memulai indeks BYO R2.",
+                            statusIsError = true,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun deleteByoStorage(id: String) {
+        val isEn = !uiStrings().isIndonesian
+        val gen = accountGen.get()
+        _ui.update { it.copy(byoBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.deleteByoStorage(id)
+                .onSuccess {
+                    if (accountGen.get() != gen) return@onSuccess
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = if (isEn) "BYO R2 connection removed." else "Koneksi BYO R2 dihapus.",
+                            statusIsError = false,
+                        )
+                    }
+                    loadVaultQuota()
+                    loadServerLibrary()
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != gen) return@onFailure
+                    _ui.update {
+                        it.copy(
+                            byoBusy = false,
+                            statusMessage = err.message ?: if (isEn) "Failed to delete BYO R2." else "Gagal menghapus BYO R2.",
+                            statusIsError = true,
+                        )
+                    }
+                }
         }
     }
 

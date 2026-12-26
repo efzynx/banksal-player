@@ -42,6 +42,47 @@ data class VaultQuota(
     @SerialName("used_bytes") val usedBytes: Long = 0,
     @SerialName("quota_bytes") val quotaBytes: Long = 0,
     @SerialName("quota_unlimited") val quotaUnlimited: Boolean = false,
+    @SerialName("byo_enabled") val byoEnabled: Boolean = false,
+    @SerialName("byo_active") val byoActive: Boolean = false,
+)
+
+@Serializable
+data class ByoStorageItem(
+    val id: String = "",
+    val label: String = "",
+    val provider: String = "r2",
+    val endpoint: String = "",
+    val bucket: String = "",
+    val region: String = "auto",
+    val prefix: String = "",
+    val status: String = "",
+    @SerialName("last_verified_at") val lastVerifiedAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+)
+
+@Serializable
+data class ByoStorageListPayload(
+    @SerialName("byo_active") val byoActive: Boolean = false,
+    val storages: List<ByoStorageItem> = emptyList(),
+)
+
+@Serializable
+data class ByoStoragePutBody(
+    val id: String = "",
+    val label: String = "",
+    val endpoint: String,
+    val bucket: String,
+    val region: String = "auto",
+    val prefix: String = "",
+    @SerialName("access_key") val accessKey: String,
+    @SerialName("secret_key") val secretKey: String,
+)
+
+@Serializable
+data class ByoStorageTestPayload(
+    val ok: Boolean = false,
+    val status: String = "",
 )
 
 @Serializable
