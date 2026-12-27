@@ -170,7 +170,7 @@ fun VaultScreen(
     onClearCompletedUploads: () -> Unit = {},
     onDeleteVaultTracks: (List<PlayerTrack>) -> Unit,
     onUpdateVaultVisibility: (List<PlayerTrack>, String) -> Unit,
-    onEditVaultMetadata: (PlayerTrack, String, String, String, Int) -> Unit,
+    onEditVaultMetadata: (PlayerTrack, String, String, String, String, Int) -> Unit,
     onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -1283,9 +1283,9 @@ fun VaultScreen(
             track = pendingEdit,
             isEnglish = isEn,
             onDismiss = { editTrack = null },
-            onSave = { title, artist, album, trackNo ->
+            onSave = { title, artist, album, albumArtist, trackNo ->
                 editTrack = null
-                onEditVaultMetadata(pendingEdit, title, artist, album, trackNo)
+                onEditVaultMetadata(pendingEdit, title, artist, album, albumArtist, trackNo)
             },
         )
     }

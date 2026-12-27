@@ -100,6 +100,7 @@ impl LocalStore {
                  title TEXT NOT NULL,
                  artist TEXT NOT NULL,
                  album TEXT NOT NULL,
+                 album_artist TEXT,
                  track_no INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL
              );
@@ -130,6 +131,11 @@ impl LocalStore {
         // Migrasi aman untuk basis data lama yang belum memiliki `accounts.server_user_id`.
         let _ = conn.execute(
             "ALTER TABLE accounts ADD COLUMN server_user_id INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // Safe migration for databases created before `track_meta_overrides.album_artist`.
+        let _ = conn.execute(
+            "ALTER TABLE track_meta_overrides ADD COLUMN album_artist TEXT",
             [],
         );
         // Migrasi aman `cached_tracks` lama (PK `track_id`) -> PK `(account_id, track_id)`.
@@ -1143,15 +1149,24 @@ impl LocalStore {
         let now = now_epoch();
         let conn = self.conn.lock().expect("lock store");
         conn.execute(
-            "INSERT INTO track_meta_overrides(track_id, title, artist, album, track_no, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO track_meta_overrides(track_id, title, artist, album, album_artist, track_no, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(track_id) DO UPDATE SET
                title = excluded.title,
                artist = excluded.artist,
                album = excluded.album,
+               album_artist = excluded.album_artist,
                track_no = excluded.track_no,
                updated_at = excluded.updated_at",
-            params![ov.track_id, ov.title, ov.artist, ov.album, ov.track_no, now],
+            params![
+                ov.track_id,
+                ov.title,
+                ov.artist,
+                ov.album,
+                ov.album_artist,
+                ov.track_no,
+                now
+            ],
         )?;
         Ok(())
     }
@@ -1168,7 +1183,7 @@ impl LocalStore {
     pub fn list_track_meta_overrides(&self) -> Result<Vec<TrackMetaOverride>> {
         let conn = self.conn.lock().expect("lock store");
         let mut stmt = conn.prepare(
-            "SELECT track_id, title, artist, album, track_no FROM track_meta_overrides",
+            "SELECT track_id, title, artist, album, album_artist, track_no FROM track_meta_overrides",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(TrackMetaOverride {
@@ -1176,7 +1191,8 @@ impl LocalStore {
                 title: r.get(1)?,
                 artist: r.get(2)?,
                 album: r.get(3)?,
-                track_no: r.get(4)?,
+                album_artist: r.get(4)?,
+                track_no: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1197,14 +1213,25 @@ impl LocalStore {
             overrides.into_iter().map(|o| (o.track_id.clone(), o)).collect();
         for t in tracks.iter_mut() {
             if let Some(ov) = map.get(&t.id) {
+                let prev_artist = t.artist.trim().to_string();
+                let next_artist = ov.artist.trim();
+                let artist_changed = !next_artist.is_empty() && next_artist != prev_artist;
                 if !ov.title.trim().is_empty() {
                     t.title = ov.title.clone();
                 }
-                if !ov.artist.trim().is_empty() {
+                if !next_artist.is_empty() {
                     t.artist = ov.artist.clone();
                 }
                 if !ov.album.trim().is_empty() {
                     t.album = ov.album.clone();
+                }
+                if let Some(ref aa) = ov.album_artist {
+                    t.album_artist = aa.trim().to_string();
+                } else if artist_changed
+                    && (t.album_artist.trim().is_empty() || t.album_artist.trim() == prev_artist)
+                {
+                    // Mirror artist -> album_artist sync for non-compilation tracks on offline fallback.
+                    t.album_artist = next_artist.to_string();
                 }
                 if ov.track_no > 0 {
                     t.track_no = ov.track_no;
@@ -1432,6 +1459,7 @@ mod tests {
                 title: "Teh Hijau (Remaster)".into(),
                 artist: "Tulus".into(),
                 album: "Monokrom".into(),
+                album_artist: Some("Various Artists".into()),
                 track_no: 4,
             })
             .unwrap();
@@ -1439,7 +1467,47 @@ mod tests {
         store.apply_track_meta_overrides(&mut items);
         assert_eq!(items[0].title, "Teh Hijau (Remaster)");
         assert_eq!(items[0].album, "Monokrom");
+        assert_eq!(items[0].album_artist, "Various Artists");
         assert_eq!(items[0].track_no, 4);
+        // Clearing album_artist locally stores empty string and clears the field on apply.
+        store
+            .save_track_meta_override(&TrackMetaOverride {
+                track_id: "trk-1".into(),
+                title: "Teh Hijau (Remaster)".into(),
+                artist: "Tulus".into(),
+                album: "Monokrom".into(),
+                album_artist: Some(String::new()),
+                track_no: 4,
+            })
+            .unwrap();
+        store.apply_track_meta_overrides(&mut items);
+        assert_eq!(items[0].album_artist, "");
+        // None preserves custom compilation album_artist when artist changes.
+        let mut untouched = vec![PlayerTrack {
+            album_artist: "Keep Me".into(),
+            ..trk.clone()
+        }];
+        store
+            .save_track_meta_override(&TrackMetaOverride {
+                track_id: "trk-1".into(),
+                title: "Teh Hijau (Remaster)".into(),
+                artist: "New Artist".into(),
+                album: "Monokrom".into(),
+                album_artist: None,
+                track_no: 4,
+            })
+            .unwrap();
+        store.apply_track_meta_overrides(&mut untouched);
+        assert_eq!(untouched[0].album_artist, "Keep Me");
+        // None syncs album_artist when it previously matched artist (solo track offline fallback).
+        let mut solo_trk = vec![PlayerTrack {
+            artist: "Old Solo".into(),
+            album_artist: "Old Solo".into(),
+            ..trk.clone()
+        }];
+        store.apply_track_meta_overrides(&mut solo_trk);
+        assert_eq!(solo_trk[0].artist, "New Artist");
+        assert_eq!(solo_trk[0].album_artist, "New Artist");
         store.delete_track_meta_override("trk-1").unwrap();
         assert!(store.list_track_meta_overrides().unwrap().is_empty());
 

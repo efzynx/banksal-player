@@ -446,6 +446,8 @@ interface BanksalStrings {
     val removeFromPlaylistDesc: String
     val castOrDownloadNotAllowedLabel: String
     val editMetadataBtn: String
+    val vaultAlbumArtistLabel: String
+    val vaultAlbumArtistHint: String
     val deleteVaultBtn: String
     val playTrackDesc: String
     val profileSaveFailedMsg: String
@@ -881,6 +883,8 @@ val IndonesianStrings = object : BanksalStrings {
     override val removeFromPlaylistDesc: String = "Hapus dari playlist"
     override val castOrDownloadNotAllowedLabel: String = "Hanya stream"
     override val editMetadataBtn: String = "Edit Metadata"
+    override val vaultAlbumArtistLabel: String = "Artis Album (opsional)"
+    override val vaultAlbumArtistHint: String = "Opsional untuk album kolaborasi atau kompilasi agar seluruh track tetap satu grup album."
     override val deleteVaultBtn: String = "Hapus dari Vault"
     override val playTrackDesc: String = "Putar lagu"
     override val profileSaveFailedMsg: String = "Gagal menyimpan profil."
@@ -1316,6 +1320,8 @@ val EnglishStrings = object : BanksalStrings {
     override val removeFromPlaylistDesc: String = "Remove from playlist"
     override val castOrDownloadNotAllowedLabel: String = "Stream only"
     override val editMetadataBtn: String = "Edit Metadata"
+    override val vaultAlbumArtistLabel: String = "Album Artist (optional)"
+    override val vaultAlbumArtistHint: String = "Optional for collaboration or compilation albums so tracks stay grouped together."
     override val deleteVaultBtn: String = "Delete Vault"
     override val playTrackDesc: String = "Play track"
     override val profileSaveFailedMsg: String = "Failed to save profile."

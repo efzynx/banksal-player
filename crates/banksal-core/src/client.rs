@@ -423,9 +423,31 @@ struct AuthState {
     csrf_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadSummary {
+    pub avg_bps: u64,
+    pub had_slow_chunk: bool,
+    pub had_retry: bool,
+}
+
+impl UploadSummary {
+    /// Returns the adaptive cooldown before starting the next queued upload.
+    pub fn cooldown_ms(&self, next_remaining_bytes: u64) -> u64 {
+        if self.had_slow_chunk || self.had_retry {
+            3_000
+        } else if next_remaining_bytes > 0 && next_remaining_bytes <= 2 * 1024 * 1024 {
+            0
+        } else if self.avg_bps >= 2 * 1024 * 1024 {
+            500
+        } else {
+            1_000
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadOutcome {
-    Completed,
+    Completed(UploadSummary),
     Paused {
         upload_id: String,
         offset: u64,
@@ -487,18 +509,20 @@ impl BanksalClient {
             .user_agent("BANKSAL-Player/0.2")
             .build()?;
 
-        // Separate upload client gives slow chunk PUTs and server-side R2 complete calls 180s.
+        // Keep chunk uploads on HTTP/1.1 to avoid H2 flow-control bottlenecks and keep `Connection: close` valid on complete.
         let upload_http = Client::builder()
             .cookie_provider(jar.clone())
+            .http1_only()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
             .user_agent("BANKSAL-Player/0.2")
             .build()?;
 
-        // Disables connection pooling so the chunk right after a slow transfer gets a fresh socket.
+        // Disables connection pooling on HTTP/1.1 so the chunk right after a slow transfer gets a fresh TCP socket.
         let upload_http_fresh = Client::builder()
             .cookie_provider(jar)
+            .http1_only()
             .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
@@ -1136,6 +1160,7 @@ impl BanksalClient {
         title: &str,
         artist: &str,
         album: &str,
+        album_artist: Option<&str>,
         track_no: i32,
     ) -> Result<bool, ApiError> {
         #[derive(Serialize)]
@@ -1143,6 +1168,8 @@ impl BanksalClient {
             title: &'a str,
             artist: &'a str,
             album: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            album_artist: Option<&'a str>,
             track_no: i32,
         }
         let mut url = self.base_url.clone();
@@ -1160,6 +1187,7 @@ impl BanksalClient {
                     title,
                     artist,
                     album,
+                    album_artist,
                     track_no,
                 }),
             )
@@ -1641,7 +1669,7 @@ impl BanksalClient {
                 )
                 .await?
             {
-                UploadOutcome::Completed => return Ok(()),
+                UploadOutcome::Completed(_) => return Ok(()),
                 UploadOutcome::Paused {
                     upload_id, offset, ..
                 } => {
@@ -1815,6 +1843,10 @@ impl BanksalClient {
         }
         let mut buf = vec![0u8; chunk_size];
         let mut force_fresh_conn = false;
+        let upload_started = std::time::Instant::now();
+        let mut transferred_bytes = 0u64;
+        let mut had_slow_chunk = false;
+        let mut had_retry = false;
         on_progress(offset, total_size, "uploading");
 
         while offset < total_size {
@@ -1988,6 +2020,7 @@ impl BanksalClient {
                                 let secs = chunk_started.elapsed().as_secs_f64().max(0.05);
                                 if (filled as f64 / secs) < 400.0 * 1024.0 {
                                     force_fresh_conn = true;
+                                    had_slow_chunk = true;
                                 }
                             }
                             last_err = None;
@@ -2059,6 +2092,7 @@ impl BanksalClient {
                     attempt += 1;
                 }
                 if is_busy_retry || attempt < 3 {
+                    had_retry = true;
                     on_progress(offset, total_size, "uploading");
                     let mut waited = 0u64;
                     while waited < wait_ms {
@@ -2100,6 +2134,7 @@ impl BanksalClient {
             }
 
             if let Some(recv) = advanced_offset {
+                had_retry = true;
                 offset = recv;
                 file.seek(SeekFrom::Start(offset))
                     .map_err(|e| ApiError::InvalidUrl(format!("Gagal melanjutkan posisi berkas: {e}")))?;
@@ -2109,6 +2144,7 @@ impl BanksalClient {
 
             if restart_fresh {
                 // Server expired the paused session; restart cleanly from offset 0 once.
+                had_retry = true;
                 resumed = false;
                 let init_url = self.endpoint("/api/v1/me/vault/uploads")?;
                 let init_resp: UploadInitResp = self
@@ -2160,6 +2196,7 @@ impl BanksalClient {
             }
 
             offset += filled as u64;
+            transferred_bytes += filled as u64;
             on_progress(offset, total_size, "uploading");
             if pause.load(Ordering::SeqCst) && offset < total_size && !cancel.load(Ordering::SeqCst) {
                 clear_active();
@@ -2222,7 +2259,13 @@ impl BanksalClient {
             return Err(parse_http_error(resp, status).await);
         }
         clear_active();
-        Ok(UploadOutcome::Completed)
+        let elapsed_secs = upload_started.elapsed().as_secs_f64().max(0.05);
+        let avg_bps = (transferred_bytes as f64 / elapsed_secs) as u64;
+        Ok(UploadOutcome::Completed(UploadSummary {
+            avg_bps,
+            had_slow_chunk,
+            had_retry,
+        }))
     }
 
     pub async fn cancel_vault_upload_logged(&self, upload_id: &str) {
@@ -2976,12 +3019,13 @@ mod tests {
             );
             s1.write_all(resp1.as_bytes()).await.unwrap();
 
-            // 2. PATCH /api/v1/me/vault/tracks/v-trk-2 -> 404 (belum didukung server)
+            // 2. PATCH /api/v1/me/vault/tracks/v-trk-2 -> 404 (album_artist omitted)
             let (mut s2, _) = listener.accept().await.unwrap();
             let mut b2 = [0u8; 4096];
             let n2 = s2.read(&mut b2).await.unwrap();
             let req2 = String::from_utf8_lossy(&b2[..n2]);
             assert!(req2.contains("PATCH /api/v1/me/vault/tracks/v-trk-2"));
+            assert!(!req2.contains("album_artist"));
             let body2 = r#"{"error":"not found"}"#;
             let resp2 = format!(
                 "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -2989,6 +3033,36 @@ mod tests {
                 body2
             );
             s2.write_all(resp2.as_bytes()).await.unwrap();
+
+            // 3. PATCH /api/v1/me/vault/tracks/v-trk-3 -> 200 (album_artist set)
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let mut b3 = [0u8; 4096];
+            let n3 = s3.read(&mut b3).await.unwrap();
+            let req3 = String::from_utf8_lossy(&b3[..n3]);
+            assert!(req3.contains("PATCH /api/v1/me/vault/tracks/v-trk-3"));
+            assert!(req3.contains("\"album_artist\":\"Various Artists\""));
+            let body3 = r#"{"track":{"id":"v-trk-3"}}"#;
+            let resp3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body3.len(),
+                body3
+            );
+            s3.write_all(resp3.as_bytes()).await.unwrap();
+
+            // 4. PATCH /api/v1/me/vault/tracks/v-trk-4 -> 200 (album_artist cleared explicitly)
+            let (mut s4, _) = listener.accept().await.unwrap();
+            let mut b4 = [0u8; 4096];
+            let n4 = s4.read(&mut b4).await.unwrap();
+            let req4 = String::from_utf8_lossy(&b4[..n4]);
+            assert!(req4.contains("PATCH /api/v1/me/vault/tracks/v-trk-4"));
+            assert!(req4.contains("\"album_artist\":\"\""));
+            let body4 = r#"{"track":{"id":"v-trk-4"}}"#;
+            let resp4 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body4.len(),
+                body4
+            );
+            s4.write_all(resp4.as_bytes()).await.unwrap();
         });
 
         let client =
@@ -3001,9 +3075,61 @@ mod tests {
         assert_eq!(del.used_bytes, 2048);
 
         let synced = client
-            .update_vault_track_metadata("v-trk-2", "Baru", "Artis", "Album", 3)
+            .update_vault_track_metadata("v-trk-2", "Baru", "Artis", "Album", None, 3)
             .await
             .unwrap();
         assert!(!synced);
+
+        let synced_aa = client
+            .update_vault_track_metadata(
+                "v-trk-3",
+                "Baru",
+                "Artis A",
+                "Kompilasi",
+                Some("Various Artists"),
+                3,
+            )
+            .await
+            .unwrap();
+        assert!(synced_aa);
+
+        let cleared_aa = client
+            .update_vault_track_metadata("v-trk-4", "Baru", "Artis A", "Solo", Some(""), 3)
+            .await
+            .unwrap();
+        assert!(cleared_aa);
+    }
+
+    #[test]
+    fn adaptive_upload_cooldown_matches_transfer_health() {
+        let slow = UploadSummary {
+            avg_bps: 4 * 1024 * 1024,
+            had_slow_chunk: true,
+            had_retry: false,
+        };
+        assert_eq!(slow.cooldown_ms(1024), 3_000);
+        assert_eq!(slow.cooldown_ms(40 * 1024 * 1024), 3_000);
+
+        let retried = UploadSummary {
+            avg_bps: 4 * 1024 * 1024,
+            had_slow_chunk: false,
+            had_retry: true,
+        };
+        assert_eq!(retried.cooldown_ms(40 * 1024 * 1024), 3_000);
+
+        let fast = UploadSummary {
+            avg_bps: 3 * 1024 * 1024,
+            had_slow_chunk: false,
+            had_retry: false,
+        };
+        assert_eq!(fast.cooldown_ms(1024 * 1024), 0);
+        assert_eq!(fast.cooldown_ms(40 * 1024 * 1024), 500);
+
+        let steady = UploadSummary {
+            avg_bps: 900 * 1024,
+            had_slow_chunk: false,
+            had_retry: false,
+        };
+        assert_eq!(steady.cooldown_ms(10 * 1024 * 1024), 1_000);
     }
 }

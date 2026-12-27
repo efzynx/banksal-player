@@ -478,7 +478,7 @@ fun TrackMetadataDialog(
     onDismiss: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
-    onEditVaultMetadata: ((title: String, artist: String, album: String, trackNo: Int) -> Unit)? = null,
+    onEditVaultMetadata: ((title: String, artist: String, album: String, albumArtist: String, trackNo: Int) -> Unit)? = null,
     onDeleteVaultTrack: (() -> Unit)? = null,
 ) {
     val c = BanksalTheme.colors
@@ -774,9 +774,9 @@ fun TrackMetadataDialog(
             track = track,
             isEnglish = isEn,
             onDismiss = { showEditDialog = false },
-            onSave = { ti, ar, al, no ->
+            onSave = { ti, ar, al, aa, no ->
                 showEditDialog = false
-                onEditVaultMetadata(ti, ar, al, no)
+                onEditVaultMetadata(ti, ar, al, aa, no)
             },
         )
     }
@@ -826,12 +826,14 @@ fun VaultMetadataEditDialog(
     track: PlayerTrack,
     isEnglish: Boolean,
     onDismiss: () -> Unit,
-    onSave: (title: String, artist: String, album: String, trackNo: Int) -> Unit,
+    onSave: (title: String, artist: String, album: String, albumArtist: String, trackNo: Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
+    val str = BanksalTheme.strings
     var title by remember(track.id) { mutableStateOf(track.title) }
     var artist by remember(track.id) { mutableStateOf(track.artist) }
     var album by remember(track.id) { mutableStateOf(track.album) }
+    var albumArtist by remember(track.id) { mutableStateOf(track.albumArtist) }
     var trackNoDraft by remember(track.id) { mutableStateOf(if (track.trackNo > 0) track.trackNo.toString() else "") }
 
     AlertDialog(
@@ -878,6 +880,15 @@ fun VaultMetadataEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    value = albumArtist,
+                    onValueChange = { albumArtist = it },
+                    label = { Text(str.vaultAlbumArtistLabel) },
+                    supportingText = { Text(str.vaultAlbumArtistHint, fontSize = 11.sp, color = c.soft) },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = trackNoDraft,
                     onValueChange = { trackNoDraft = it.filter { ch -> ch.isDigit() } },
                     label = { Text(if (isEnglish) "Track Number" else "Nomor Track") },
@@ -892,7 +903,13 @@ fun VaultMetadataEditDialog(
                 onClick = {
                     val t = title.trim()
                     if (t.isNotEmpty()) {
-                        onSave(t, artist.trim(), album.trim(), trackNoDraft.toIntOrNull() ?: 0)
+                        onSave(
+                            t,
+                            artist.trim(),
+                            album.trim(),
+                            albumArtist.trim(),
+                            trackNoDraft.toIntOrNull() ?: 0,
+                        )
                     }
                 },
             ) {

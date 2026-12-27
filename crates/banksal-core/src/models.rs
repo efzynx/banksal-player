@@ -1241,7 +1241,35 @@ pub struct TrackMetaOverride {
     pub artist: String,
     pub album: String,
     #[serde(default)]
+    pub album_artist: Option<String>,
+    #[serde(default)]
     pub track_no: i32,
+}
+
+/// Computes `(server_album_artist_patch, local_album_artist)` for Vault metadata edits.
+/// Mirrors BANKSAL's `PATCH /api/v1/me/vault/tracks/{id}` rule while keeping custom
+/// compilation `album_artist` values intact unless explicitly edited or cleared.
+pub fn plan_vault_album_artist_update(
+    prev_artist: &str,
+    prev_album_artist: &str,
+    next_artist: &str,
+    explicit_album_artist: Option<&str>,
+) -> (Option<String>, String) {
+    let prev_ar = prev_artist.trim();
+    let prev_aa = prev_album_artist.trim();
+    let next_ar = next_artist.trim();
+    if let Some(raw) = explicit_album_artist {
+        let v = raw.trim().to_string();
+        return (Some(v.clone()), v);
+    }
+    let is_compilation = !prev_aa.is_empty() && prev_aa != prev_ar;
+    if is_compilation {
+        return (Some(prev_aa.to_string()), prev_aa.to_string());
+    }
+    if next_ar != prev_ar {
+        return (None, next_ar.to_string());
+    }
+    (None, prev_aa.to_string())
 }
 
 /// Entri file audio tersimpan lokal di cache SQLite + disk (`N06`).
@@ -1465,5 +1493,33 @@ mod tests {
         };
         assert!(!priv_vault.is_public_vault());
         assert!(priv_vault.public_vault_credit().is_empty());
+    }
+
+    #[test]
+    fn plan_vault_album_artist_matches_backend_and_preserves_compilations() {
+        assert_eq!(
+            plan_vault_album_artist_update("Old", "Old", "New", None),
+            (None, "New".to_string())
+        );
+        assert_eq!(
+            plan_vault_album_artist_update("Old", "", "New", None),
+            (None, "New".to_string())
+        );
+        assert_eq!(
+            plan_vault_album_artist_update("Artist A", "Various Artists", "Artist B", None),
+            (Some("Various Artists".to_string()), "Various Artists".to_string())
+        );
+        assert_eq!(
+            plan_vault_album_artist_update("Artist A", "Artist A", "Artist A", None),
+            (None, "Artist A".to_string())
+        );
+        assert_eq!(
+            plan_vault_album_artist_update("Artist A", "Artist A", "Artist B", Some("Collab")),
+            (Some("Collab".to_string()), "Collab".to_string())
+        );
+        assert_eq!(
+            plan_vault_album_artist_update("Artist A", "Various Artists", "Artist A", Some("")),
+            (Some(String::new()), String::new())
+        );
     }
 }

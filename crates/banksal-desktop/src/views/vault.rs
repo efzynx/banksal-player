@@ -1680,6 +1680,76 @@ pub fn render_vault(
                 ),
         )
         .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(tr("album_artist", en)),
+                        )
+                        .when(is_bulk, |el| {
+                            el.child(
+                                neu_pill(
+                                    "ve-clear-album-artist",
+                                    if en {
+                                        "Clear album artist"
+                                    } else {
+                                        "Kosongkan artis album"
+                                    },
+                                    app.vault_edit_clear_album_artist,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault_edit_clear_album_artist =
+                                        !this.vault_edit_clear_album_artist;
+                                    if this.vault_edit_clear_album_artist {
+                                        this.vault_edit_album_artist.clear();
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                        }),
+                )
+                .child(text_input_box(
+                    app,
+                    "ve-album-artist-in",
+                    ActiveInput::VaultEditAlbumArtist,
+                    if is_bulk && app.vault_edit_clear_album_artist {
+                        if en {
+                            "Will be cleared on save"
+                        } else {
+                            "Akan dikosongkan saat disimpan"
+                        }
+                    } else if is_bulk {
+                        if en { "Keep existing" } else { "Tetap sama" }
+                    } else if en {
+                        "Optional (e.g. Various Artists)"
+                    } else {
+                        "Opsional (mis. Various Artists)"
+                    },
+                    false,
+                    p,
+                    neu,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(p.placeholder)
+                        .child(tr("album_artist_hint", en)),
+                ),
+        )
+        .child(
             div().pt(px(4.0)).child(
                 primary_btn(
                     "ve-save-meta",

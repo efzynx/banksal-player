@@ -34,6 +34,8 @@ import id.banksal.player.core.StreamCacheStats
 import id.banksal.player.core.UsbDacHotplugManager
 import id.banksal.player.core.UserProfile
 import id.banksal.player.core.VaultQuota
+import id.banksal.player.core.resolveNextAlbumArtist
+import id.banksal.player.core.shouldSendAlbumArtistUpdate
 import id.banksal.player.ui.theme.resolveBanksalStrings
 import java.io.File
 import java.util.UUID
@@ -2179,6 +2181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         artist: String,
         album: String,
+        albumArtist: String = track.albumArtist,
         trackNo: Int,
     ) {
         val cleanTitle = title.trim()
@@ -2186,20 +2189,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(statusMessage = "Judul lagu wajib diisi.") }
             return
         }
+        val cleanArtist = artist.trim()
+        val cleanAlbum = album.trim()
+        val cleanAlbumArtist = albumArtist.trim()
+        val updateAlbumArtist = shouldSendAlbumArtistUpdate(
+            prevArtist = track.artist,
+            prevAlbumArtist = track.albumArtist,
+            nextAlbumArtist = cleanAlbumArtist,
+        )
         viewModelScope.launch(Dispatchers.IO) {
             bridge.updateVaultTrackMetadata(
                 trackId = track.id,
                 title = cleanTitle,
-                artist = artist.trim(),
-                album = album.trim(),
+                artist = cleanArtist,
+                album = cleanAlbum,
+                albumArtist = if (updateAlbumArtist) cleanAlbumArtist else "",
+                updateAlbumArtist = updateAlbumArtist,
                 trackNo = trackNo.coerceAtLeast(0),
             ).onSuccess { res ->
+                val nextAlbumArtist = resolveNextAlbumArtist(
+                    prevArtist = track.artist,
+                    prevAlbumArtist = track.albumArtist,
+                    nextArtist = res.artist,
+                    result = res,
+                )
                 fun patch(list: List<PlayerTrack>) = list.map { t ->
                     if (t.id == track.id) {
                         t.copy(
                             title = res.title,
                             artist = res.artist,
                             album = res.album,
+                            albumArtist = nextAlbumArtist,
                             trackNo = res.trackNo,
                         )
                     } else t
@@ -2216,7 +2236,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         favoriteTracks = patch(s.favoriteTracks),
                         detailSheet = s.detailSheet?.copy(tracks = patch(s.detailSheet.tracks)),
                         inspectedTrack = s.inspectedTrack?.let {
-                            if (it.id == track.id) it.copy(title = res.title, artist = res.artist, album = res.album, trackNo = res.trackNo) else it
+                            if (it.id == track.id) {
+                                it.copy(
+                                    title = res.title,
+                                    artist = res.artist,
+                                    album = res.album,
+                                    albumArtist = nextAlbumArtist,
+                                    trackNo = res.trackNo,
+                                )
+                            } else it
                         },
                         statusMessage = note,
                     )
@@ -3105,28 +3133,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             scheduleUploadAutoDismiss(taskId)
-                            val nextId = if (!uploadsPausedAll) {
+                            val nextEntry = if (!uploadsPausedAll) {
                                 workQueue.firstOrNull { (id, _, _) ->
                                     id !in pausedUploadIds && id !in cancelledUploadIds
-                                }?.first
-                            } else null
-                            if (nextId != null) {
-                                _ui.update { s ->
-                                    s.copy(
-                                        vaultUploads = s.vaultUploads.map {
-                                            if (it.id == nextId && it.stage == UploadStage.QUEUED) {
-                                                it.copy(stage = UploadStage.PREPARING)
-                                            } else it
-                                        },
-                                    )
                                 }
-                                repeat(15) {
-                                    if (accountGen.get() != startGen ||
-                                        uploadsPausedAll ||
-                                        nextId in pausedUploadIds ||
-                                        nextId in cancelledUploadIds
-                                    ) return@repeat
-                                    delay(200)
+                            } else null
+                            if (nextEntry != null) {
+                                val nextId = nextEntry.first
+                                val nextTask = nextEntry.third
+                                val nextSavedOffset = resumeSessions[nextId]?.second ?: 0L
+                                val safeNextName = nextTask.filename.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                                val stagedNextFile = File(tmpDir, "${nextId}_$safeNextName")
+                                val measuredNextSize = if (stagedNextFile.isFile && stagedNextFile.length() > 0L) {
+                                    stagedNextFile.length()
+                                } else {
+                                    nextTask.totalBytes
+                                }
+                                val nextRemainingBytes = (measuredNextSize - nextSavedOffset).coerceAtLeast(0L)
+                                val cooldownMs = out.adaptiveCooldownMs(nextRemainingBytes)
+                                if (cooldownMs > 0L) {
+                                    _ui.update { s ->
+                                        s.copy(
+                                            vaultUploads = s.vaultUploads.map {
+                                                if (it.id == nextId && it.stage == UploadStage.QUEUED) {
+                                                    it.copy(stage = UploadStage.PREPARING)
+                                                } else it
+                                            },
+                                        )
+                                    }
+                                    var waitedMs = 0L
+                                    while (waitedMs < cooldownMs) {
+                                        if (accountGen.get() != startGen ||
+                                            uploadsPausedAll ||
+                                            nextId in pausedUploadIds ||
+                                            nextId in cancelledUploadIds
+                                        ) break
+                                        val stepMs = (cooldownMs - waitedMs).coerceAtMost(200L)
+                                        delay(stepMs)
+                                        waitedMs += stepMs
+                                    }
                                 }
                             }
                         }
