@@ -1892,7 +1892,7 @@ impl BanksalClient {
                             if pos >= data.len() {
                                 return None;
                             }
-                            let end = (pos + 64 * 1024).min(data.len());
+                            let end = (pos + 256 * 1024).min(data.len());
                             let slice = data[pos..end].to_vec();
                             sent_reader.store(end as u64, Ordering::Relaxed);
                             Some((Ok::<Vec<u8>, std::io::Error>(slice), (data, end)))
@@ -2039,6 +2039,7 @@ impl BanksalClient {
             ]);
         }
         let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
         if let Some(tok) = self.bearer_token() {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                 headers.insert(AUTHORIZATION, val);

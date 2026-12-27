@@ -52,18 +52,23 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,7 +113,7 @@ private fun groupVaultTracks(
 ): List<VaultArtistGroup> {
     val byArtist = LinkedHashMap<String, LinkedHashMap<String, MutableList<PlayerTrack>>>()
     tracks.forEach { t ->
-        val artist = t.artist.ifBlank { unknownArtist }
+        val artist = t.albumArtist.ifBlank { t.artist }.ifBlank { unknownArtist }
         val album = t.album.ifBlank { noAlbum }
         byArtist.getOrPut(artist) { LinkedHashMap() }
             .getOrPut(album) { mutableListOf() }
@@ -146,7 +151,7 @@ private fun webVaultUrl(serverUrl: String): String? {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
     state: MainUiState,
@@ -185,6 +190,8 @@ fun VaultScreen(
     }
 
     var section by remember { mutableStateOf("vault") } // "vault" | "byo"
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val refreshScope = rememberCoroutineScope()
     var sourceFilter by remember { mutableStateOf("all") } // "all" | "server" | "byo"
     var showByoGuide by remember { mutableStateOf(false) }
 
@@ -264,12 +271,6 @@ fun VaultScreen(
                         maxLines = 1,
                     )
                 }
-                RoundIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = str.refreshDesc,
-                    onClick = onRefresh,
-                    size = 36.dp,
-                )
                 Button(
                     onClick = onPickVaultFiles,
                     enabled = !state.vaultBulkBusy,
@@ -291,6 +292,18 @@ fun VaultScreen(
                 }
             }
 
+            PullToRefreshBox(
+                isRefreshing = isPullRefreshing,
+                onRefresh = {
+                    isPullRefreshing = true
+                    onRefresh()
+                    refreshScope.launch {
+                        delay(750)
+                        isPullRefreshing = false
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -958,6 +971,7 @@ fun VaultScreen(
                     }
                 }
                 }
+            }
             }
         }
 

@@ -48,6 +48,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,13 +59,17 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,6 +123,7 @@ private enum class ProfileSubpage { ROOT, EDIT, STATS, ACCOUNTS }
  * - Sub-halaman Edit Profil (avatar, nama tampilan, bio, email, ganti kata sandi).
  * - Sub-halaman Statistik Mendengar, Manajer Vault Pribadi, dan Kelola Akun.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     state: MainUiState,
@@ -161,6 +167,8 @@ fun ProfileScreen(
 
     var subpage by remember { mutableStateOf(ProfileSubpage.ROOT) }
     var showBillingDialog by remember { mutableStateOf(false) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val refreshScope = rememberCoroutineScope()
     val headerTitle = when (subpage) {
         ProfileSubpage.ROOT -> str.profileTitle
         ProfileSubpage.EDIT -> str.editProfileTitle
@@ -211,12 +219,6 @@ fun ProfileScreen(
                         },
                         size = 38.dp,
                     )
-                    RoundIconButton(
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = str.refreshDesc,
-                        onClick = onRefresh,
-                        size = 38.dp,
-                    )
                 }
                 Text(
                     text = headerTitle,
@@ -227,6 +229,18 @@ fun ProfileScreen(
                 )
             }
 
+            PullToRefreshBox(
+                isRefreshing = isPullRefreshing,
+                onRefresh = {
+                    isPullRefreshing = true
+                    onRefresh()
+                    refreshScope.launch {
+                        delay(750)
+                        isPullRefreshing = false
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
             when (subpage) {
                 ProfileSubpage.ROOT -> {
                     LazyColumn(
@@ -791,6 +805,7 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
