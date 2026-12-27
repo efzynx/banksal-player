@@ -1239,7 +1239,7 @@ private fun BanksalRootApp(
                 onClearCompletedUploads = vm::clearCompletedUploads,
                 onDeleteVaultTracks = { tracks -> vm.deleteVaultTracks(tracks, deleteFile = true) },
                 onUpdateVaultVisibility = vm::updateVaultVisibility,
-                onEditVaultMetadata = { t, ti, ar, al, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, no) },
+                onEditVaultMetadata = { t, ti, ar, al, aa, no -> vm.updateVaultTrackMetadata(t, ti, ar, al, aa, no) },
                 onPlayTracks = { list, idx ->
                     vm.playTracks(list, idx)
                     vm.setVaultOpen(false)
@@ -1265,7 +1265,7 @@ private fun BanksalRootApp(
                 onEnqueueNext = { vm.enqueueNext(inspected) },
                 onToggleOffline = { vm.toggleCache(inspected) },
                 onEditVaultMetadata = if (isOwnVault) {
-                    { ti, ar, al, no -> vm.updateVaultTrackMetadata(inspected, ti, ar, al, no) }
+                    { ti, ar, al, aa, no -> vm.updateVaultTrackMetadata(inspected, ti, ar, al, aa, no) }
                 } else {
                     null
                 },

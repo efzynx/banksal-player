@@ -169,6 +169,8 @@ object BanksalNativeBridge {
         title: String,
         artist: String,
         album: String,
+        albumArtist: String,
+        updateAlbumArtist: Boolean,
         trackNo: Int,
     ): String
     @JvmStatic private external fun nativeBillingPlans(): String
@@ -458,9 +460,21 @@ object BanksalNativeBridge {
         title: String,
         artist: String,
         album: String,
+        albumArtist: String = "",
+        updateAlbumArtist: Boolean = false,
         trackNo: Int,
     ): Result<VaultMetadataUpdateResult> =
-        decode(nativeUpdateVaultTrackMetadata(trackId, title, artist, album, trackNo))
+        decode(
+            nativeUpdateVaultTrackMetadata(
+                trackId,
+                title,
+                artist,
+                album,
+                albumArtist,
+                updateAlbumArtist,
+                trackNo,
+            ),
+        )
 
     fun getBillingPlans(): Result<BillingPlansPayload> = decode(nativeBillingPlans())
     fun getBillingChannels(): Result<BillingChannelsPayload> = decode(nativeBillingChannels())

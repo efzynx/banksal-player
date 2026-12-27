@@ -1680,6 +1680,40 @@ pub fn render_vault(
                 ),
         )
         .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.soft)
+                        .child(tr("album_artist", en)),
+                )
+                .child(text_input_box(
+                    app,
+                    "ve-album-artist-in",
+                    ActiveInput::VaultEditAlbumArtist,
+                    if is_bulk {
+                        if en { "Keep existing" } else { "Tetap sama" }
+                    } else if en {
+                        "Optional (e.g. Various Artists)"
+                    } else {
+                        "Opsional (mis. Various Artists)"
+                    },
+                    false,
+                    p,
+                    neu,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(p.placeholder)
+                        .child(tr("album_artist_hint", en)),
+                ),
+        )
+        .child(
             div().pt(px(4.0)).child(
                 primary_btn(
                     "ve-save-meta",

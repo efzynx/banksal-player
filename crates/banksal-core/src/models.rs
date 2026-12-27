@@ -1241,6 +1241,8 @@ pub struct TrackMetaOverride {
     pub artist: String,
     pub album: String,
     #[serde(default)]
+    pub album_artist: Option<String>,
+    #[serde(default)]
     pub track_no: i32,
 }
 

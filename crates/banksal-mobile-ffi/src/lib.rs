@@ -47,6 +47,12 @@ struct UploadResumePayload {
     upload_id: String,
     offset: u64,
     total_size: u64,
+    #[serde(default)]
+    avg_bps: u64,
+    #[serde(default)]
+    had_slow_chunk: bool,
+    #[serde(default)]
+    had_retry: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -3486,6 +3492,7 @@ pub fn op_upload_vault_file_resumable_to(
             upload_id: resume.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
             offset: resume.as_ref().map(|(_, off)| *off).unwrap_or(0),
             total_size: total_hint,
+            ..Default::default()
         });
     }
     let total_hint = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -3548,11 +3555,14 @@ pub fn op_upload_vault_file_resumable_to(
         }
     }
     match res {
-        Ok(banksal_core::UploadOutcome::Completed) => ok_json(UploadResumePayload {
+        Ok(banksal_core::UploadOutcome::Completed(summary)) => ok_json(UploadResumePayload {
             status: "completed".to_string(),
             upload_id: String::new(),
             offset: 0,
             total_size: total_hint,
+            avg_bps: summary.avg_bps,
+            had_slow_chunk: summary.had_slow_chunk,
+            had_retry: summary.had_retry,
         }),
         Ok(banksal_core::UploadOutcome::Paused {
             upload_id,
@@ -3563,6 +3573,7 @@ pub fn op_upload_vault_file_resumable_to(
             upload_id,
             offset,
             total_size,
+            ..Default::default()
         }),
         Err(e) => {
             if ctrl.cancel.load(std::sync::atomic::Ordering::SeqCst)
@@ -5100,13 +5111,23 @@ mod android_jni {
         title: JString<'_>,
         artist: JString<'_>,
         album: JString<'_>,
+        album_artist: JString<'_>,
+        update_album_artist: jboolean,
         track_no: jint,
     ) -> jstring {
         let tid = jstr(&mut env, track_id);
         let ti = jstr(&mut env, title);
         let ar = jstr(&mut env, artist);
         let al = jstr(&mut env, album);
-        ret_str(&env, op_update_vault_track_metadata(&tid, &ti, &ar, &al, track_no))
+        let aa = if update_album_artist != 0 {
+            Some(jstr(&mut env, album_artist))
+        } else {
+            None
+        };
+        ret_str(
+            &env,
+            op_update_vault_track_metadata(&tid, &ti, &ar, &al, aa.as_deref(), track_no),
+        )
     }
 
     #[unsafe(no_mangle)]
@@ -5424,6 +5445,8 @@ struct VaultMetadataUpdateResult {
     title: String,
     artist: String,
     album: String,
+    album_artist: String,
+    album_artist_updated: bool,
     track_no: i32,
 }
 
@@ -5455,6 +5478,7 @@ pub fn op_update_vault_track_metadata(
     title: &str,
     artist: &str,
     album: &str,
+    album_artist: Option<&str>,
     track_no: i32,
 ) -> String {
     let core = match get_core() {
@@ -5465,13 +5489,21 @@ pub fn op_update_vault_track_metadata(
     let title = title.trim().to_string();
     let artist = artist.trim().to_string();
     let album = album.trim().to_string();
+    let aa_opt = album_artist.map(|s| s.trim().to_string());
     let track_no = track_no.max(0);
     if id.is_empty() || title.is_empty() {
         return err_json("ID dan judul lagu wajib diisi");
     }
 
     let synced_to_server = if let Some(cli) = core.client.lock().unwrap().clone() {
-        match core.rt.block_on(cli.update_vault_track_metadata(&id, &title, &artist, &album, track_no)) {
+        match core.rt.block_on(cli.update_vault_track_metadata(
+            &id,
+            &title,
+            &artist,
+            &album,
+            aa_opt.as_deref(),
+            track_no,
+        )) {
             Ok(synced) => synced,
             Err(e) => return err_json(e.to_string()),
         }
@@ -5487,6 +5519,7 @@ pub fn op_update_vault_track_metadata(
             title: title.clone(),
             artist: artist.clone(),
             album: album.clone(),
+            album_artist: aa_opt.clone(),
             track_no,
         });
     }
@@ -5496,6 +5529,8 @@ pub fn op_update_vault_track_metadata(
         title,
         artist,
         album,
+        album_artist: aa_opt.clone().unwrap_or_default(),
+        album_artist_updated: aa_opt.is_some(),
         track_no,
     })
 }

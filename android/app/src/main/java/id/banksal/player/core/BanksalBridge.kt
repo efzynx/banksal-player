@@ -147,9 +147,21 @@ open class BanksalBridge {
     open fun uploadAvatar(filePath: String): Result<UserProfile> = BanksalNativeBridge.uploadAvatar(filePath)
     open fun deleteAvatar(): Result<UserProfile> = BanksalNativeBridge.deleteAvatar()
     open fun fetchAvatarPath(userId: Long, version: String): String? = BanksalNativeBridge.fetchAvatarPath(userId, version)
-    open fun updateVaultTrackMetadata(trackId: String,
+    open fun updateVaultTrackMetadata(
+        trackId: String,
         title: String,
         artist: String,
         album: String,
-        trackNo: Int,): Result<VaultMetadataUpdateResult> = BanksalNativeBridge.updateVaultTrackMetadata(trackId, title, artist, album, trackNo)
+        albumArtist: String = "",
+        updateAlbumArtist: Boolean = false,
+        trackNo: Int,
+    ): Result<VaultMetadataUpdateResult> = BanksalNativeBridge.updateVaultTrackMetadata(
+        trackId,
+        title,
+        artist,
+        album,
+        albumArtist,
+        updateAlbumArtist,
+        trackNo,
+    )
 }

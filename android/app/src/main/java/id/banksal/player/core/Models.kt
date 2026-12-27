@@ -70,8 +70,33 @@ data class VaultMetadataUpdateResult(
     val title: String = "",
     val artist: String = "",
     val album: String = "",
+    @SerialName("album_artist") val albumArtist: String = "",
+    @SerialName("album_artist_updated") val albumArtistUpdated: Boolean = false,
     @SerialName("track_no") val trackNo: Int = 0,
 )
+
+fun shouldSendAlbumArtistUpdate(
+    prevArtist: String,
+    prevAlbumArtist: String,
+    nextAlbumArtist: String,
+): Boolean {
+    val cleanPrevArtist = prevArtist.trim()
+    val cleanPrevAlbumArtist = prevAlbumArtist.trim()
+    val cleanNextAlbumArtist = nextAlbumArtist.trim()
+    return cleanNextAlbumArtist != cleanPrevAlbumArtist ||
+        (cleanNextAlbumArtist.isNotEmpty() && cleanNextAlbumArtist != cleanPrevArtist)
+}
+
+fun resolveNextAlbumArtist(
+    prevArtist: String,
+    prevAlbumArtist: String,
+    nextArtist: String,
+    result: VaultMetadataUpdateResult,
+): String = when {
+    result.albumArtistUpdated -> result.albumArtist
+    nextArtist.trim() != prevArtist.trim() -> nextArtist.trim()
+    else -> prevAlbumArtist
+}
 
 @Serializable
 data class UserProfile(
@@ -438,7 +463,17 @@ data class UploadResumeResult(
     @SerialName("upload_id") val uploadId: String = "",
     val offset: Long = 0,
     @SerialName("total_size") val totalSize: Long = 0,
-)
+    @SerialName("avg_bps") val avgBps: Long = 0,
+    @SerialName("had_slow_chunk") val hadSlowChunk: Boolean = false,
+    @SerialName("had_retry") val hadRetry: Boolean = false,
+) {
+    fun adaptiveCooldownMs(nextRemainingBytes: Long): Long = when {
+        hadSlowChunk || hadRetry -> 3_000L
+        nextRemainingBytes in 1L..(2L * 1024L * 1024L) -> 0L
+        avgBps >= 2L * 1024L * 1024L -> 500L
+        else -> 1_000L
+    }
+}
 
 @Serializable
 data class TopArtistStat(

@@ -199,4 +199,50 @@ class ModelsTest {
         val global = PlayerTrack(id = "g1", scope = "global", ownerUsername = "alice")
         assertEquals("", global.publicVaultCredit)
     }
+
+    @Test
+    fun albumArtistUpdateHelperPreservesCompilationsAndTracksClears() {
+        assertEquals(true, shouldSendAlbumArtistUpdate("Artist A", "Various Artists", ""))
+        assertEquals(true, shouldSendAlbumArtistUpdate("Artist A", "Various Artists", "Various Artists"))
+        assertEquals(false, shouldSendAlbumArtistUpdate("Artist A", "Artist A", "Artist A"))
+        assertEquals(false, shouldSendAlbumArtistUpdate("Artist A", "", ""))
+        assertEquals(true, shouldSendAlbumArtistUpdate("Artist A", "", "Collab Lead"))
+
+        val updated = VaultMetadataUpdateResult(
+            syncedToServer = true,
+            title = "Song",
+            artist = "Artist B",
+            album = "Comp",
+            albumArtist = "Various Artists",
+            albumArtistUpdated = true,
+            trackNo = 2,
+        )
+        assertEquals("Various Artists", resolveNextAlbumArtist("Artist A", "Various Artists", "Artist B", updated))
+
+        val cleared = updated.copy(albumArtist = "", albumArtistUpdated = true)
+        assertEquals("", resolveNextAlbumArtist("Artist A", "Various Artists", "Artist A", cleared))
+
+        val omittedArtistChanged = updated.copy(albumArtist = "", albumArtistUpdated = false)
+        assertEquals("Artist B", resolveNextAlbumArtist("Artist A", "Artist A", "Artist B", omittedArtistChanged))
+
+        val omittedArtistSame = updated.copy(albumArtist = "", albumArtistUpdated = false)
+        assertEquals("Keep Me", resolveNextAlbumArtist("Artist A", "Keep Me", "Artist A", omittedArtistSame))
+    }
+
+    @Test
+    fun adaptiveUploadCooldownMatchesCoreThresholds() {
+        val slow = UploadResumeResult(avgBps = 4L * 1024L * 1024L, hadSlowChunk = true)
+        assertEquals(3_000L, slow.adaptiveCooldownMs(1024L))
+        assertEquals(3_000L, slow.adaptiveCooldownMs(40L * 1024L * 1024L))
+
+        val retried = UploadResumeResult(avgBps = 4L * 1024L * 1024L, hadRetry = true)
+        assertEquals(3_000L, retried.adaptiveCooldownMs(40L * 1024L * 1024L))
+
+        val fast = UploadResumeResult(avgBps = 3L * 1024L * 1024L)
+        assertEquals(0L, fast.adaptiveCooldownMs(1024L * 1024L))
+        assertEquals(500L, fast.adaptiveCooldownMs(40L * 1024L * 1024L))
+
+        val steady = UploadResumeResult(avgBps = 900L * 1024L)
+        assertEquals(1_000L, steady.adaptiveCooldownMs(10L * 1024L * 1024L))
+    }
 }
