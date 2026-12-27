@@ -456,6 +456,7 @@ pub struct BanksalClient {
     http: Client,
     download_http: Client,
     upload_http: Client,
+    upload_http_fresh: Client,
     auth: Arc<RwLock<AuthState>>,
 }
 
@@ -488,7 +489,17 @@ impl BanksalClient {
 
         // Separate upload client gives slow chunk PUTs and server-side R2 complete calls 180s.
         let upload_http = Client::builder()
+            .cookie_provider(jar.clone())
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(180))
+            .tcp_keepalive(Duration::from_secs(20))
+            .user_agent("BANKSAL-Player/0.2")
+            .build()?;
+
+        // Disables connection pooling so the chunk right after a slow transfer gets a fresh socket.
+        let upload_http_fresh = Client::builder()
             .cookie_provider(jar)
+            .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
@@ -500,6 +511,7 @@ impl BanksalClient {
             http,
             download_http,
             upload_http,
+            upload_http_fresh,
             auth: Arc::new(RwLock::new(AuthState {
                 bearer_token: bearer_token.filter(|t| !t.trim().is_empty()),
                 csrf_token: None,
@@ -1867,7 +1879,9 @@ impl BanksalClient {
             let mut restart_fresh = false;
             let mut advanced_offset: Option<u64> = None;
             let mut paused_now = false;
-            for attempt in 0..3 {
+            let mut attempt = 0usize;
+            let mut busy_retries = 0usize;
+            while attempt < 3 {
                 if cancel.load(Ordering::SeqCst) {
                     self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
@@ -1882,7 +1896,8 @@ impl BanksalClient {
                     CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
                 );
-                if force_fresh_conn {
+                let use_fresh = force_fresh_conn;
+                if use_fresh {
                     headers.insert(
                         reqwest::header::CONNECTION,
                         HeaderValue::from_static("close"),
@@ -1914,8 +1929,12 @@ impl BanksalClient {
                         }
                     },
                 );
-                let send_fut = self
-                    .upload_http
+                let client = if use_fresh {
+                    &self.upload_http_fresh
+                } else {
+                    &self.upload_http
+                };
+                let send_fut = client
                     .put(chunk_url.clone())
                     .headers(headers)
                     .body(reqwest::Body::wrap_stream(stream))
@@ -1950,7 +1969,7 @@ impl BanksalClient {
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
-                if aborted_by_pause || pause.load(Ordering::SeqCst) {
+                if aborted_by_pause {
                     paused_now = true;
                     break;
                 }
@@ -1959,6 +1978,8 @@ impl BanksalClient {
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 };
+                let mut wait_ms = 500 * (attempt as u64 + 1);
+                let mut is_busy_retry = false;
                 match res {
                     Ok(resp) => {
                         let status = resp.status();
@@ -1990,7 +2011,7 @@ impl BanksalClient {
                                     .and_then(|v| v.get("received"))
                                     .and_then(|v| v.as_u64())
                                 {
-                                    if recv > offset && recv <= total_size {
+                                    if recv <= total_size && recv != offset {
                                         advanced_offset = Some(recv);
                                         last_err = None;
                                         break;
@@ -2017,6 +2038,12 @@ impl BanksalClient {
                             if code != "upload busy" {
                                 break;
                             }
+                            if busy_retries >= 8 {
+                                break;
+                            }
+                            busy_retries += 1;
+                            is_busy_retry = true;
+                            wait_ms = (500 * busy_retries as u64).min(1500);
                         } else {
                             last_err = Some(parse_http_error(resp, status).await);
                             if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
@@ -2028,9 +2055,11 @@ impl BanksalClient {
                         last_err = Some(ApiError::Network(e));
                     }
                 }
-                if attempt < 2 {
+                if !is_busy_retry {
+                    attempt += 1;
+                }
+                if is_busy_retry || attempt < 3 {
                     on_progress(offset, total_size, "uploading");
-                    let wait_ms = 500 * (attempt as u64 + 1);
                     let mut waited = 0u64;
                     while waited < wait_ms {
                         if cancel.load(Ordering::SeqCst) {
@@ -2115,7 +2144,17 @@ impl BanksalClient {
             }
 
             if let Some(err) = last_err {
-                self.cancel_vault_upload_logged(&upload_id).await;
+                let keep_for_busy = matches!(
+                    &err,
+                    ApiError::Http {
+                        status: StatusCode::CONFLICT,
+                        code: Some(c),
+                        ..
+                    } if c == "upload busy"
+                );
+                if !keep_for_busy {
+                    self.cancel_vault_upload_logged(&upload_id).await;
+                }
                 clear_active();
                 return Err(err);
             }

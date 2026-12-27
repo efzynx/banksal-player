@@ -4009,7 +4009,7 @@ impl BanksalApp {
             self.upload_progress = None;
         } else {
             for item in &mut self.upload_queue {
-                if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
+                if matches!(item.stage.as_str(), "queued" | "uploading" | "waiting" | "paused") {
                     item.cancel.store(true, Ordering::SeqCst);
                     item.pause.store(false, Ordering::SeqCst);
                     if let Ok(mut g) = item.saved_upload_id.write() {
@@ -4065,7 +4065,7 @@ impl BanksalApp {
         let had_cancellable = self
             .upload_queue
             .iter()
-            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused"));
+            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "waiting" | "paused"));
         let had_processing = self.upload_queue.iter().any(|u| u.stage == "processing");
         self.cancel_all_uploads_inner(false);
         if had_cancellable || had_processing {
@@ -4469,16 +4469,33 @@ impl BanksalApp {
                             stage: "done".into(),
                             error: None,
                         });
-                        // Give the VPS/ISP burst window a short breather with loading state on the next file.
+                        // Give the VPS/ISP burst window a short breather with loading state on the next runnable file.
+                        let open_paused = work_queue
+                            .iter()
+                            .filter(|j| j.resume_state.is_some())
+                            .count();
                         let next_job = work_queue
                             .iter()
-                            .find(|j| !j.pause.load(Ordering::SeqCst) && !j.cancel.load(Ordering::SeqCst))
-                            .map(|j| (j.id, j.size, j.pause.clone(), j.cancel.clone()));
-                        if let Some((next_id, next_size, next_pause, next_cancel)) = next_job {
+                            .find(|j| {
+                                !j.pause.load(Ordering::SeqCst)
+                                    && !j.cancel.load(Ordering::SeqCst)
+                                    && (j.resume_state.is_some() || open_paused < 4)
+                            })
+                            .map(|j| {
+                                let sent = j
+                                    .resume_state
+                                    .as_ref()
+                                    .map(|(_, off)| *off)
+                                    .unwrap_or(0);
+                                (j.id, sent, j.size, j.pause.clone(), j.cancel.clone())
+                            });
+                        if let Some((next_id, next_sent, next_size, next_pause, next_cancel)) =
+                            next_job
+                        {
                             let _ = tx.send(BgEvent::UploadItemUpdate {
                                 gen: run_gen,
                                 item_id: next_id,
-                                sent_bytes: 0,
+                                sent_bytes: next_sent,
                                 total_bytes: next_size,
                                 stage: "waiting".into(),
                                 error: None,
@@ -6610,7 +6627,11 @@ impl BanksalApp {
                 true
             }
         });
-        let mut dirty = self.upload_queue.len() != before_up;
+        let mut dirty = self.upload_queue.len() != before_up
+            || self
+                .upload_queue
+                .iter()
+                .any(|u| matches!(u.stage.as_str(), "waiting" | "processing"));
 
         // 0. Sembunyikan otomatis password yang sudah melewati batas 15 detik atau kehilangan fokus
         if self.active_input != self.last_active_input {
