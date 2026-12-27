@@ -569,6 +569,8 @@ pub struct BanksalApp {
     pub vault_edit_artist: String,
     pub vault_edit_album: String,
     pub vault_edit_album_artist: String,
+    pub vault_edit_album_artist_initial: String,
+    pub vault_edit_clear_album_artist: bool,
     pub vault_edit_vis: String,
     pub vault_confirm_public_download: bool,
     pub vault_upload_path: String,
@@ -996,6 +998,8 @@ impl BanksalApp {
             vault_edit_artist: String::new(),
             vault_edit_album: String::new(),
             vault_edit_album_artist: String::new(),
+            vault_edit_album_artist_initial: String::new(),
+            vault_edit_clear_album_artist: false,
             vault_edit_vis: "private".to_string(),
             vault_confirm_public_download: false,
             vault_upload_path: String::new(),
@@ -4738,6 +4742,8 @@ impl BanksalApp {
                 };
             }
         }
+        self.vault_edit_album_artist_initial = self.vault_edit_album_artist.trim().to_string();
+        self.vault_edit_clear_album_artist = false;
         self.vault_confirm_public_download = false;
     }
 
@@ -4841,20 +4847,21 @@ impl BanksalApp {
                 } else {
                     album
                 };
-                let prev_artist = trk.artist.trim();
-                let prev_album_artist = trk.album_artist.trim();
-                let album_artist_patch: Option<String> = if album_artist != prev_album_artist
-                    || (!album_artist.is_empty() && album_artist != prev_artist)
-                {
-                    Some(album_artist.clone())
+                let explicit_aa: Option<&str> = if album_artist != trk.album_artist.trim() {
+                    Some(album_artist.as_str())
                 } else {
                     None
                 };
-                let next_album_artist = match &album_artist_patch {
-                    Some(v) => v.clone(),
-                    None if next_artist != prev_artist => next_artist.clone(),
-                    None => trk.album_artist.clone(),
-                };
+                let (album_artist_patch, next_album_artist) =
+                    banksal_core::plan_vault_album_artist_update(
+                        &trk.artist,
+                        &trk.album_artist,
+                        &next_artist,
+                        explicit_aa,
+                    );
+                self.vault_edit_album_artist = next_album_artist.clone();
+                self.vault_edit_album_artist_initial = next_album_artist.clone();
+                self.vault_edit_clear_album_artist = false;
                 // Terapkan langsung ke state memori agar Vault & Album Detail langsung berubah
                 for list in [
                     &mut self.vault_tracks,
@@ -4897,7 +4904,7 @@ impl BanksalApp {
                             title: next_title,
                             artist: next_artist,
                             album: next_album,
-                            album_artist: album_artist_patch,
+                            album_artist: Some(next_album_artist),
                             track_no: trk.track_no,
                         });
                         let _ = tx.send(BgEvent::VaultMutated(if en {
@@ -4920,11 +4927,18 @@ impl BanksalApp {
         }
 
         // Bulk edit (2+ track, mis. satu album): ubah artis, album, dan/atau album artist saja; judul tetap milik masing-masing track.
-        if artist.is_empty() && album.is_empty() && album_artist.is_empty() {
+        let explicit_bulk_aa: Option<String> = if self.vault_edit_clear_album_artist {
+            Some(String::new())
+        } else if album_artist != self.vault_edit_album_artist_initial {
+            Some(album_artist.clone())
+        } else {
+            None
+        };
+        if artist.is_empty() && album.is_empty() && explicit_bulk_aa.is_none() {
             self.show_toast(if en {
-                "Enter Artist, Album, or Album Artist to apply to selected tracks."
+                "Enter Artist, Album, or Album Artist (or choose Clear) to apply to selected tracks."
             } else {
-                "Isi Artis, Album, atau Artis Album untuk diterapkan ke track terpilih."
+                "Isi Artis, Album, atau Artis Album (atau pilih Kosongkan) untuk diterapkan ke track terpilih."
             });
             return;
         }
@@ -4937,11 +4951,25 @@ impl BanksalApp {
         if targets.is_empty() {
             return;
         }
-        let bulk_album_artist_patch: Option<String> = if album_artist.is_empty() {
-            None
-        } else {
-            Some(album_artist.clone())
-        };
+        let resolved_by_id: std::collections::HashMap<String, (Option<String>, String)> = targets
+            .iter()
+            .map(|trk| {
+                let next_artist = if artist.is_empty() {
+                    trk.artist.clone()
+                } else {
+                    artist.clone()
+                };
+                (
+                    trk.id.clone(),
+                    banksal_core::plan_vault_album_artist_update(
+                        &trk.artist,
+                        &trk.album_artist,
+                        &next_artist,
+                        explicit_bulk_aa.as_deref(),
+                    ),
+                )
+            })
+            .collect();
         // Terapkan langsung ke state memori agar Vault & Album Detail langsung berubah
         for list in [
             &mut self.vault_tracks,
@@ -4951,22 +4979,22 @@ impl BanksalApp {
             &mut self.queue,
         ] {
             for item in list.iter_mut() {
-                if self.vault_selected.contains(&item.id) {
-                    let prev_artist = item.artist.trim().to_string();
+                if let Some((_, next_aa)) = resolved_by_id.get(&item.id) {
                     if !artist.is_empty() {
                         item.artist = artist.clone();
                     }
                     if !album.is_empty() {
                         item.album = album.clone();
                     }
-                    if let Some(ref aa) = bulk_album_artist_patch {
-                        item.album_artist = aa.clone();
-                    } else if !artist.is_empty() && artist != prev_artist {
-                        item.album_artist = artist.clone();
-                    }
+                    item.album_artist = next_aa.clone();
                 }
             }
         }
+        if let Some(ref aa) = explicit_bulk_aa {
+            self.vault_edit_album_artist = aa.clone();
+            self.vault_edit_album_artist_initial = aa.clone();
+        }
+        self.vault_edit_clear_album_artist = false;
         let store = self.store.clone();
         let cli = self.client.clone();
         let tx = self.bg_tx.clone();
@@ -4985,6 +5013,17 @@ impl BanksalApp {
                 } else {
                     album.clone()
                 };
+                let (patch_aa, next_aa) = resolved_by_id
+                    .get(&trk.id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        banksal_core::plan_vault_album_artist_update(
+                            &trk.artist,
+                            &trk.album_artist,
+                            &next_artist,
+                            explicit_bulk_aa.as_deref(),
+                        )
+                    });
                 let server_ok = match cli {
                     Some(ref c) => matches!(
                         c.update_vault_track_metadata(
@@ -4992,7 +5031,7 @@ impl BanksalApp {
                             &next_title,
                             &next_artist,
                             &next_album,
-                            bulk_album_artist_patch.as_deref(),
+                            patch_aa.as_deref(),
                             trk.track_no,
                         )
                         .await,
@@ -5002,19 +5041,12 @@ impl BanksalApp {
                 };
                 if !server_ok {
                     local_count += 1;
-                    let fallback_album_artist = bulk_album_artist_patch.clone().or_else(|| {
-                        if !artist.is_empty() && artist != trk.artist.trim() {
-                            Some(artist.clone())
-                        } else {
-                            None
-                        }
-                    });
                     let _ = store.save_track_meta_override(&banksal_core::TrackMetaOverride {
                         track_id: trk.id,
                         title: next_title,
                         artist: next_artist,
                         album: next_album,
-                        album_artist: fallback_album_artist,
+                        album_artist: Some(next_aa),
                         track_no: trk.track_no,
                     });
                 } else {
@@ -6390,7 +6422,10 @@ impl BanksalApp {
             ActiveInput::VaultEditTitle => &mut self.vault_edit_title,
             ActiveInput::VaultEditArtist => &mut self.vault_edit_artist,
             ActiveInput::VaultEditAlbum => &mut self.vault_edit_album,
-            ActiveInput::VaultEditAlbumArtist => &mut self.vault_edit_album_artist,
+            ActiveInput::VaultEditAlbumArtist => {
+                self.vault_edit_clear_album_artist = false;
+                &mut self.vault_edit_album_artist
+            }
             ActiveInput::VaultUploadPath => {
                 self.upload_selected_paths.clear();
                 &mut self.vault_upload_path

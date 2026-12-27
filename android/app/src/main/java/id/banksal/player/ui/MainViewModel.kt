@@ -3140,8 +3140,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             } else null
                             if (nextEntry != null) {
                                 val nextId = nextEntry.first
+                                val nextTask = nextEntry.third
                                 val nextSavedOffset = resumeSessions[nextId]?.second ?: 0L
-                                val nextRemainingBytes = (nextEntry.third.totalBytes - nextSavedOffset).coerceAtLeast(0L)
+                                val safeNextName = nextTask.filename.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                                val stagedNextFile = File(tmpDir, "${nextId}_$safeNextName")
+                                val measuredNextSize = if (stagedNextFile.isFile && stagedNextFile.length() > 0L) {
+                                    stagedNextFile.length()
+                                } else {
+                                    nextTask.totalBytes
+                                }
+                                val nextRemainingBytes = (measuredNextSize - nextSavedOffset).coerceAtLeast(0L)
                                 val cooldownMs = out.adaptiveCooldownMs(nextRemainingBytes)
                                 if (cooldownMs > 0L) {
                                     _ui.update { s ->
