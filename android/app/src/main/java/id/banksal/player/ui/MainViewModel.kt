@@ -3105,6 +3105,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             scheduleUploadAutoDismiss(taskId)
+                            val nextId = if (!uploadsPausedAll) {
+                                workQueue.firstOrNull { (id, _, _) ->
+                                    id !in pausedUploadIds && id !in cancelledUploadIds
+                                }?.first
+                            } else null
+                            if (nextId != null) {
+                                _ui.update { s ->
+                                    s.copy(
+                                        vaultUploads = s.vaultUploads.map {
+                                            if (it.id == nextId && it.stage == UploadStage.QUEUED) {
+                                                it.copy(stage = UploadStage.PREPARING)
+                                            } else it
+                                        },
+                                    )
+                                }
+                                repeat(15) {
+                                    if (accountGen.get() != startGen ||
+                                        uploadsPausedAll ||
+                                        nextId in pausedUploadIds ||
+                                        nextId in cancelledUploadIds
+                                    ) return@repeat
+                                    delay(200)
+                                }
+                            }
                         }
                     }
                     .onFailure { err ->

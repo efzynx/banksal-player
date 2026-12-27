@@ -621,7 +621,7 @@ pub fn render_vault(
         let active_count = app
             .upload_queue
             .iter()
-            .filter(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused" | "processing"))
+            .filter(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "waiting" | "paused" | "processing"))
             .count();
         let done_count = app
             .upload_queue
@@ -717,16 +717,18 @@ pub fn render_vault(
 
         for up in &app.upload_queue {
             let item_id = up.id;
-            let is_active = matches!(up.stage.as_str(), "queued" | "uploading" | "paused");
+            let is_active = matches!(up.stage.as_str(), "queued" | "uploading" | "waiting" | "paused");
             let is_paused = up.stage == "paused";
+            let is_waiting = up.stage == "waiting";
             let stage_col = match up.stage.as_str() {
                 "done" => p.vault,
                 "failed" | "cancelled" => p.error,
-                "paused" => p.accent,
+                "paused" | "waiting" => p.accent,
                 _ => p.soft,
             };
             let stage_txt = match up.stage.as_str() {
                 "queued" => if en { "Queued" } else { "Menunggu" },
+                "waiting" => if en { "Preparing" } else { "Menyiapkan" },
                 "paused" => if en { "Paused" } else { "Dijeda" },
                 "processing" => if en { "Indexing" } else { "Mengindeks" },
                 "done" => if en { "Done" } else { "Selesai" },
@@ -872,6 +874,7 @@ pub fn render_vault(
                             ),
                     )
                     .when(is_active || up.stage == "processing", |el| {
+                        let phase = ((app.tick_counter as f32) * 0.14).sin() * 0.5 + 0.5;
                         el.child(
                             div()
                                 .w_full()
@@ -879,12 +882,25 @@ pub fn render_vault(
                                 .rounded(px(999.0))
                                 .bg(p.high)
                                 .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(up.pct as f32 / 100.0))
-                                        .bg(if is_paused { p.accent } else { p.vault }),
-                                ),
+                                .flex()
+                                .when(is_waiting || up.stage == "processing", |bar| {
+                                    bar.child(div().h_full().w(gpui::relative(phase * 0.72)))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(0.28))
+                                                .rounded(px(999.0))
+                                                .bg(p.accent),
+                                        )
+                                })
+                                .when(!is_waiting && up.stage != "processing", |bar| {
+                                    bar.child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(up.pct as f32 / 100.0))
+                                            .bg(if is_paused { p.accent } else { p.vault }),
+                                    )
+                                }),
                         )
                     })
                     .when(!up.error.is_empty(), |el| {

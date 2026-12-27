@@ -1802,6 +1802,7 @@ impl BanksalClient {
             }
         }
         let mut buf = vec![0u8; chunk_size];
+        let mut force_fresh_conn = false;
         on_progress(offset, total_size, "uploading");
 
         while offset < total_size {
@@ -1864,22 +1865,36 @@ impl BanksalClient {
             let chunk_bytes = buf[..filled].to_vec();
             let mut last_err: Option<ApiError> = None;
             let mut restart_fresh = false;
+            let mut advanced_offset: Option<u64> = None;
+            let mut paused_now = false;
             for attempt in 0..3 {
                 if cancel.load(Ordering::SeqCst) {
                     self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
+                if pause.load(Ordering::SeqCst) {
+                    paused_now = true;
+                    break;
+                }
                 let mut headers = HeaderMap::new();
                 headers.insert(
                     CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
                 );
+                if force_fresh_conn {
+                    headers.insert(
+                        reqwest::header::CONNECTION,
+                        HeaderValue::from_static("close"),
+                    );
+                    force_fresh_conn = false;
+                }
                 if let Some(tok) = self.bearer_token() {
                     if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                         headers.insert(AUTHORIZATION, val);
                     }
                 }
+                let chunk_started = std::time::Instant::now();
                 let total_chunk = chunk_bytes.len();
                 headers.insert(CONTENT_LENGTH, HeaderValue::from(total_chunk as u64));
                 let sent_atomic = Arc::new(AtomicU64::new(0));
@@ -1910,12 +1925,17 @@ impl BanksalClient {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 tick.tick().await;
                 let mut aborted_by_cancel = false;
+                let mut aborted_by_pause = false;
                 let res = loop {
                     tokio::select! {
                         r = &mut send_fut => break Some(r),
                         _ = tick.tick() => {
                             if cancel.load(Ordering::SeqCst) {
                                 aborted_by_cancel = true;
+                                break None;
+                            }
+                            if pause.load(Ordering::SeqCst) {
+                                aborted_by_pause = true;
                                 break None;
                             }
                             let partial = sent_atomic.load(Ordering::Relaxed).min(total_chunk as u64);
@@ -1930,6 +1950,10 @@ impl BanksalClient {
                     clear_active();
                     return Err(ApiError::InvalidUrl("CANCELLED".into()));
                 }
+                if aborted_by_pause || pause.load(Ordering::SeqCst) {
+                    paused_now = true;
+                    break;
+                }
                 let Some(res) = res else {
                     self.cancel_vault_upload_logged(&upload_id).await;
                     clear_active();
@@ -1939,6 +1963,12 @@ impl BanksalClient {
                     Ok(resp) => {
                         let status = resp.status();
                         if status.is_success() {
+                            if filled >= 512 * 1024 {
+                                let secs = chunk_started.elapsed().as_secs_f64().max(0.05);
+                                if (filled as f64 / secs) < 400.0 * 1024.0 {
+                                    force_fresh_conn = true;
+                                }
+                            }
                             last_err = None;
                             break;
                         }
@@ -1946,9 +1976,52 @@ impl BanksalClient {
                             restart_fresh = true;
                             break;
                         }
-                        last_err = Some(parse_http_error(resp, status).await);
-                        if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
-                            break;
+                        if status == StatusCode::CONFLICT {
+                            let text = resp.text().await.unwrap_or_default();
+                            let val = serde_json::from_str::<serde_json::Value>(&text).ok();
+                            let code = val
+                                .as_ref()
+                                .and_then(|v| v.get("error"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default();
+                            if code == "offset mismatch" {
+                                if let Some(recv) = val
+                                    .as_ref()
+                                    .and_then(|v| v.get("received"))
+                                    .and_then(|v| v.as_u64())
+                                {
+                                    if recv > offset && recv <= total_size {
+                                        advanced_offset = Some(recv);
+                                        last_err = None;
+                                        break;
+                                    }
+                                }
+                            }
+                            let msg = val
+                                .as_ref()
+                                .and_then(|v| v.get("detail").or_else(|| v.get("error")))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("409 Conflict")
+                                .to_string();
+                            last_err = Some(ApiError::Http {
+                                status,
+                                code: if code.is_empty() {
+                                    None
+                                } else {
+                                    Some(code.to_string())
+                                },
+                                message: msg,
+                                retry_after: None,
+                            });
+                            if code != "upload busy" {
+                                break;
+                            }
+                        } else {
+                            last_err = Some(parse_http_error(resp, status).await);
+                            if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
+                                break;
+                            }
                         }
                     }
                     Err(e) => {
@@ -1957,8 +2030,52 @@ impl BanksalClient {
                 }
                 if attempt < 2 {
                     on_progress(offset, total_size, "uploading");
-                    tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                    let wait_ms = 500 * (attempt as u64 + 1);
+                    let mut waited = 0u64;
+                    while waited < wait_ms {
+                        if cancel.load(Ordering::SeqCst) {
+                            self.cancel_vault_upload_logged(&upload_id).await;
+                            clear_active();
+                            return Err(ApiError::InvalidUrl("CANCELLED".into()));
+                        }
+                        if pause.load(Ordering::SeqCst) {
+                            paused_now = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        waited += 100;
+                    }
+                    if paused_now {
+                        break;
+                    }
                 }
+            }
+
+            if paused_now {
+                clear_active();
+                if offset == 0 {
+                    self.cancel_vault_upload_logged(&upload_id).await;
+                    on_progress(0, total_size, "paused");
+                    return Ok(UploadOutcome::Paused {
+                        upload_id: String::new(),
+                        offset: 0,
+                        total_size,
+                    });
+                }
+                on_progress(offset, total_size, "paused");
+                return Ok(UploadOutcome::Paused {
+                    upload_id,
+                    offset,
+                    total_size,
+                });
+            }
+
+            if let Some(recv) = advanced_offset {
+                offset = recv;
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|e| ApiError::InvalidUrl(format!("Gagal melanjutkan posisi berkas: {e}")))?;
+                on_progress(offset, total_size, "uploading");
+                continue;
             }
 
             if restart_fresh {
