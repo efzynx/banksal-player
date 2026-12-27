@@ -3822,6 +3822,8 @@ impl BanksalApp {
         }
         let next_paused = !item.pause.load(Ordering::SeqCst);
         item.pause.store(next_paused, Ordering::SeqCst);
+        item.speed_bps = 0;
+        item.speed_sample_at = None;
         if next_paused {
             item.stage = "paused".into();
         } else if item.stage == "paused" {
@@ -3830,7 +3832,7 @@ impl BanksalApp {
         let mut has_any = false;
         let mut all_paused = true;
         for u in &self.upload_queue {
-            if matches!(u.stage.as_str(), "queued" | "uploading" | "paused") {
+            if matches!(u.stage.as_str(), "queued" | "uploading" | "waiting" | "paused") {
                 has_any = true;
                 if !u.pause.load(Ordering::SeqCst) {
                     all_paused = false;
@@ -3844,15 +3846,17 @@ impl BanksalApp {
         let has_active = self
             .upload_queue
             .iter()
-            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused"));
+            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "waiting" | "paused"));
         if !has_active {
             return;
         }
         let next_paused = !self.upload_paused_all;
         self.upload_paused_all = next_paused;
         for item in &mut self.upload_queue {
-            if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
+            if matches!(item.stage.as_str(), "queued" | "uploading" | "waiting" | "paused") {
                 item.pause.store(next_paused, Ordering::SeqCst);
+                item.speed_bps = 0;
+                item.speed_sample_at = None;
                 if next_paused {
                     item.stage = "paused".into();
                 } else if item.stage == "paused" {
@@ -4005,7 +4009,7 @@ impl BanksalApp {
             self.upload_progress = None;
         } else {
             for item in &mut self.upload_queue {
-                if matches!(item.stage.as_str(), "queued" | "uploading" | "paused") {
+                if matches!(item.stage.as_str(), "queued" | "uploading" | "waiting" | "paused") {
                     item.cancel.store(true, Ordering::SeqCst);
                     item.pause.store(false, Ordering::SeqCst);
                     if let Ok(mut g) = item.saved_upload_id.write() {
@@ -4061,7 +4065,7 @@ impl BanksalApp {
         let had_cancellable = self
             .upload_queue
             .iter()
-            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "paused"));
+            .any(|u| matches!(u.stage.as_str(), "queued" | "uploading" | "waiting" | "paused"));
         let had_processing = self.upload_queue.iter().any(|u| u.stage == "processing");
         self.cancel_all_uploads_inner(false);
         if had_cancellable || had_processing {
@@ -4465,6 +4469,48 @@ impl BanksalApp {
                             stage: "done".into(),
                             error: None,
                         });
+                        // Give the VPS/ISP burst window a short breather with loading state on the next runnable file.
+                        let open_paused = work_queue
+                            .iter()
+                            .filter(|j| j.resume_state.is_some())
+                            .count();
+                        let next_job = work_queue
+                            .iter()
+                            .find(|j| {
+                                !j.pause.load(Ordering::SeqCst)
+                                    && !j.cancel.load(Ordering::SeqCst)
+                                    && (j.resume_state.is_some() || open_paused < 4)
+                            })
+                            .map(|j| {
+                                let sent = j
+                                    .resume_state
+                                    .as_ref()
+                                    .map(|(_, off)| *off)
+                                    .unwrap_or(0);
+                                (j.id, sent, j.size, j.pause.clone(), j.cancel.clone())
+                            });
+                        if let Some((next_id, next_sent, next_size, next_pause, next_cancel)) =
+                            next_job
+                        {
+                            let _ = tx.send(BgEvent::UploadItemUpdate {
+                                gen: run_gen,
+                                item_id: next_id,
+                                sent_bytes: next_sent,
+                                total_bytes: next_size,
+                                stage: "waiting".into(),
+                                error: None,
+                            });
+                            for _ in 0..20 {
+                                if run_gen_arc.load(Ordering::SeqCst) != run_gen
+                                    || cancel_all.load(Ordering::SeqCst)
+                                    || next_pause.load(Ordering::SeqCst)
+                                    || next_cancel.load(Ordering::SeqCst)
+                                {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                            }
+                        }
                     }
                     Ok(Ok(banksal_core::UploadOutcome::Paused {
                         upload_id,
@@ -6581,7 +6627,11 @@ impl BanksalApp {
                 true
             }
         });
-        let mut dirty = self.upload_queue.len() != before_up;
+        let mut dirty = self.upload_queue.len() != before_up
+            || self
+                .upload_queue
+                .iter()
+                .any(|u| matches!(u.stage.as_str(), "waiting" | "processing"));
 
         // 0. Sembunyikan otomatis password yang sudah melewati batas 15 detik atau kehilangan fokus
         if self.active_input != self.last_active_input {
@@ -7543,11 +7593,15 @@ impl BanksalApp {
                             matches!(stage.as_str(), "done" | "cancelled" | "failed");
                         let locally_cancelled = item.stage == "cancelled"
                             || item.cancel.load(Ordering::SeqCst);
+                        let locally_paused = item.pause.load(Ordering::SeqCst);
                         // Guard against stale queued progress events overwriting terminal states
                         if item.stage == "done" {
                             return;
                         }
                         if locally_cancelled && !is_terminal_incoming {
+                            return;
+                        }
+                        if locally_paused && matches!(stage.as_str(), "uploading" | "waiting") {
                             return;
                         }
                         item.sent_bytes = sent_bytes;
