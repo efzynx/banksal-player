@@ -248,6 +248,9 @@ pub struct VaultUploadItem {
     pub target_label: String,
     pub sent_bytes: u64,
     pub total_bytes: u64,
+    pub speed_bps: u64,
+    pub speed_sample_bytes: u64,
+    pub speed_sample_at: Option<Instant>,
     pub stage: String, // "queued" | "uploading" | "paused" | "processing" | "done" | "cancelled" | "failed"
     pub pct: u8,
     pub error: String,
@@ -4243,6 +4246,9 @@ impl BanksalApp {
                 target_label: target_label.clone(),
                 sent_bytes: 0,
                 total_bytes: size,
+                speed_bps: 0,
+                speed_sample_bytes: 0,
+                speed_sample_at: None,
                 stage: "queued".into(),
                 pct: 0,
                 error: String::new(),
@@ -7547,6 +7553,35 @@ impl BanksalApp {
                         item.sent_bytes = sent_bytes;
                         if total_bytes > 0 {
                             item.total_bytes = total_bytes;
+                        }
+                        if stage == "uploading" {
+                            let now = Instant::now();
+                            if let Some(prev_at) = item.speed_sample_at {
+                                if sent_bytes < item.speed_sample_bytes {
+                                    item.speed_sample_bytes = sent_bytes;
+                                    item.speed_sample_at = Some(now);
+                                    item.speed_bps = 0;
+                                } else {
+                                    let dt = now.duration_since(prev_at).as_secs_f64();
+                                    if dt >= 0.35 && sent_bytes > item.speed_sample_bytes {
+                                        let inst = ((sent_bytes - item.speed_sample_bytes) as f64 / dt) as u64;
+                                        item.speed_bps = if item.speed_bps > 0 {
+                                            ((item.speed_bps as f64 * 0.6) + (inst as f64 * 0.4)) as u64
+                                        } else {
+                                            inst
+                                        };
+                                        item.speed_sample_bytes = sent_bytes;
+                                        item.speed_sample_at = Some(now);
+                                    }
+                                }
+                            } else {
+                                item.speed_sample_bytes = sent_bytes;
+                                item.speed_sample_at = Some(now);
+                            }
+                        } else {
+                            item.speed_bps = 0;
+                            item.speed_sample_at = None;
+                            item.speed_sample_bytes = sent_bytes;
                         }
                         item.pct = if item.total_bytes > 0 {
                             ((sent_bytes * 100) / item.total_bytes).min(100) as u8

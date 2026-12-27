@@ -784,8 +784,23 @@ pub fn render_vault(
                                             .text_size(px(11.0))
                                             .text_color(stage_col)
                                             .child(if up.total_bytes > 0 {
+                                                let spd = if up.stage == "uploading" && up.speed_bps > 0 {
+                                                    if up.speed_bps >= 1024 * 1024 {
+                                                        format!(
+                                                            " · {:.1} MB/s",
+                                                            up.speed_bps as f64 / (1024.0 * 1024.0)
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            " · {} KB/s",
+                                                            (up.speed_bps / 1024).max(1)
+                                                        )
+                                                    }
+                                                } else {
+                                                    String::new()
+                                                };
                                                 format!(
-                                                    "{stage_txt} · {} / {} · {}%",
+                                                    "{stage_txt} · {} / {} · {}%{spd}",
                                                     format_bytes(up.sent_bytes as i64),
                                                     format_bytes(up.total_bytes as i64),
                                                     up.pct
@@ -1036,16 +1051,21 @@ pub fn render_vault(
     } else if tab == "artists" || tab == "albums" {
         let mut groups: BTreeMap<String, (String, Vec<PlayerTrack>)> = BTreeMap::new();
         for t in filtered {
+            let group_artist = if t.album_artist.trim().is_empty() {
+                t.artist.trim()
+            } else {
+                t.album_artist.trim()
+            };
             let display_key = if tab == "artists" {
-                if t.artist.trim().is_empty() {
+                if group_artist.is_empty() {
                     "Unknown Artist".into()
                 } else {
-                    t.artist.trim().to_string()
+                    group_artist.to_string()
                 }
             } else if t.album.trim().is_empty() {
                 "Single".into()
             } else {
-                format!("{} — {}", t.album.trim(), t.artist.trim())
+                format!("{} — {}", t.album.trim(), group_artist)
             };
             let norm_key = display_key.to_lowercase();
             groups
@@ -1059,16 +1079,21 @@ pub fn render_vault(
             // Pilih penulisan huruf yang paling sering muncul di dalam grup (mis. "Linkin Park" vs "LINKIN PARK")
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for t in &gtracks {
+                let group_artist = if t.album_artist.trim().is_empty() {
+                    t.artist.trim()
+                } else {
+                    t.album_artist.trim()
+                };
                 let lbl = if tab == "artists" {
-                    if t.artist.trim().is_empty() {
+                    if group_artist.is_empty() {
                         "Unknown Artist".to_string()
                     } else {
-                        t.artist.trim().to_string()
+                        group_artist.to_string()
                     }
                 } else if t.album.trim().is_empty() {
                     "Single".to_string()
                 } else {
-                    format!("{} — {}", t.album.trim(), t.artist.trim())
+                    format!("{} — {}", t.album.trim(), group_artist)
                 };
                 *counts.entry(lbl).or_insert(0) += 1;
             }
