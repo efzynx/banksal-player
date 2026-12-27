@@ -7572,6 +7572,8 @@ impl BanksalApp {
                                         };
                                         item.speed_sample_bytes = sent_bytes;
                                         item.speed_sample_at = Some(now);
+                                    } else if dt >= 1.5 && sent_bytes == item.speed_sample_bytes {
+                                        item.speed_bps = 0;
                                     }
                                 }
                             } else {

@@ -918,6 +918,7 @@ pub fn render_vault(
                 && (q.is_empty()
                     || t.title.to_lowercase().contains(&q)
                     || t.artist.to_lowercase().contains(&q)
+                    || t.album_artist.to_lowercase().contains(&q)
                     || t.album.to_lowercase().contains(&q))
         })
         .cloned()
