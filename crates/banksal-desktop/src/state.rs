@@ -1522,8 +1522,7 @@ impl BanksalApp {
             } else {
                 "Akhir lagu".into()
             };
-            self.preload_seq.fetch_add(1, Ordering::SeqCst);
-            self.audio.clear_next();
+            self.invalidate_gapless_preload();
         } else if let Some(m) = minutes.filter(|&v| v > 0) {
             self.sleep_deadline = Some(Instant::now() + Duration::from_secs(u64::from(m) * 60));
             self.sleep_end_of_track = false;
@@ -2636,6 +2635,7 @@ impl BanksalApp {
             self.play_queue(vec![track], 0);
             return;
         }
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         let title = track.title.clone();
         let mut cur = self.queue_index.unwrap_or(0);
         if self.queue.get(cur).map(|t| t.id == track.id).unwrap_or(false) {
@@ -2681,7 +2681,7 @@ impl BanksalApp {
                 self.shuffle_order = build_shuffle_order(self.queue.len(), cur);
             }
         }
-        self.refresh_gapless_preload();
+        self.refresh_gapless_preload(prev_upcoming);
         self.persist_playback_session();
         self.show_toast(if en {
             format!("Playing next: {title}")
@@ -2697,6 +2697,7 @@ impl BanksalApp {
             self.play_queue(vec![track], 0);
             return;
         }
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         let title = track.title.clone();
         if self.queue.iter().any(|t| t.id == track.id) {
             self.show_toast(if en {
@@ -2716,7 +2717,7 @@ impl BanksalApp {
                     build_shuffle_order(self.queue.len(), self.queue_index.unwrap_or(0));
             }
         }
-        self.refresh_gapless_preload();
+        self.refresh_gapless_preload(prev_upcoming);
         self.persist_playback_session();
         self.show_toast(if en {
             format!("Added to queue: {title}")
@@ -3211,6 +3212,7 @@ impl BanksalApp {
 
     pub fn toggle_shuffle(&mut self) {
         let _ = self.sync_gapless_transition();
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         self.shuffle_on = !self.shuffle_on;
         if self.shuffle_on && !self.queue.is_empty() {
             let cur = self.queue_index.unwrap_or(0);
@@ -3218,19 +3220,29 @@ impl BanksalApp {
         } else {
             self.shuffle_order.clear();
         }
-        self.refresh_gapless_preload();
+        self.refresh_gapless_preload(prev_upcoming);
         self.persist_playback_session();
     }
 
     pub fn cycle_repeat_mode(&mut self) {
         let _ = self.sync_gapless_transition();
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         self.repeat_mode = match self.repeat_mode.as_str() {
             "off" => "all".to_string(),
             "all" => "one".to_string(),
             _ => "off".to_string(),
         };
-        self.refresh_gapless_preload();
+        self.refresh_gapless_preload(prev_upcoming);
         self.persist_playback_session();
+    }
+
+    fn invalidate_gapless_preload(&self) {
+        let _start_guard = self
+            .playback_start_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.preload_seq.fetch_add(1, Ordering::SeqCst);
+        self.audio.clear_next();
     }
 
     fn sync_gapless_transition(&mut self) -> bool {
@@ -3307,15 +3319,21 @@ impl BanksalApp {
         }
     }
 
-    fn refresh_gapless_preload(&mut self) {
-        let _ = self.sync_gapless_transition();
-        self.preload_seq.fetch_add(1, Ordering::SeqCst);
-        self.audio.clear_next();
-        if self.settings.gapless_playback && !self.sleep_end_of_track && self.current_track().is_some()
+    fn refresh_gapless_preload(&mut self, prev_upcoming: Option<String>) {
+        if !self.settings.gapless_playback
+            || self.sleep_end_of_track
+            || self.current_track().is_none()
         {
-            let gen = self.playback_gen.load(Ordering::SeqCst);
-            self.spawn_gapless_preload(gen);
+            self.invalidate_gapless_preload();
+            return;
         }
+        let next_upcoming = self.resolve_upcoming_track().map(|t| t.id);
+        if prev_upcoming == next_upcoming {
+            return;
+        }
+        self.invalidate_gapless_preload();
+        let gen = self.playback_gen.load(Ordering::SeqCst);
+        self.spawn_gapless_preload(gen);
     }
 
     pub fn queue_move(&mut self, from: usize, to: usize) {
@@ -3323,6 +3341,7 @@ impl BanksalApp {
         if from >= self.queue.len() || to >= self.queue.len() || from == to {
             return;
         }
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         let item = self.queue.remove(from);
         self.queue.insert(to, item);
         let remap = |idx: usize| -> usize {
@@ -3344,7 +3363,7 @@ impl BanksalApp {
                 *slot = remap(*slot);
             }
         }
-        self.refresh_gapless_preload();
+        self.refresh_gapless_preload(prev_upcoming);
         self.persist_playback_session();
     }
 
@@ -3353,6 +3372,7 @@ impl BanksalApp {
         if idx >= self.queue.len() {
             return;
         }
+        let prev_upcoming = self.resolve_upcoming_track().map(|t| t.id);
         let was_current = self.queue_index == Some(idx);
         self.queue.remove(idx);
         if self.shuffle_on && !self.shuffle_order.is_empty() {
@@ -3365,8 +3385,7 @@ impl BanksalApp {
         }
         if self.queue.is_empty() {
             self.queue_index = None;
-            self.preload_seq.fetch_add(1, Ordering::SeqCst);
-            self.audio.clear_next();
+            self.invalidate_gapless_preload();
             self.audio.stop();
         } else if let Some(cur) = self.queue_index {
             if was_current {
@@ -3377,7 +3396,7 @@ impl BanksalApp {
                 if idx < cur {
                     self.queue_index = Some(cur - 1);
                 }
-                self.refresh_gapless_preload();
+                self.refresh_gapless_preload(prev_upcoming);
             }
         }
         self.persist_playback_session();
@@ -3391,8 +3410,7 @@ impl BanksalApp {
                 self.queue = vec![keep];
                 self.queue_index = Some(0);
                 self.shuffle_order.clear();
-                self.preload_seq.fetch_add(1, Ordering::SeqCst);
-                self.audio.clear_next();
+                self.invalidate_gapless_preload();
                 self.persist_playback_session();
             }
         }
@@ -7219,10 +7237,16 @@ impl BanksalApp {
             if now >= dl {
                 self.sleep_deadline = None;
                 self.sleep_label.clear();
-                self.playback_gen.fetch_add(1, Ordering::SeqCst);
-                self.preload_seq.fetch_add(1, Ordering::SeqCst);
-                self.audio.clear_next();
-                self.audio.stop();
+                {
+                    let _start_guard = self
+                        .playback_start_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    self.playback_gen.fetch_add(1, Ordering::SeqCst);
+                    self.preload_seq.fetch_add(1, Ordering::SeqCst);
+                    self.audio.clear_next();
+                    self.audio.stop();
+                }
                 self.show_toast("Sleep timer aktif — pemutaran dihentikan.");
                 dirty = true;
             }
