@@ -1,12 +1,18 @@
 package id.banksal.player.ui.components
 
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -420,6 +429,120 @@ fun PlayingTag(
         maxHeight = 13.dp,
         modifier = modifier,
     )
+}
+
+/**
+ * Embossed metallic gold Hi-Res emblem (pill shape) with periodic sliding sheen.
+ * Callers must only render this for genuine Hi-Res lossless tracks (`track.isHiRes`).
+ * Skips animation when `reduceMotion` is enabled or system animator scale is 0,
+ * and pauses with zero frame requests during the idle interval between sweeps.
+ */
+@Composable
+fun HiResEmblemBadge(
+    label: String = "Hi-Res",
+    compact: Boolean = true,
+    reduceMotion: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    val context = LocalContext.current
+    val systemReduced = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val shouldAnimate = !reduceMotion && !systemReduced
+    val sheenAnim = remember { Animatable(-0.6f) }
+    LaunchedEffect(shouldAnimate) {
+        if (!shouldAnimate) {
+            sheenAnim.snapTo(-0.6f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            sheenAnim.snapTo(-0.6f)
+            sheenAnim.animateTo(
+                targetValue = 1.8f,
+                animationSpec = tween(durationMillis = 1760, easing = LinearEasing),
+            )
+            sheenAnim.snapTo(-0.6f)
+            delay(3740L)
+        }
+    }
+    val phase = sheenAnim.value
+    val goldBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFFFCE39C),
+            Color(0xFFE3A93E),
+            Color(0xFFB97619),
+        ),
+    )
+    val darkInk = Color(0xFF1B1103)
+    val borderCol = if (BanksalTheme.colors.isDark) Color(0xAAFFEBB0) else Color(0xFF8E560D)
+
+    Box(
+        modifier = modifier
+            .height(if (compact) 18.dp else 22.dp)
+            .clip(shape)
+            .background(goldBrush, shape)
+            .drawWithContent {
+                drawContent()
+                // Top metallic specular rim & bottom recessed shadow for embossed bevel
+                drawLine(
+                    color = Color(0x99FFF6D1),
+                    start = Offset(size.height * 0.4f, 0.9.dp.toPx()),
+                    end = Offset(size.width - size.height * 0.4f, 0.9.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                drawLine(
+                    color = Color(0x555E3404),
+                    start = Offset(size.height * 0.4f, size.height - 0.9.dp.toPx()),
+                    end = Offset(size.width - size.height * 0.4f, size.height - 0.9.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                if (shouldAnimate && phase in -0.25f..1.35f) {
+                    val centerX = size.width * phase
+                    val bandW = size.width * 0.34f
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0x80FFF6D8),
+                                Color.Transparent,
+                            ),
+                            start = Offset(centerX - bandW, 0f),
+                            end = Offset(centerX + bandW, size.height),
+                        ),
+                    )
+                }
+            }
+            .border(0.9.dp, borderCol, shape)
+            .padding(horizontal = if (compact) 6.dp else 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = darkInk,
+                modifier = Modifier.size(if (compact) 10.dp else 12.dp),
+            )
+            Text(
+                text = label,
+                color = darkInk,
+                fontSize = if (compact) 8.5.sp else 9.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable

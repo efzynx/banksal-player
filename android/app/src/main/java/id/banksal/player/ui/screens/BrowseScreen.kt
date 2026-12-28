@@ -44,12 +44,14 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
@@ -89,7 +91,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.BorderStroke
 import coil.compose.AsyncImage
+import id.banksal.player.ui.components.EditPlaylistDialog
+import id.banksal.player.ui.components.QuickActionMenuRow
 import id.banksal.player.core.AlbumSummary
 import id.banksal.player.core.ArtistSummary
 import id.banksal.player.core.PlayerTrack
@@ -105,6 +112,7 @@ import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalTrackCard
 import id.banksal.player.ui.components.CollectionsTabContent
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.theme.neuPrimary
 import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
@@ -134,6 +142,7 @@ fun BrowseScreen(
     onSelectCollectionsSubtab: (CollectionsSubtab) -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit = {},
     onCreatePlaylist: (String, String) -> Unit = { _, _ -> },
+    onUpdatePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
     onDeletePlaylist: (String) -> Unit = {},
     onRemoveFromPlaylist: (String, Int) -> Unit = { _, _ -> },
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
@@ -386,6 +395,7 @@ fun BrowseScreen(
                 detail = detail,
                 curTrackId = curTrack?.id,
                 isActivelyPlaying = isActivelyPlaying,
+                reduceMotion = state.settings.reduceMotion,
                 cachedIds = state.cachedTrackIds,
                 userCanDownload = state.userCanDownload,
                 isOwnVaultTrack = state::isOwnVaultTrack,
@@ -399,6 +409,8 @@ fun BrowseScreen(
                 onInspectTrack = onInspectTrack,
                 onEnqueueNext = onEnqueueNext,
                 onAddToPlaylist = onAddToPlaylist,
+                onUpdatePlaylist = onUpdatePlaylist,
+                onDeletePlaylist = onDeletePlaylist,
                 onRemoveFromPlaylist = { pos ->
                     detail.playlistId?.let { pid -> onRemoveFromPlaylist(pid, pos) }
                 },
@@ -583,6 +595,7 @@ fun BrowseScreen(
                                     coverPath = state.coverPaths[track.coverHash],
                                     isActive = isActive,
                                     isAnimating = isActive && isActivelyPlaying,
+                                    reduceMotion = state.settings.reduceMotion,
                                     onClick = {
                                         if (state.searchQuery.isNotBlank()) {
                                             onCommitSearchHistory(state.searchQuery)
@@ -670,6 +683,7 @@ fun BrowseScreen(
                     onAddToPlaylist = onAddToPlaylist,
                     onOpenPlaylist = onOpenPlaylist,
                     onCreatePlaylist = onCreatePlaylist,
+                    onUpdatePlaylist = onUpdatePlaylist,
                     onDeletePlaylist = onDeletePlaylist,
                     onToggleAutoSyncFavorites = onToggleAutoSyncFavorites,
                     onToggleAutoSyncPlaylist = onToggleAutoSyncPlaylist,
@@ -912,6 +926,7 @@ private fun TrackRowItem(
     coverPath: String?,
     isActive: Boolean,
     isAnimating: Boolean,
+    reduceMotion: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -995,6 +1010,13 @@ private fun TrackRowItem(
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
+                if (track.isHiRes) {
+                    HiResEmblemBadge(
+                        label = "Hi-Res",
+                        compact = true,
+                        reduceMotion = reduceMotion,
+                    )
+                }
             }
         }
     }
@@ -1201,6 +1223,7 @@ private fun DetailTrackListCard(
     detail: DetailSheetState,
     curTrackId: String?,
     isActivelyPlaying: Boolean,
+    reduceMotion: Boolean = false,
     cachedIds: Set<String>,
     userCanDownload: Boolean,
     isOwnVaultTrack: (PlayerTrack) -> Boolean = { false },
@@ -1214,10 +1237,21 @@ private fun DetailTrackListCard(
     onInspectTrack: (PlayerTrack) -> Unit,
     onEnqueueNext: (PlayerTrack) -> Unit,
     onAddToPlaylist: (PlayerTrack) -> Unit,
+    onUpdatePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
     onRemoveFromPlaylist: (Int) -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
+    val isEn = !str.isIndonesian
+    val context = LocalContext.current
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    var showEditPlaylistDialog by remember { mutableStateOf(false) }
+    var showDeletePlaylistConfirm by remember { mutableStateOf(false) }
+    val hasDownloadable = detail.tracks.any {
+        !it.id.startsWith("local::") && !cachedIds.contains(it.id) &&
+            it.isDownloadPermitted(userCanDownload, isOwnVaultTrack(it))
+    }
     BanksalCard(
         modifier = Modifier
             .fillMaxSize()
@@ -1250,7 +1284,6 @@ private fun DetailTrackListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val str = BanksalTheme.strings
                     Text(
                         text = "${detail.subtitle} · ${str.songsCount(detail.tracks.size)}",
                         color = c.soft,
@@ -1258,59 +1291,22 @@ private fun DetailTrackListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (detail.playlistDescription.isNotBlank()) {
+                        Text(
+                            text = detail.playlistDescription,
+                            color = c.placeholder,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                val context = LocalContext.current
-                val detailStrings = BanksalTheme.strings
-                if (detail.tracks.isNotEmpty()) {
-                    RoundIconButton(
-                        icon = Icons.Rounded.Share,
-                        contentDescription = detailStrings.shareM3uDesc,
-                        onClick = {
-                            val m3u = buildString {
-                                appendLine("#EXTM3U")
-                                detail.tracks.forEach { t ->
-                                    val durSec = ((if (t.durationMs > 0L) t.durationMs else t.duration) / 1000L).coerceAtLeast(0L)
-                                    appendLine("#EXTINF:$durSec,${t.artist.ifBlank { "Unknown" }} - ${t.title}")
-                                    appendLine(t.title)
-                                }
-                            }
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "audio/x-mpegurl"
-                                putExtra(Intent.EXTRA_SUBJECT, "Playlist ${detail.title}")
-                                putExtra(Intent.EXTRA_TEXT, m3u)
-                            }
-                            context.startActivity(Intent.createChooser(send, detailStrings.shareM3uChooser))
-                        },
-                        size = 34.dp,
-                    )
-                }
-                val hasDownloadable = detail.tracks.any {
-                    !it.id.startsWith("local::") && !cachedIds.contains(it.id) &&
-                        it.isDownloadPermitted(userCanDownload, isOwnVaultTrack(it))
-                }
-                if (hasDownloadable) {
-                    RoundIconButton(
-                        icon = Icons.Rounded.Download,
-                        contentDescription = str.saveAllOfflineDesc,
-                        onClick = onBatchDownloadOffline,
-                        size = 34.dp,
-                    )
-                }
-                if (detail.tracks.isNotEmpty()) {
-                    RoundIconButton(
-                        icon = Icons.Rounded.Shuffle,
-                        contentDescription = str.shuffleAllDesc,
-                        onClick = onShuffle,
-                        size = 34.dp,
-                    )
-                    RoundIconButton(
-                        icon = Icons.Rounded.PlayArrow,
-                        contentDescription = str.playAllDesc,
-                        onClick = { onPlay(0) },
-                        size = 36.dp,
-                        primary = true,
-                    )
-                }
+                RoundIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = if (isEn) "More actions" else "Aksi lainnya",
+                    onClick = { showHeaderMenu = true },
+                    size = 36.dp,
+                )
             }
 
             if (detail.loading) {
@@ -1341,6 +1337,11 @@ private fun DetailTrackListCard(
                             onToggleFavorite = { onToggleFavorite(track) },
                             onToggleOffline = { onToggleCache(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
+                            onRemoveFromPlaylist = if (detail.playlistId != null) {
+                                { onRemoveFromPlaylist(idx) }
+                            } else {
+                                null
+                            },
                             trackTitle = track.title,
                             trackArtist = track.artist,
                         ) {
@@ -1406,11 +1407,25 @@ private fun DetailTrackListCard(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
-                                            color = c.soft,
-                                            fontSize = 10.5.sp,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (track.isHiRes) {
+                                                HiResEmblemBadge(
+                                                    label = "Hi-Res",
+                                                    compact = true,
+                                                    reduceMotion = reduceMotion,
+                                                )
+                                            }
+                                            Text(
+                                                text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
+                                                color = c.soft,
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         val credit = track.publicVaultCredit
                                         if (credit.isNotBlank()) {
                                             Text(
@@ -1431,25 +1446,6 @@ private fun DetailTrackListCard(
                                             size = 30.dp,
                                             active = track.favorite,
                                         )
-                                        RoundIconButton(
-                                            icon = if (isCached) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                                            contentDescription = when {
-                                                isCached -> str.removeThisTrack
-                                                canDownload -> str.saveOfflineDesc
-                                                else -> str.saveOfflineDisabledDesc
-                                            },
-                                            onClick = { onToggleCache(track) },
-                                            size = 30.dp,
-                                            active = isCached,
-                                        )
-                                    }
-                                    if (detail.playlistId != null) {
-                                        RoundIconButton(
-                                            icon = Icons.Rounded.DeleteOutline,
-                                            contentDescription = str.removeFromPlaylistDesc,
-                                            onClick = { onRemoveFromPlaylist(idx) },
-                                            size = 30.dp,
-                                        )
                                     }
                                 }
                             }
@@ -1458,5 +1454,184 @@ private fun DetailTrackListCard(
                 }
             }
         }
+    }
+
+    if (showHeaderMenu) {
+        Dialog(
+            onDismissRequest = { showHeaderMenu = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.86f),
+                shape = RoundedCornerShape(22.dp),
+                color = c.surface,
+                border = BorderStroke(1.dp, c.borderSolid),
+                shadowElevation = 16.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = detail.title,
+                                color = c.ink,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${detail.subtitle} · ${str.songsCount(detail.tracks.size)}",
+                                color = c.soft,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        RoundIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = if (isEn) "Close" else "Tutup",
+                            onClick = { showHeaderMenu = false },
+                            size = 30.dp,
+                        )
+                    }
+                    HorizontalDivider(color = c.border)
+                    if (detail.tracks.isNotEmpty()) {
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.PlayArrow,
+                            label = str.playAllDesc,
+                            tint = c.accent,
+                            onClick = {
+                                showHeaderMenu = false
+                                onPlay(0)
+                            },
+                        )
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.Shuffle,
+                            label = str.shuffleAllDesc,
+                            tint = c.ink,
+                            onClick = {
+                                showHeaderMenu = false
+                                onShuffle()
+                            },
+                        )
+                    }
+                    if (hasDownloadable) {
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.Download,
+                            label = str.saveAllOfflineDesc,
+                            tint = c.vault,
+                            onClick = {
+                                showHeaderMenu = false
+                                onBatchDownloadOffline()
+                            },
+                        )
+                    }
+                    if (detail.tracks.isNotEmpty()) {
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.Share,
+                            label = str.shareM3uDesc,
+                            tint = c.ink,
+                            onClick = {
+                                showHeaderMenu = false
+                                val m3u = buildString {
+                                    appendLine("#EXTM3U")
+                                    detail.tracks.forEach { t ->
+                                        val durSec = ((if (t.durationMs > 0L) t.durationMs else t.duration) / 1000L).coerceAtLeast(0L)
+                                        appendLine("#EXTINF:$durSec,${t.artist.ifBlank { "Unknown" }} - ${t.title}")
+                                        appendLine(t.title)
+                                    }
+                                }
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "audio/x-mpegurl"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Playlist ${detail.title}")
+                                    putExtra(Intent.EXTRA_TEXT, m3u)
+                                }
+                                context.startActivity(Intent.createChooser(send, str.shareM3uChooser))
+                            },
+                        )
+                    }
+                    if (detail.playlistId != null) {
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.Edit,
+                            label = if (isEn) "Edit Playlist" else "Ubah Playlist",
+                            tint = c.accent,
+                            onClick = {
+                                showHeaderMenu = false
+                                showEditPlaylistDialog = true
+                            },
+                        )
+                        QuickActionMenuRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = if (isEn) "Delete Playlist" else "Hapus Playlist",
+                            tint = c.error,
+                            onClick = {
+                                showHeaderMenu = false
+                                showDeletePlaylistConfirm = true
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val plId = detail.playlistId
+    if (showEditPlaylistDialog && plId != null) {
+        EditPlaylistDialog(
+            initialName = detail.title,
+            initialDescription = detail.playlistDescription,
+            isEnglish = isEn,
+            onDismiss = { showEditPlaylistDialog = false },
+            onSave = { name, desc ->
+                showEditPlaylistDialog = false
+                onUpdatePlaylist(plId, name, desc)
+            },
+        )
+    }
+
+    if (showDeletePlaylistConfirm && plId != null) {
+        AlertDialog(
+            onDismissRequest = { showDeletePlaylistConfirm = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    if (isEn) "Delete playlist?" else "Hapus playlist?",
+                    color = c.ink,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    if (isEn) "Playlist \"${detail.title}\" will be removed permanently."
+                    else "Playlist \"${detail.title}\" akan dihapus permanen.",
+                    color = c.soft,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeletePlaylistConfirm = false
+                        onDeletePlaylist(plId)
+                    },
+                ) {
+                    Text(if (isEn) "Delete" else "Hapus", color = c.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePlaylistConfirm = false }) {
+                    Text(str.cancelBtn, color = c.soft)
+                }
+            },
+        )
     }
 }

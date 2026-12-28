@@ -455,7 +455,7 @@ pub fn render_home(
         root = root.child(shelf);
     }
 
-    // ─── Bottom Row: Frequently Played (4 rows) + Hi-Res Lossless Picks (2×2) ───
+    // ─── Bottom Row: Frequently Played (4 rows) + Hi-Res Lossless Picks (2×3) ───
     let top_tracks = app.top_song_tracks.clone();
     let top_counts = app.top_song_counts.clone();
     let hires_tracks = app.home_hires_tracks.clone();
@@ -651,7 +651,7 @@ pub fn render_home(
         );
     } else {
         let mut hgrid = div().w_full().grid().grid_cols(hires_cols).gap(px(10.0));
-        for (i, trk) in hires_tracks.iter().take(4).enumerate() {
+        for (i, trk) in hires_tracks.iter().take(6).enumerate() {
             let cov = app.request_cover(&trk.cover_hash);
             let is_cur = app
                 .current_track()

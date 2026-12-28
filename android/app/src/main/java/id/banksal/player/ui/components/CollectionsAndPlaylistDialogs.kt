@@ -1,19 +1,26 @@
 package id.banksal.player.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +36,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -53,16 +61,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.banksal.player.core.PlayerTrack
@@ -92,6 +106,7 @@ fun CollectionsTabContent(
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
+    onUpdatePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
     onDeletePlaylist: (String) -> Unit,
     onToggleAutoSyncFavorites: () -> Unit = {},
     onToggleAutoSyncPlaylist: (String) -> Unit = {},
@@ -107,6 +122,7 @@ fun CollectionsTabContent(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<PlaylistSummary?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<PlaylistSummary?>(null) }
     val hasAnySync = state.autoSyncFavorites || state.autoSyncPlaylistIds.isNotEmpty()
 
@@ -503,87 +519,165 @@ fun CollectionsTabContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filteredPlaylists, key = { it.id }) { pl ->
-                        BanksalCard(
+                        val density = LocalDensity.current
+                        val scope = rememberCoroutineScope()
+                        val revealWidthPx = with(density) { 78.dp.toPx() }
+                        val offsetX = remember(pl.id) { Animatable(0f) }
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenPlaylist(pl) },
-                            radius = 15.dp,
-                            backgroundColor = c.surface,
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(15.dp)),
                         ) {
-                            Row(
+                            if (offsetX.value > 2f) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .fillMaxHeight()
+                                        .padding(end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(72.dp)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.accentSoft)
+                                            .border(1.dp, c.accentBorder, RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                scope.launch {
+                                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                                }
+                                                editTarget = pl
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = if (isEn) "Edit playlist" else "Ubah playlist",
+                                                tint = c.accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = if (isEn) "Edit" else "Ubah",
+                                                color = c.accent,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                                    .pointerInput(revealWidthPx) {
+                                        detectHorizontalDragGestures(
+                                            onDragEnd = {
+                                                scope.launch {
+                                                    val target = if (offsetX.value > revealWidthPx * 0.42f) revealWidthPx else 0f
+                                                    offsetX.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow))
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch {
+                                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                                }
+                                            },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                scope.launch {
+                                                    val next = (offsetX.value + dragAmount).coerceIn(0f, revealWidthPx * 1.1f)
+                                                    offsetX.snapTo(next)
+                                                }
+                                            },
+                                        )
+                                    },
                             ) {
-                                Box(
+                                BanksalCard(
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(c.accentSoft)
-                                        .border(1.dp, c.accentBorder, RoundedCornerShape(11.dp)),
-                                    contentAlignment = Alignment.Center,
+                                        .fillMaxWidth()
+                                        .clickable { onOpenPlaylist(pl) },
+                                    radius = 15.dp,
+                                    backgroundColor = c.surface,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = c.accent,
-                                        modifier = Modifier.size(22.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(c.accentSoft)
+                                                .border(1.dp, c.accentBorder, RoundedCornerShape(11.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                                contentDescription = null,
+                                                tint = c.accent,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pl.name,
+                                                color = c.ink,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(str.songsCount(pl.trackCount.toInt()))
+                                                    if (pl.description.isNotBlank()) {
+                                                        append(" · ")
+                                                        append(pl.description)
+                                                    }
+                                                },
+                                                color = c.soft,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val isSynced = pl.id in state.autoSyncPlaylistIds
+                                        IconButton(
+                                            onClick = { onToggleAutoSyncPlaylist(pl.id) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = if (isEn) "Auto-Sync offline" else "Auto-Sync offline",
+                                                tint = if (isSynced) c.vault else c.placeholder,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { deleteConfirmTarget = pl },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = if (isEn) "Delete playlist" else "Hapus playlist",
+                                                tint = c.soft,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = c.placeholder,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        color = c.ink,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append(str.songsCount(pl.trackCount.toInt()))
-                                            if (pl.description.isNotBlank()) {
-                                                append(" · ")
-                                                append(pl.description)
-                                            }
-                                        },
-                                        color = c.soft,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                val isSynced = pl.id in state.autoSyncPlaylistIds
-                                IconButton(
-                                    onClick = { onToggleAutoSyncPlaylist(pl.id) },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Sync,
-                                        contentDescription = if (isEn) "Auto-Sync offline" else "Auto-Sync offline",
-                                        tint = if (isSynced) c.vault else c.placeholder,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { deleteConfirmTarget = pl },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = if (isEn) "Delete playlist" else "Hapus playlist",
-                                        tint = c.soft,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = c.placeholder,
-                                    modifier = Modifier.size(18.dp),
-                                )
                             }
                         }
                     }
@@ -599,6 +693,20 @@ fun CollectionsTabContent(
             onCreate = { name, desc ->
                 showCreateDialog = false
                 onCreatePlaylist(name, desc)
+            },
+        )
+    }
+
+    val editingPl = editTarget
+    if (editingPl != null) {
+        EditPlaylistDialog(
+            initialName = editingPl.name,
+            initialDescription = editingPl.description,
+            isEnglish = isEn,
+            onDismiss = { editTarget = null },
+            onSave = { name, desc ->
+                editTarget = null
+                onUpdatePlaylist(editingPl.id, name, desc)
             },
         )
     }
@@ -704,6 +812,80 @@ fun CreatePlaylistDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
             ) {
                 Text(if (isEnglish) "Create" else "Buat", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEnglish) "Cancel" else "Batal", color = c.soft)
+            }
+        },
+    )
+}
+
+@Composable
+fun EditPlaylistDialog(
+    initialName: String,
+    initialDescription: String,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var desc by remember(initialDescription) { mutableStateOf(initialDescription) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = {
+            Text(
+                if (isEnglish) "Edit Playlist" else "Ubah Playlist",
+                color = c.ink,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (isEnglish) "Playlist name" else "Nama playlist") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedLabelColor = c.accent,
+                        unfocusedLabelColor = c.soft,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text(if (isEnglish) "Description (optional)" else "Deskripsi (opsional)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = c.ink,
+                        unfocusedTextColor = c.ink,
+                        focusedBorderColor = c.accent,
+                        unfocusedBorderColor = c.borderSolid,
+                        focusedLabelColor = c.accent,
+                        unfocusedLabelColor = c.soft,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (name.isNotBlank()) onSave(name.trim(), desc.trim()) },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+            ) {
+                Text(if (isEnglish) "Save" else "Simpan", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

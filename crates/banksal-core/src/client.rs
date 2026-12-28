@@ -480,8 +480,12 @@ pub fn set_default_client_source(src: &'static str) {
     let _ = DEFAULT_CLIENT_SOURCE.set(src);
 }
 
-fn default_client_source() -> &'static str {
+pub fn default_client_source() -> &'static str {
     DEFAULT_CLIENT_SOURCE.get().copied().unwrap_or("rust")
+}
+
+fn client_source_header() -> HeaderValue {
+    HeaderValue::from_static(default_client_source())
 }
 
 fn normalize_accept_language(lang: &str) -> bool {
@@ -600,17 +604,22 @@ impl BanksalClient {
     /// Mengembalikan bearer token hanya untuk URL stream proxy `/media`.
     /// Direct presigned URL (R2/BYO) sudah membawa tanda tangan sendiri dan
     /// akan ditolak bila dikirimi header `Authorization` tambahan.
+    fn is_same_origin(&self, full_url: &str) -> bool {
+        let Ok(parsed) = Url::parse(full_url) else {
+            return false;
+        };
+        parsed.scheme() == self.base_url.scheme()
+            && parsed.host_str() == self.base_url.host_str()
+            && parsed.port_or_known_default() == self.base_url.port_or_known_default()
+    }
+
     pub fn stream_auth_header(&self, stream: &StreamResponse) -> Option<String> {
         if stream.direct {
             return None;
         }
         // Resolve exactly like HTTP callers so protocol-relative URLs (//host/...) never receive the API bearer token.
         let full = self.resolve_asset_url(&stream.url);
-        let parsed = Url::parse(&full).ok()?;
-        let same_origin = parsed.scheme() == self.base_url.scheme()
-            && parsed.host_str() == self.base_url.host_str()
-            && parsed.port_or_known_default() == self.base_url.port_or_known_default();
-        if same_origin {
+        if self.is_same_origin(&full) {
             self.bearer_token()
         } else {
             None
@@ -657,6 +666,7 @@ impl BanksalClient {
     ) -> Result<Response, ApiError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -988,6 +998,37 @@ impl BanksalClient {
             )
             .await?;
         Ok(created.playlist)
+    }
+
+    pub async fn update_playlist(
+        &self,
+        id: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<PlaylistSummary, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            name: &'a str,
+            description: &'a str,
+        }
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "playlists", id]);
+        }
+        let updated: PlaylistCreatedResponse = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    name: name.trim(),
+                    description: description.trim(),
+                }),
+            )
+            .await?;
+        Ok(updated.playlist)
     }
 
     pub async fn delete_playlist(&self, id: &str) -> Result<(), ApiError> {
@@ -1539,6 +1580,7 @@ impl BanksalClient {
     fn auth_header_map(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -1967,6 +2009,7 @@ impl BanksalClient {
                 }
                 let mut headers = HeaderMap::new();
                 headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+                headers.insert("X-Banksal-Client", client_source_header());
                 headers.insert(
                     CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
@@ -2276,6 +2319,7 @@ impl BanksalClient {
         }
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         headers.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
         if let Some(tok) = self.bearer_token() {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
@@ -2364,6 +2408,9 @@ impl BanksalClient {
         for _ in 0..MAX_CHUNKS {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            if !stream.direct && self.is_same_origin(&full_url) {
+                headers.insert("X-Banksal-Client", client_source_header());
+            }
             if let Some(tok) = self.stream_auth_header(stream) {
                 headers.insert(ACCEPT_LANGUAGE, accept_language_header());
                 if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
@@ -3204,7 +3251,12 @@ mod tests {
                     .find(|l| l.to_ascii_lowercase().starts_with("accept-language:"))
                     .map(|l| l.split_once(':').unwrap().1.trim().to_string())
                     .unwrap_or_default();
-                captured.push(lang);
+                let client_hdr = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("x-banksal-client:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+                    .unwrap_or_default();
+                captured.push((lang, client_hdr));
                 let body = r#"{"authenticated":false}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3224,6 +3276,12 @@ mod tests {
         set_default_accept_language("en");
 
         let captured = server.await.unwrap();
-        assert_eq!(captured, vec!["en".to_string(), "id".to_string()]);
+        assert_eq!(
+            captured,
+            vec![
+                ("en".to_string(), default_client_source().to_string()),
+                ("id".to_string(), default_client_source().to_string()),
+            ]
+        );
     }
 }

@@ -75,6 +75,7 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeListPlaylists(): String
     @JvmStatic private external fun nativeGetPlaylist(id: String): String
     @JvmStatic private external fun nativeCreatePlaylist(name: String, description: String): String
+    @JvmStatic private external fun nativeUpdatePlaylist(id: String, name: String, description: String): String
     @JvmStatic private external fun nativeDeletePlaylist(id: String): String
     @JvmStatic private external fun nativeAddTrackToPlaylist(playlistId: String, trackId: String): String
     @JvmStatic private external fun nativeRemoveTrackFromPlaylist(playlistId: String, position: Int): String
@@ -317,6 +318,8 @@ object BanksalNativeBridge {
     fun getPlaylist(id: String): Result<PlaylistDetailPayload> = decode(nativeGetPlaylist(id))
     fun createPlaylist(name: String, description: String = ""): Result<PlaylistSummary> =
         decode(nativeCreatePlaylist(name, description))
+    fun updatePlaylist(id: String, name: String, description: String = ""): Result<PlaylistSummary> =
+        decode(nativeUpdatePlaylist(id, name, description))
     fun deletePlaylist(id: String): Result<Boolean> = decode(nativeDeletePlaylist(id))
     fun addTrackToPlaylist(playlistId: String, trackId: String): Result<Boolean> =
         decode(nativeAddTrackToPlaylist(playlistId, trackId))

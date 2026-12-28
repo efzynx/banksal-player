@@ -1252,6 +1252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     loading = true,
                     playlistId = playlist.id,
+                    playlistDescription = playlist.description,
                 ),
             )
         }
@@ -1270,6 +1271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 tracks = detail.tracks,
                                 loading = false,
                                 playlistId = detail.playlist.id,
+                                playlistDescription = detail.playlist.description,
                             ),
                         )
                     }
@@ -1284,6 +1286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 tracks = emptyList(),
                                 loading = false,
                                 playlistId = playlist.id,
+                                playlistDescription = playlist.description,
                             ),
                             statusMessage = err.message,
                         )
@@ -1316,6 +1319,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 "Gagal membuat playlist."
                             } else {
                                 "Failed to create playlist."
+                            },
+                        )
+                    }
+                }
+        }
+    }
+
+    fun updatePlaylist(playlistId: String, name: String, description: String = "") {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val descTrimmed = description.trim()
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.updatePlaylist(playlistId, trimmed, descTrimmed)
+                .onSuccess { updated ->
+                    _ui.update { s ->
+                        val nextPlaylists = s.playlists.map { if (it.id == playlistId) updated else it }
+                        val nextDetail = s.detailSheet?.let { d ->
+                            if (d.playlistId == playlistId) {
+                                d.copy(
+                                    title = updated.name,
+                                    playlistDescription = updated.description,
+                                )
+                            } else {
+                                d
+                            }
+                        }
+                        s.copy(
+                            playlists = nextPlaylists,
+                            detailSheet = nextDetail,
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Playlist \"${updated.name}\" diperbarui."
+                            } else {
+                                "Playlist \"${updated.name}\" updated."
+                            },
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal memperbarui playlist."
+                            } else {
+                                "Failed to update playlist."
                             },
                         )
                     }

@@ -213,6 +213,7 @@ pub fn render_collections(
                 let active = pl.id == selected_id;
                 let pl_id = pl.id.clone();
                 let pl_name = pl.name.clone();
+                let pl_edit = pl.clone();
                 let pl_del_id = pl.id.clone();
                 left = left.child(
                     recessed_box(p, neu)
@@ -226,7 +227,14 @@ pub fn render_collections(
                         .justify_between()
                         .gap(px(8.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_playlist(pl_id.clone(), pl_name.clone());
+                            if this.selected_playlist_id == pl_id {
+                                this.playlist_req_gen = this.playlist_req_gen.wrapping_add(1);
+                                this.selected_playlist_id.clear();
+                                this.selected_playlist_name.clear();
+                                this.playlist_tracks.clear();
+                            } else {
+                                this.open_playlist(pl_id.clone(), pl_name.clone());
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -259,25 +267,147 @@ pub fn render_collections(
                                             div()
                                                 .text_size(px(11.0))
                                                 .text_color(p.soft)
-                                                .child(format!("{} {}", pl.track_count, tr("tracks", en))),
+                                                .truncate()
+                                                .child(if pl.description.trim().is_empty() {
+                                                    format!("{} {}", pl.track_count, tr("tracks", en))
+                                                } else {
+                                                    format!(
+                                                        "{} {} · {}",
+                                                        pl.track_count,
+                                                        tr("tracks", en),
+                                                        pl.description.trim()
+                                                    )
+                                                }),
                                         ),
                                 ),
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("pl-del-{}", pl.id)))
-                                .size(px(28.0))
-                                .rounded(px(8.0))
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.error_bg))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_playlist(pl_del_id.clone());
-                                    cx.notify();
-                                }))
-                                .child(icon("trash", px(14.0), p.error)),
+                                .gap(px(4.0))
+                                .child(icon(
+                                    if active { "chevron_down" } else { "chevron_right" },
+                                    px(16.0),
+                                    if active { p.accent } else { p.soft },
+                                ))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("pl-edit-{}", pl.id)))
+                                        .size(px(28.0))
+                                        .rounded(px(8.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.high))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.start_edit_playlist(pl_edit.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(icon("edit", px(14.0), p.soft)),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("pl-del-{}", pl.id)))
+                                        .size(px(28.0))
+                                        .rounded(px(8.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.error_bg))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_playlist(pl_del_id.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(icon("trash", px(14.0), p.error)),
+                                ),
+                        ),
+                );
+            }
+
+            if !app.editing_playlist_id.is_empty() {
+                left = left.child(
+                    recessed_box(p, neu)
+                        .w_full()
+                        .p(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(if en { "Edit playlist" } else { "Ubah playlist" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(if en { "Name" } else { "Nama" }),
+                        )
+                        .child(text_input_box(
+                            app,
+                            "pl-edit-name-input",
+                            ActiveInput::PlaylistEditName,
+                            if en { "Playlist name" } else { "Nama playlist" },
+                            false,
+                            p,
+                            neu,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.soft)
+                                .child(if en { "Description" } else { "Deskripsi" }),
+                        )
+                        .child(text_input_box(
+                            app,
+                            "pl-edit-note-input",
+                            ActiveInput::PlaylistEditNote,
+                            if en { "Optional" } else { "Opsional" },
+                            false,
+                            p,
+                            neu,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    secondary_btn(
+                                        "pl-edit-cancel",
+                                        if en { "Cancel" } else { "Batal" },
+                                        false,
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_edit_playlist();
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    primary_btn(
+                                        "pl-edit-save",
+                                        if en { "Save" } else { "Simpan" },
+                                        p,
+                                        neu,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_edit_playlist();
+                                        cx.notify();
+                                    })),
+                                ),
                         ),
                 );
             }
@@ -286,6 +416,11 @@ pub fn render_collections(
                 let trks = app.playlist_tracks.clone();
                 let trks_play = trks.clone();
                 let del_id = selected_id.clone();
+                let active_pl_opt = app.playlists.iter().find(|x| x.id == selected_id).cloned();
+                let active_desc = active_pl_opt
+                    .as_ref()
+                    .map(|x| x.description.trim().to_string())
+                    .unwrap_or_default();
                 left = left.child(
                     div()
                         .pt(px(10.0))
@@ -294,12 +429,30 @@ pub fn render_collections(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.ink)
-                                .child(app.selected_playlist_name.clone()),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.ink)
+                                        .truncate()
+                                        .child(app.selected_playlist_name.clone()),
+                                )
+                                .when(!active_desc.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.soft)
+                                            .truncate()
+                                            .child(active_desc.clone()),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -314,6 +467,21 @@ pub fn render_collections(
                                                 cx.notify();
                                             }),
                                         ),
+                                    )
+                                })
+                                .when_some(active_pl_opt, |el, pl_obj| {
+                                    el.child(
+                                        secondary_btn(
+                                            "pl-edit-active",
+                                            if en { "Edit" } else { "Ubah" },
+                                            false,
+                                            p,
+                                            neu,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_edit_playlist(pl_obj.clone());
+                                            cx.notify();
+                                        })),
                                     )
                                 })
                                 .child(danger_btn("pl-del-active", tr("delete", en), p, neu).on_click(
@@ -501,8 +669,8 @@ pub fn render_collections(
                             .w_full()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let name = std::mem::take(&mut this.new_playlist_name);
-                                this.new_playlist_note.clear();
-                                this.create_playlist(name, Vec::new());
+                                let note = std::mem::take(&mut this.new_playlist_note);
+                                this.create_playlist_with_desc(name, note, Vec::new());
                                 cx.notify();
                             })),
                         ),

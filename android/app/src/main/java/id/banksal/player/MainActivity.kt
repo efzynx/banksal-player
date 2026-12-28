@@ -1022,6 +1022,7 @@ private fun BanksalRootApp(
                         onSelectCollectionsSubtab = vm::setCollectionsSubtab,
                         onOpenPlaylist = vm::openPlaylist,
                         onCreatePlaylist = vm::createPlaylist,
+                        onUpdatePlaylist = vm::updatePlaylist,
                         onDeletePlaylist = vm::deletePlaylist,
                         onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
                         onAddToPlaylist = vm::openAddToPlaylist,

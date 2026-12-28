@@ -1814,30 +1814,40 @@ pub fn render_vault(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            secondary_btn(
-                                "v-select-all",
-                                if all_sel {
-                                    tr("deselect_all", en)
-                                } else {
-                                    tr("select_all", en)
-                                },
-                                all_sel,
-                                p,
-                                neu,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if all_sel {
-                                    this.vault_selected.clear();
-                                } else {
+                        .when(!all_sel, |el| {
+                            el.child(
+                                secondary_btn(
+                                    "v-select-all",
+                                    tr("select_all", en),
+                                    false,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     for id in &all_ids {
                                         this.vault_selected.insert(id.clone());
                                     }
-                                }
-                                this.sync_vault_edit_fields();
-                                cx.notify();
-                            })),
-                        )
+                                    this.sync_vault_edit_fields();
+                                    cx.notify();
+                                })),
+                            )
+                        })
+                        .when(!app.vault_selected.is_empty(), |el| {
+                            el.child(
+                                secondary_btn(
+                                    "v-clear-sel",
+                                    tr("deselect_all", en),
+                                    true,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault_selected.clear();
+                                    this.sync_vault_edit_fields();
+                                    cx.notify();
+                                })),
+                            )
+                        })
                         .child(
                             danger_btn("v-del-sel", tr("delete_selected", en), p, neu)
                                 .when(app.vault_selected.is_empty(), |el| el.opacity(0.55))

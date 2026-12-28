@@ -158,6 +158,7 @@ import id.banksal.player.ui.theme.neuPrimary
 import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.RoundIconButton
@@ -424,13 +425,22 @@ fun NowPlayingSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (snap.bitPerfectActive) pillInk else c.placeholder),
-                        )
-                        Spacer(Modifier.width(7.dp))
+                        if (player.isHires) {
+                            HiResEmblemBadge(
+                                label = "Hi-Res",
+                                compact = true,
+                                reduceMotion = state.settings.reduceMotion,
+                            )
+                            Spacer(Modifier.width(7.dp))
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (snap.bitPerfectActive) pillInk else c.placeholder),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                        }
                         Text(
                             text = pillSummary,
                             color = pillInk,

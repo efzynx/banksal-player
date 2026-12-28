@@ -245,4 +245,22 @@ class ModelsTest {
         val steady = UploadResumeResult(avgBps = 900L * 1024L)
         assertEquals(1_000L, steady.adaptiveCooldownMs(10L * 1024L * 1024L))
     }
+
+    @Test
+    fun emptyCodecLosslessCheckMatchesNativeRules() {
+        val emptyMp3 = PlayerTrack(codec = "", container = "mp3", bitDepth = 24, sampleRate = 96000)
+        assertEquals(false, emptyMp3.isLossless)
+        assertEquals(false, emptyMp3.isHiRes)
+
+        val emptyOgg = PlayerTrack(codec = "", container = "ogg", bitDepth = 24, sampleRate = 96000)
+        assertEquals(false, emptyOgg.isLossless)
+
+        val ambiguousHighM4a = PlayerTrack(codec = "", container = "m4a", quality = "HIGH", bitDepth = 24, sampleRate = 96000)
+        assertEquals(false, ambiguousHighM4a.isLossless)
+        assertEquals(false, ambiguousHighM4a.isHiRes)
+
+        val explicitLosslessM4a = PlayerTrack(codec = "", container = "m4a", quality = "Hi-Res Lossless", bitDepth = 24, sampleRate = 96000)
+        assertTrue(explicitLosslessM4a.isLossless)
+        assertTrue(explicitLosslessM4a.isHiRes)
+    }
 }

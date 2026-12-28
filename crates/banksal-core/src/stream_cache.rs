@@ -629,7 +629,9 @@ fn parse_total_from_content_range(resp: &Response) -> u64 {
 
 fn apply_bearer(req: reqwest::blocking::RequestBuilder, auth: Option<&str>) -> reqwest::blocking::RequestBuilder {
     match auth.filter(|t| !t.trim().is_empty()) {
-        Some(token) => req.bearer_auth(token),
+        Some(token) => req
+            .header("X-Banksal-Client", crate::client::default_client_source())
+            .bearer_auth(token),
         None => req,
     }
 }
