@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import android.content.Intent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.rounded.Search
@@ -137,6 +138,7 @@ fun BrowseScreen(
     onRemoveFromPlaylist: (String, Int) -> Unit = { _, _ -> },
     onAddToPlaylist: (PlayerTrack) -> Unit = {},
     onSortModeChanged: (BrowseSortMode) -> Unit = {},
+    onToggleLosslessOnly: () -> Unit = {},
     onToggleHiResOnly: () -> Unit = {},
     onCommitSearchHistory: (String) -> Unit = {},
     onRemoveSearchHistory: (String) -> Unit = {},
@@ -155,7 +157,10 @@ fun BrowseScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
 
-    val hasActiveFilter = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
+    val hasActiveFilter = state.scope != "all" ||
+        state.sortMode != BrowseSortMode.DEFAULT ||
+        state.losslessOnly ||
+        state.hiResOnly
     val scopeAccent = if (state.scope == "local" || state.scope == "personal") c.vault else c.accent
     val neu = BanksalTheme.isNeumorphism
 
@@ -387,6 +392,7 @@ fun BrowseScreen(
                 bottomPadding = bottomPadding,
                 onBack = onCloseDetail,
                 onPlay = { idx -> onPlayTrack(detail.tracks, idx) },
+                onShuffle = { onShuffleTracks(detail.tracks) },
                 onBatchDownloadOffline = { onBatchDownloadOffline(detail.tracks) },
                 onToggleFavorite = onToggleFavorite,
                 onToggleCache = onToggleCache,
@@ -495,6 +501,12 @@ fun BrowseScreen(
 
             if (state.browseTab != BrowseTab.COLLECTIONS && state.visibleTracks.isNotEmpty()) {
                 RoundIconButton(
+                    icon = Icons.Rounded.Shuffle,
+                    contentDescription = str.shuffleAllDesc,
+                    onClick = { onShuffleTracks(state.visibleTracks) },
+                    size = 36.dp,
+                )
+                RoundIconButton(
                     icon = Icons.Rounded.PlayArrow,
                     contentDescription = str.playAllDesc,
                     onClick = onPlayAll,
@@ -511,10 +523,12 @@ fun BrowseScreen(
                 onDismiss = { showFilterSheet = false },
                 onScopeChanged = onScopeChanged,
                 onSortModeChanged = onSortModeChanged,
+                onToggleLosslessOnly = onToggleLosslessOnly,
                 onToggleHiResOnly = onToggleHiResOnly,
                 onResetAll = {
                     onScopeChanged("all")
                     onSortModeChanged(BrowseSortMode.DEFAULT)
+                    if (state.losslessOnly) onToggleLosslessOnly()
                     if (state.hiResOnly) onToggleHiResOnly()
                 },
             )
@@ -675,12 +689,16 @@ private fun BrowseFilterPopupDialog(
     onDismiss: () -> Unit,
     onScopeChanged: (String) -> Unit,
     onSortModeChanged: (BrowseSortMode) -> Unit,
+    onToggleLosslessOnly: () -> Unit,
     onToggleHiResOnly: () -> Unit,
     onResetAll: () -> Unit,
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
-    val hasActive = state.scope != "all" || state.sortMode != BrowseSortMode.DEFAULT || state.hiResOnly
+    val hasActive = state.scope != "all" ||
+        state.sortMode != BrowseSortMode.DEFAULT ||
+        state.losslessOnly ||
+        state.hiResOnly
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -772,6 +790,7 @@ private fun BrowseFilterPopupDialog(
                     )
                     listOf(
                         BrowseSortMode.DEFAULT to str.sortDefaultLabel,
+                        BrowseSortMode.RECENTLY_ADDED to str.sortRecentAddedLabel,
                         BrowseSortMode.TITLE_ASC to str.sortTitleAzLabel,
                         BrowseSortMode.ARTIST_ASC to str.sortArtistAzLabel,
                         BrowseSortMode.YEAR_DESC to str.sortYearDescLabel,
@@ -803,6 +822,35 @@ private fun BrowseFilterPopupDialog(
 
                 HorizontalDivider(color = c.border)
 
+                // Toggle Lossless (16-bit / ≤48 kHz)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = str.losslessFilterLabel,
+                            color = c.ink,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isEnglish) "CD-quality lossless (16-bit / ≤48 kHz)" else "Lossless kualitas CD (16-bit / ≤48 kHz)",
+                            color = c.soft,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.losslessOnly,
+                        onCheckedChange = { onToggleLosslessOnly() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = c.onPrimary,
+                            checkedTrackColor = c.vault,
+                        ),
+                    )
+                }
+
                 // Toggle Hi-Res Lossless Asli
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -817,7 +865,7 @@ private fun BrowseFilterPopupDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = if (isEnglish) "True lossless >16-bit or >48 kHz only" else "Hanya lossless asli >16-bit atau >48 kHz",
+                            text = if (isEnglish) "True lossless >16-bit or >48 kHz" else "Lossless asli >16-bit atau >48 kHz",
                             color = c.soft,
                             fontSize = 11.sp,
                         )
@@ -1159,6 +1207,7 @@ private fun DetailTrackListCard(
     bottomPadding: Dp,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
+    onShuffle: () -> Unit,
     onBatchDownloadOffline: () -> Unit,
     onToggleFavorite: (PlayerTrack) -> Unit,
     onToggleCache: (PlayerTrack) -> Unit,
@@ -1248,6 +1297,12 @@ private fun DetailTrackListCard(
                     )
                 }
                 if (detail.tracks.isNotEmpty()) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = str.shuffleAllDesc,
+                        onClick = onShuffle,
+                        size = 34.dp,
+                    )
                     RoundIconButton(
                         icon = Icons.Rounded.PlayArrow,
                         contentDescription = str.playAllDesc,

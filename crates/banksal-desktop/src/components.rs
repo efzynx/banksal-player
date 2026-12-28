@@ -2806,9 +2806,11 @@ pub fn render_sidebar(
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
-                        let next = !this.scheme_popover_open;
+                        cx.stop_propagation();
+                        let next = !(this.scheme_popover_open && !this.scheme_popover_from_player);
                         this.close_overlays();
                         this.scheme_popover_open = next;
+                        this.scheme_popover_from_player = false;
                         cx.notify();
                     }),
                 )
@@ -2953,7 +2955,7 @@ pub fn render_sidebar(
                 "sidebar-theme-btn",
                 if app.is_dark() { "sun" } else { "moon" },
                 38.0,
-                app.scheme_popover_open,
+                app.scheme_popover_open && !app.scheme_popover_from_player,
                 p,
                 neu,
             )
@@ -2964,9 +2966,11 @@ pub fn render_sidebar(
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
-                    let next = !this.scheme_popover_open;
+                    cx.stop_propagation();
+                    let next = !(this.scheme_popover_open && !this.scheme_popover_from_player);
                     this.close_overlays();
                     this.scheme_popover_open = next;
+                    this.scheme_popover_from_player = false;
                     cx.notify();
                 }),
             ),
@@ -3600,7 +3604,13 @@ pub fn render_track_row(
 
     let trk_fav = track.clone();
     let trk_dl = track.clone();
-    let trk_info = track.clone();
+    let trk_menu = track.clone();
+    let trk_menu_id = track.id.clone();
+    let menu_open_for_row = app
+        .track_menu_track
+        .as_ref()
+        .map(|t| t.id == trk_menu_id)
+        .unwrap_or(false);
 
     let mut row = div()
         .id(SharedString::from(format!("{id}-row")))
@@ -3764,19 +3774,43 @@ pub fn render_track_row(
             })
             .child(
                 div()
-                    .id(SharedString::from(format!("{id}-info")))
+                    .id(SharedString::from(format!("{id}-more")))
                     .size(px(28.0))
                     .rounded(px(999.0))
+                    .bg(if menu_open_for_row {
+                        p.accent_soft
+                    } else {
+                        rgba(0x00000000).into()
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(p.highest))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inspector_track = Some(trk_info.clone());
-                        cx.notify();
-                    }))
-                    .child(icon("info", px(15.0), p.soft)),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let same = this
+                                .track_menu_track
+                                .as_ref()
+                                .map(|t| t.id == trk_menu.id)
+                                .unwrap_or(false);
+                            this.close_overlays();
+                            if !same {
+                                this.track_menu_track = Some(trk_menu.clone());
+                                this.track_menu_pos =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                this.track_menu_playlist_open = false;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(icon(
+                        "more_vert",
+                        px(16.0),
+                        if menu_open_for_row { p.accent } else { p.soft },
+                    )),
             ),
     )
 }
@@ -4039,12 +4073,16 @@ pub fn render_overlays(
         out.push(pop.into_any_element());
     }
 
-    // 2. Color Scheme Popover (Klik kanan tombol Theme)
+    // 2. Color Scheme Popover (Klik kanan tombol Theme di Sidebar atau Main Player)
     if app.scheme_popover_open {
         let mut pop = surface_card(p, neu)
             .absolute()
-            .left(px(sidebar_w))
-            .bottom(px(64.0))
+            .when(app.scheme_popover_from_player, |el| {
+                el.right(px(26.0)).top(px(88.0))
+            })
+            .when(!app.scheme_popover_from_player, |el| {
+                el.left(px(sidebar_w)).bottom(px(64.0))
+            })
             .w(px(220.0))
             .p(px(12.0))
             .rounded(px(16.0))
@@ -4107,7 +4145,314 @@ pub fn render_overlays(
         out.push(pop.into_any_element());
     }
 
-    // 3. Download Queue Popover (1:1 DownloadQueueModal.svelte + Pause/Resume + Cancel + Cancel All!)
+    // 2b. Track Row Overflow Menu (`⋮` action menu)
+    if let Some(trk) = app.track_menu_track.clone() {
+        let (mx, my) = app.track_menu_pos.unwrap_or((320.0, 220.0));
+        let menu_w = 240.0f32;
+        let max_h = (app.viewport_h - 64.0).max(200.0);
+        let est_h = (if app.track_menu_playlist_open { 490.0f32 } else { 320.0f32 }).min(max_h);
+        let left_px = (mx - menu_w + 14.0).clamp(12.0, (app.viewport_w - menu_w - 12.0).max(12.0));
+        let max_top = (app.viewport_h - est_h - 12.0).max(48.0);
+        let top_px = if my + est_h > app.viewport_h - 16.0 {
+            (my - est_h - 8.0).clamp(48.0, max_top)
+        } else {
+            (my + 10.0).clamp(48.0, max_top)
+        };
+        let menu_max_h = (app.viewport_h - top_px - 12.0).clamp(160.0, max_h);
+
+        let is_fav = app.favorite_ids.contains(&trk.id);
+        let is_cached = app.cached_ids.contains(&trk.id);
+        let dl_denial = app.download_denial(&trk);
+        let can_dl = dl_denial == crate::state::DownloadDenial::Allowed;
+        let alb_match = app
+            .albums
+            .iter()
+            .chain(app.local_albums.iter())
+            .find(|a| a.album == trk.album && a.artist == trk.artist)
+            .cloned();
+
+        let trk_next = trk.clone();
+        let trk_end = trk.clone();
+        let trk_fav = trk.clone();
+        let trk_dl = trk.clone();
+        let trk_info = trk.clone();
+        let trk_share = trk.clone();
+        let artist_q = trk.artist.clone();
+        let tid_rm = trk.id.clone();
+
+        let row_item = |item_id: &'static str,
+                        ic: &'static str,
+                        label: String,
+                        col: Hsla| {
+            div()
+                .id(item_id)
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(9.0))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.high))
+                .child(icon(ic, px(15.0), col))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
+                        .truncate()
+                        .child(label),
+                )
+        };
+
+        let mut pop = surface_card(p, neu)
+            .id("track-action-menu")
+            .absolute()
+            .left(px(left_px))
+            .top(px(top_px))
+            .w(px(menu_w))
+            .max_h(px(menu_max_h))
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .rounded(px(15.0))
+            .bg(p.glass_strong)
+            .border_color(p.border_solid)
+            .shadow(p.neu_float())
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                row_item(
+                    "tm-play-next",
+                    "skip_next",
+                    if en { "Play Next".into() } else { "Putar Berikutnya".into() },
+                    p.ink,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.enqueue_next(trk_next.clone());
+                    cx.notify();
+                })),
+            )
+            .child(
+                row_item(
+                    "tm-add-queue",
+                    "queue_music",
+                    if en { "Add to Queue".into() } else { "Tambah ke Antrean".into() },
+                    p.ink,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.enqueue_end(trk_end.clone());
+                    cx.notify();
+                })),
+            );
+
+        if trk.scope != "local" && !app.playlists.is_empty() {
+            let pl_open = app.track_menu_playlist_open;
+            pop = pop.child(
+                row_item(
+                    "tm-add-pl-toggle",
+                    "playlist",
+                    if en { "Add to Playlist".into() } else { "Tambah ke Playlist".into() },
+                    p.ink,
+                )
+                .child(icon(
+                    if pl_open { "chevron_up" } else { "chevron_down" },
+                    px(13.0),
+                    p.soft,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.track_menu_playlist_open = !this.track_menu_playlist_open;
+                    cx.notify();
+                })),
+            );
+            if pl_open {
+                let mut pl_list = div()
+                    .id("tm-pl-scroll")
+                    .w_full()
+                    .max_h(px(132.0))
+                    .overflow_y_scroll()
+                    .pl(px(14.0))
+                    .pr(px(4.0))
+                    .py(px(2.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for (pidx, pl) in app.playlists.iter().enumerate() {
+                    let pid = pl.id.clone();
+                    let pname = pl.name.clone();
+                    let pname_btn = pl.name.clone();
+                    let tid_pl = trk.id.clone();
+                    pl_list = pl_list.child(
+                        div()
+                            .id(SharedString::from(format!("tm-pl-opt-{pidx}")))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_overlays();
+                                this.add_existing_track_to_playlist(
+                                    pid.clone(),
+                                    pname.clone(),
+                                    tid_pl.clone(),
+                                );
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.soft)
+                                    .truncate()
+                                    .child(pname_btn),
+                            ),
+                    );
+                }
+                pop = pop.child(pl_list);
+            }
+        }
+
+        pop = pop
+            .child(div().h(px(1.0)).mx(px(6.0)).my(px(3.0)).bg(p.border))
+            .child(
+                row_item(
+                    "tm-fav",
+                    if is_fav { "favorite" } else { "favorite_border" },
+                    if is_fav {
+                        if en { "Remove Favorite".into() } else { "Hapus Favorit".into() }
+                    } else if en {
+                        "Add to Favorites".into()
+                    } else {
+                        "Tambah ke Favorit".into()
+                    },
+                    if is_fav { p.accent } else { p.ink },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.toggle_favorite(trk_fav.clone());
+                    cx.notify();
+                })),
+            );
+
+        if trk.scope != "local" {
+            let is_tier = dl_denial == crate::state::DownloadDenial::TierUpgradeRequired;
+            let dl_lbl = if is_cached {
+                if en { "Remove Offline".into() } else { "Hapus Offline".into() }
+            } else if can_dl {
+                if en { "Download Offline".into() } else { "Unduh Offline".into() }
+            } else if is_tier {
+                tr("dl_tier_upgrade_short", en).to_string()
+            } else {
+                tr("dl_owner_stream_only_short", en).to_string()
+            };
+            pop = pop.child(
+                row_item(
+                    "tm-dl",
+                    if is_cached {
+                        "offline_pin"
+                    } else if can_dl {
+                        "download"
+                    } else if is_tier {
+                        "crown"
+                    } else {
+                        "lock"
+                    },
+                    dl_lbl,
+                    if is_cached {
+                        p.vault
+                    } else if is_tier {
+                        p.accent
+                    } else {
+                        p.ink
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    if is_cached {
+                        this.delete_offline_tracks(std::slice::from_ref(&tid_rm));
+                    } else {
+                        this.enqueue_download(trk_dl.clone());
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        pop = pop
+            .child(
+                row_item(
+                    "tm-info",
+                    "info",
+                    if en { "Song Info".into() } else { "Info Lagu".into() },
+                    p.ink,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.inspector_track = Some(trk_info.clone());
+                    cx.notify();
+                })),
+            )
+            .child(
+                row_item(
+                    "tm-share",
+                    "share",
+                    if en { "Share Track".into() } else { "Bagikan Lagu".into() },
+                    p.ink,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.copy_share_text(&trk_share, cx);
+                    cx.notify();
+                })),
+            )
+            .child(div().h(px(1.0)).mx(px(6.0)).my(px(3.0)).bg(p.border))
+            .when_some(alb_match, |el, alb| {
+                el.child(
+                    row_item(
+                        "tm-alb",
+                        "album",
+                        if en { "Go to Album".into() } else { "Buka Album".into() },
+                        p.ink,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_overlays();
+                        this.open_album_detail(alb.clone());
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                row_item(
+                    "tm-artist",
+                    "person",
+                    if en { "Go to Artist".into() } else { "Lihat Artis".into() },
+                    p.ink,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_overlays();
+                    this.browse_search = artist_q.clone();
+                    this.browse_scope = "all".into();
+                    this.browse_lossless_filter = false;
+                    this.browse_hi_res_only = false;
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                    this.browse_tab = "tracks".into();
+                    this.navigate(Route::Browse);
+                    cx.notify();
+                })),
+            );
+
+        out.push(pop.into_any_element());
+    }
     if app.download_popover_open {
         let active_count = app
             .download_jobs

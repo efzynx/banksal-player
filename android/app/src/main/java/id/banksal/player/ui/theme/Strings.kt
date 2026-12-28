@@ -57,14 +57,17 @@ interface BanksalStrings {
     val emptyArtistsBrowse: String
     val emptyAlbumsBrowse: String
     val playAllDesc: String
+    val shuffleAllDesc: String
     val playDesc: String
     val favoriteDesc: String
     val saveOfflineDesc: String
     val sortDefaultLabel: String
+    val sortRecentAddedLabel: String
     val sortTitleAzLabel: String
     val sortArtistAzLabel: String
     val sortYearDescLabel: String
     val sortQualityDescLabel: String
+    val losslessFilterLabel: String
     val hiResFilterLabel: String
     val searchHistoryTitle: String
     val clearSearchHistoryLabel: String
@@ -505,15 +508,18 @@ val IndonesianStrings = object : BanksalStrings {
     override val emptyArtistsBrowse: String = "Belum ada artis pada filter ini."
     override val emptyAlbumsBrowse: String = "Belum ada album pada filter ini."
     override val playAllDesc: String = "Putar semua"
+    override val shuffleAllDesc: String = "Putar acak"
     override val playDesc: String = "Putar"
     override val favoriteDesc: String = "Favorit"
     override val saveOfflineDesc: String = "Simpan offline"
     override val sortDefaultLabel: String = "Bawaan"
+    override val sortRecentAddedLabel: String = "Baru Ditambahkan"
     override val sortTitleAzLabel: String = "Judul A–Z"
     override val sortArtistAzLabel: String = "Artis A–Z"
     override val sortYearDescLabel: String = "Tahun Terbaru"
     override val sortQualityDescLabel: String = "Hi-Res Tertinggi"
-    override val hiResFilterLabel: String = "Hi-Res 24-bit"
+    override val losslessFilterLabel: String = "Lossless"
+    override val hiResFilterLabel: String = "Hi-Res Lossless"
     override val searchHistoryTitle: String = "Riwayat"
     override val clearSearchHistoryLabel: String = "Hapus"
 
@@ -942,15 +948,18 @@ val EnglishStrings = object : BanksalStrings {
     override val emptyArtistsBrowse: String = "No artists match this filter."
     override val emptyAlbumsBrowse: String = "No albums match this filter."
     override val playAllDesc: String = "Play all"
+    override val shuffleAllDesc: String = "Shuffle play"
     override val playDesc: String = "Play"
     override val favoriteDesc: String = "Favorite"
     override val saveOfflineDesc: String = "Save offline"
     override val sortDefaultLabel: String = "Default"
+    override val sortRecentAddedLabel: String = "Recently Added"
     override val sortTitleAzLabel: String = "Title A–Z"
     override val sortArtistAzLabel: String = "Artist A–Z"
     override val sortYearDescLabel: String = "Newest Year"
     override val sortQualityDescLabel: String = "Highest Quality"
-    override val hiResFilterLabel: String = "Hi-Res 24-bit"
+    override val losslessFilterLabel: String = "Lossless"
+    override val hiResFilterLabel: String = "Hi-Res Lossless"
     override val searchHistoryTitle: String = "Recent"
     override val clearSearchHistoryLabel: String = "Clear"
 

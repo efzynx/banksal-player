@@ -3,8 +3,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, CONTENT_RANGE,
-    CONTENT_TYPE, RANGE,
+    HeaderMap, HeaderValue, ACCEPT_ENCODING, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, RANGE,
 };
 use reqwest::{Client, Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -471,6 +471,46 @@ struct UploadInitResp {
     chunk_size: usize,
 }
 
+static DEFAULT_ACCEPT_LANG_ID: AtomicBool = AtomicBool::new(false);
+static DEFAULT_CLIENT_SOURCE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Sets the process-wide `source_client` label (`"android"`, `"desktop"`, or `"rust"`)
+/// sent when recording play history.
+pub fn set_default_client_source(src: &'static str) {
+    let _ = DEFAULT_CLIENT_SOURCE.set(src);
+}
+
+fn default_client_source() -> &'static str {
+    DEFAULT_CLIENT_SOURCE.get().copied().unwrap_or("rust")
+}
+
+fn normalize_accept_language(lang: &str) -> bool {
+    let lower = lang.trim().to_ascii_lowercase();
+    lower == "id"
+        || lower == "in"
+        || lower == "indonesian"
+        || lower.starts_with("id-")
+        || lower.starts_with("in-")
+}
+
+/// Sets the process-wide `Accept-Language` value (`"id"` or `"en"`) sent on API requests.
+pub fn set_default_accept_language(lang: &str) {
+    DEFAULT_ACCEPT_LANG_ID.store(normalize_accept_language(lang), Ordering::Relaxed);
+}
+
+/// Returns the active `Accept-Language` value (`"id"` or `"en"`).
+pub fn default_accept_language() -> &'static str {
+    if DEFAULT_ACCEPT_LANG_ID.load(Ordering::Relaxed) {
+        "id"
+    } else {
+        "en"
+    }
+}
+
+fn accept_language_header() -> HeaderValue {
+    HeaderValue::from_static(default_accept_language())
+}
+
 /// Klien REST asinkron untuk API BANKSAL v2 (`/api/v1/*`).
 #[derive(Clone)]
 pub struct BanksalClient {
@@ -616,6 +656,7 @@ impl BanksalClient {
         body: Option<&B>,
     ) -> Result<Response, ApiError> {
         let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_LANGUAGE, accept_language_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -1111,7 +1152,7 @@ impl BanksalClient {
                 Some(&Body {
                     track_id,
                     duration_played_ms,
-                    source_client: "rust",
+                    source_client: default_client_source(),
                 }),
             )
             .await?;
@@ -1497,6 +1538,7 @@ impl BanksalClient {
 
     fn auth_header_map(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_LANGUAGE, accept_language_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -1924,6 +1966,7 @@ impl BanksalClient {
                     break;
                 }
                 let mut headers = HeaderMap::new();
+                headers.insert(ACCEPT_LANGUAGE, accept_language_header());
                 headers.insert(
                     CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
@@ -2232,6 +2275,7 @@ impl BanksalClient {
             ]);
         }
         let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_LANGUAGE, accept_language_header());
         headers.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
         if let Some(tok) = self.bearer_token() {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
@@ -2321,6 +2365,7 @@ impl BanksalClient {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
             if let Some(tok) = self.stream_auth_header(stream) {
+                headers.insert(ACCEPT_LANGUAGE, accept_language_header());
                 if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                     headers.insert(AUTHORIZATION, val);
                 }
@@ -3131,5 +3176,54 @@ mod tests {
             had_retry: false,
         };
         assert_eq!(steady.cooldown_ms(10 * 1024 * 1024), 1_000);
+    }
+
+    #[tokio::test]
+    async fn sends_accept_language_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert!(normalize_accept_language("id"));
+        assert!(normalize_accept_language("id-ID"));
+        assert!(normalize_accept_language("in"));
+        assert!(normalize_accept_language("Indonesian"));
+        assert!(!normalize_accept_language("en"));
+        assert!(!normalize_accept_language("en-US"));
+        assert!(!normalize_accept_language("system"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let lang = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("accept-language:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+                    .unwrap_or_default();
+                captured.push(lang);
+                let body = r#"{"authenticated":false}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            captured
+        });
+
+        let client = BanksalClient::new(&format!("http://{addr}"), None).unwrap();
+        set_default_accept_language("en");
+        let _ = client.get_session().await.unwrap();
+        set_default_accept_language("id-ID");
+        let _ = client.get_session().await.unwrap();
+        set_default_accept_language("en");
+
+        let captured = server.await.unwrap();
+        assert_eq!(captured, vec!["en".to_string(), "id".to_string()]);
     }
 }

@@ -394,6 +394,8 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
     };
 
     let settings = core.settings.lock().unwrap().clone();
+    banksal_core::client::set_default_client_source("android");
+    banksal_core::client::set_default_accept_language(if core_is_english(&core) { "en" } else { "id" });
     let active_acct = core.store.active_account().ok().flatten();
     if let Some(ref acct) = active_acct {
         if !acct.token.trim().is_empty() {
@@ -2120,6 +2122,7 @@ pub fn op_save_settings(settings_json: &str) -> String {
         changed
     };
     apply_audio_settings(&core.audio, &new_s);
+    banksal_core::client::set_default_accept_language(if core_is_english(&core) { "en" } else { "id" });
     if need_reconfigure {
         core.audio
             .reconfigure_output(None, new_s.exclusive_bit_perfect);
@@ -2716,6 +2719,7 @@ pub fn op_set_resolved_locale(is_english: bool) -> String {
         Err(e) => return err_json(e.to_string()),
     };
     *core.ui_is_english.lock().unwrap() = Some(is_english);
+    banksal_core::client::set_default_accept_language(if is_english { "en" } else { "id" });
     ok_json(true)
 }
 

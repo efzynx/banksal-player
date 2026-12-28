@@ -329,9 +329,9 @@ fun NowPlayingSheet(
                     drawRect(
                         brush = Brush.radialGradient(
                             colorStops = arrayOf(
-                                0.0f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.34f else 0.28f),
-                                0.45f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.17f else 0.13f),
-                                0.82f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.05f else 0.03f),
+                                0.0f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.52f else 0.38f),
+                                0.42f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.28f else 0.20f),
+                                0.78f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.09f else 0.06f),
                                 1.0f to Color.Transparent,
                             ),
                             center = glowCenter,
@@ -342,12 +342,12 @@ fun NowPlayingSheet(
                     drawRect(
                         brush = Brush.radialGradient(
                             colorStops = arrayOf(
-                                0.0f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.24f else 0.20f),
-                                0.65f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.07f else 0.05f),
+                                0.0f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.38f else 0.30f),
+                                0.62f to animatedCoverGlow.copy(alpha = if (c.isDark) 0.13f else 0.09f),
                                 1.0f to Color.Transparent,
                             ),
                             center = underCoverCenter,
-                            radius = size.width * 0.62f,
+                            radius = size.width * 0.68f,
                         ),
                     )
                 }
