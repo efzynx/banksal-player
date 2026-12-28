@@ -66,24 +66,31 @@ fun filterAndSortAlbums(
     val albumMaxQuality = mutableMapOf<Pair<String, String>, Long>()
     val albumMaxAddedAt = mutableMapOf<Pair<String, String>, Long>()
     for (t in scopeMatchedTracks) {
-        val key = t.artist.lowercase() to t.album.lowercase()
+        val primaryArtist = t.albumArtist.ifBlank { t.artist }.lowercase()
+        val albumKey = t.album.lowercase()
+        val keys = buildSet {
+            add(primaryArtist to albumKey)
+            add(t.artist.lowercase() to albumKey)
+        }
         val matchesQuality = when {
             losslessOnly && hiResOnly -> t.isLossless
             losslessOnly -> t.isLossless && !t.isHiRes
             hiResOnly -> t.isHiRes
             else -> true
         }
-        if (matchesQuality) {
-            matchingAlbumKeys.add(key)
-        }
         val score = t.bitDepth.toLong() * 1_000_000L + t.sampleRate.toLong()
-        val prev = albumMaxQuality[key] ?: 0L
-        if (score > prev) {
-            albumMaxQuality[key] = score
-        }
-        val prevAdded = albumMaxAddedAt[key] ?: 0L
-        if (t.addedAt > prevAdded) {
-            albumMaxAddedAt[key] = t.addedAt
+        for (key in keys) {
+            if (matchesQuality) {
+                matchingAlbumKeys.add(key)
+            }
+            val prev = albumMaxQuality[key] ?: 0L
+            if (score > prev) {
+                albumMaxQuality[key] = score
+            }
+            val prevAdded = albumMaxAddedAt[key] ?: 0L
+            if (t.addedAt > prevAdded) {
+                albumMaxAddedAt[key] = t.addedAt
+            }
         }
     }
 

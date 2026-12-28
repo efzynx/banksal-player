@@ -795,11 +795,12 @@ impl BanksalApp {
             }
         };
         let settings = store.load_settings().unwrap_or_default();
+        banksal_core::client::set_default_client_source("desktop");
         banksal_core::client::set_default_accept_language(
-            if settings.language.eq_ignore_ascii_case("id") {
-                "id"
-            } else {
+            if language_is_english(&settings.language) {
                 "en"
+            } else {
+                "id"
             },
         );
         let init_tt_scale = settings.turntable_scale_pct.clamp(70, 200);
@@ -1339,7 +1340,7 @@ impl BanksalApp {
     }
 
     pub fn is_english(&self) -> bool {
-        !self.settings.language.eq_ignore_ascii_case("id")
+        language_is_english(&self.settings.language)
     }
 
     pub fn current_track(&self) -> Option<&PlayerTrack> {
@@ -8772,25 +8773,26 @@ impl BanksalApp {
                 all
             }
         };
+        let scoped_tracks: Vec<&PlayerTrack> = match self.browse_scope.as_str() {
+            "local" => self.local_tracks.iter().collect(),
+            "global" => self
+                .library_tracks
+                .iter()
+                .filter(|t| t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
+                .collect(),
+            "personal" => self.vault_tracks.iter().collect(),
+            _ => self
+                .library_tracks
+                .iter()
+                .chain(self.vault_tracks.iter())
+                .chain(self.local_tracks.iter())
+                .collect(),
+        };
         if self.browse_lossless_filter || self.browse_hi_res_only {
             out.retain(|a| {
-                let match_fn = |t: &PlayerTrack| {
-                    track_matches_album(t, a) && self.track_matches_quality_filter(t)
-                };
-                match self.browse_scope.as_str() {
-                    "local" => self.local_tracks.iter().any(match_fn),
-                    "global" => self
-                        .library_tracks
-                        .iter()
-                        .filter(|t| t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
-                        .any(match_fn),
-                    "personal" => self.vault_tracks.iter().any(match_fn),
-                    _ => self
-                        .library_tracks
-                        .iter()
-                        .chain(self.local_tracks.iter())
-                        .any(match_fn),
-                }
+                scoped_tracks
+                    .iter()
+                    .any(|t| track_matches_album(t, a) && self.track_matches_quality_filter(t))
             });
         }
         if !q.is_empty() {
@@ -8801,9 +8803,13 @@ impl BanksalApp {
         match self.browse_sort.as_str() {
             "recent" => {
                 let mut added_map: HashMap<(String, String), i64> = HashMap::new();
-                for t in self.library_tracks.iter().chain(self.local_tracks.iter()) {
+                for t in &scoped_tracks {
                     let alb_key = if t.album.trim().is_empty() {
-                        "single / tanpa album".to_string()
+                        if t.scope == "local" {
+                            "single lokal".to_string()
+                        } else {
+                            "single / tanpa album".to_string()
+                        }
                     } else {
                         t.album.trim().to_lowercase()
                     };
@@ -8849,7 +8855,7 @@ impl BanksalApp {
             "artist" => out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
             "quality" => {
                 let mut rank_map: HashMap<(String, String), u8> = HashMap::new();
-                for t in self.library_tracks.iter().chain(self.local_tracks.iter()) {
+                for t in &scoped_tracks {
                     let r = if t.is_hi_res() {
                         2u8
                     } else if t.is_lossless() {
@@ -8858,7 +8864,11 @@ impl BanksalApp {
                         0u8
                     };
                     let alb_key = if t.album.trim().is_empty() {
-                        "single / tanpa album".to_string()
+                        if t.scope == "local" {
+                            "single lokal".to_string()
+                        } else {
+                            "single / tanpa album".to_string()
+                        }
                     } else {
                         t.album.trim().to_lowercase()
                     };
@@ -8949,11 +8959,38 @@ impl BanksalApp {
 
 // ─── Utility Functions ───────────────────────────────────────────────────────────
 
+fn language_is_english(setting: &str) -> bool {
+    let norm = setting.trim().to_ascii_lowercase();
+    if norm == "id" || norm == "in" || norm == "indonesian" {
+        return false;
+    }
+    if norm == "en" || norm == "english" {
+        return true;
+    }
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let v = val.trim().to_ascii_lowercase();
+            if v.is_empty() || v == "c" || v == "posix" {
+                continue;
+            }
+            return !(v == "id"
+                || v == "in"
+                || v.starts_with("id_")
+                || v.starts_with("id-")
+                || v.starts_with("in_")
+                || v.starts_with("in-"));
+        }
+    }
+    true
+}
+
 /// Mencocokkan track terhadap ringkasan album (mendukung album_artist kompilasi, beda kapitalisasi,
-/// serta track tanpa tag album yang dikelompokkan sebagai `"Single / Tanpa Album"`).
+/// serta track tanpa tag album yang dikelompokkan sebagai `"Single / Tanpa Album"` atau `"Single Lokal"`).
 pub fn track_matches_album(t: &PlayerTrack, album: &AlbumSummary) -> bool {
     let want_alb = album.album.trim();
-    let alb_ok = if want_alb.eq_ignore_ascii_case("Single / Tanpa Album") {
+    let alb_ok = if want_alb.eq_ignore_ascii_case("Single / Tanpa Album")
+        || want_alb.eq_ignore_ascii_case("Single Lokal")
+    {
         t.album.trim().is_empty() || t.album.trim().eq_ignore_ascii_case(want_alb)
     } else {
         t.album.trim().to_lowercase() == want_alb.to_lowercase()

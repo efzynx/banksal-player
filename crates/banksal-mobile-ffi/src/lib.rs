@@ -394,6 +394,7 @@ pub fn init_core(data_dir: PathBuf) -> anyhow::Result<String> {
     };
 
     let settings = core.settings.lock().unwrap().clone();
+    banksal_core::client::set_default_client_source("android");
     banksal_core::client::set_default_accept_language(if core_is_english(&core) { "en" } else { "id" });
     let active_acct = core.store.active_account().ok().flatten();
     if let Some(ref acct) = active_acct {

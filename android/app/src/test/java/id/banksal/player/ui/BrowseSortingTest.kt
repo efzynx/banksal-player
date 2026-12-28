@@ -36,6 +36,34 @@ class BrowseSortingTest {
     )
 
     @Test
+    fun `filterAndSortAlbums keeps compilation albums under lossless and recently added`() {
+        val compTrack = PlayerTrack(
+            id = "comp-1",
+            title = "Collab Track",
+            artist = "Guest Singer",
+            album = "Compilation Vol 1",
+            albumArtist = "Various Artists",
+            codec = "flac",
+            bitDepth = 16,
+            sampleRate = 44100,
+            addedAt = 5000L,
+        )
+        val albums = listOf(
+            AlbumSummary(album = "Early", artist = "Beta", year = 2019, addedAt = 1000L),
+            AlbumSummary(album = "Compilation Vol 1", artist = "Various Artists", year = 2025, addedAt = 1000L),
+        )
+
+        val lossless = filterAndSortAlbums(
+            albums = albums,
+            scopeMatchedTracks = listOf(cdTrack.copy(addedAt = 2000L), compTrack),
+            sortMode = BrowseSortMode.RECENTLY_ADDED,
+            hiResOnly = false,
+            losslessOnly = true,
+        )
+        assertEquals(listOf("Compilation Vol 1", "Early"), lossless.map { it.album })
+    }
+
+    @Test
     fun `filterAndSortTracks filters Hi-Res and sorts by quality descending`() {
         val result = filterAndSortTracks(
             tracks = listOf(cdTrack, hiresTrack, hiRateTrack),

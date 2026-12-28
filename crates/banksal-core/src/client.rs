@@ -472,6 +472,17 @@ struct UploadInitResp {
 }
 
 static DEFAULT_ACCEPT_LANG_ID: AtomicBool = AtomicBool::new(false);
+static DEFAULT_CLIENT_SOURCE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Sets the process-wide `source_client` label (`"android"`, `"desktop"`, or `"rust"`)
+/// sent when recording play history.
+pub fn set_default_client_source(src: &'static str) {
+    let _ = DEFAULT_CLIENT_SOURCE.set(src);
+}
+
+fn default_client_source() -> &'static str {
+    DEFAULT_CLIENT_SOURCE.get().copied().unwrap_or("rust")
+}
 
 fn normalize_accept_language(lang: &str) -> bool {
     let lower = lang.trim().to_ascii_lowercase();
@@ -1141,7 +1152,7 @@ impl BanksalClient {
                 Some(&Body {
                     track_id,
                     duration_played_ms,
-                    source_client: "rust",
+                    source_client: default_client_source(),
                 }),
             )
             .await?;

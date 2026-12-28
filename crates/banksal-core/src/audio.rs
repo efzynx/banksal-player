@@ -268,6 +268,7 @@ pub(crate) struct SharedState {
     pub(crate) muted: AtomicBool,
     eq_config: Mutex<EqConfig>,
     preloaded_next: Mutex<Option<PreloadedDecoder>>,
+    preload_gen: AtomicU64,
     gapless_transitions: AtomicU64,
     temp_dir: Mutex<PathBuf>,
     stream_cache_prefetch_secs: AtomicU32,
@@ -348,6 +349,7 @@ impl SharedState {
             muted: AtomicBool::new(muted),
             eq_config: Mutex::new(EqConfig::default()),
             preloaded_next: Mutex::new(None),
+            preload_gen: AtomicU64::new(0),
             gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
             stream_cache_prefetch_secs: AtomicU32::new(6),
@@ -856,13 +858,17 @@ impl AudioEngine {
     /// Menyiapkan dekoder lagu berikutnya di latar belakang agar transisi Gapless 0 ms
     /// dapat menyambung langsung ke stream output aktif tanpa membuka ulang DAC / AAudio.
     pub fn preload_next(&self, input: AudioInput) {
+        let gen = self.shared.preload_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = self.shared.clone();
         let _ = thread::Builder::new()
             .name("banksal-gapless-preload".into())
             .spawn(move || {
                 if let Ok(pre) = open_preloaded_decoder(input, &shared) {
                     if let Ok(mut guard) = shared.preloaded_next.lock() {
-                        *guard = Some(pre);
+                        // Discard stale preloads invalidated by clear_next() or a newer preload_next().
+                        if shared.preload_gen.load(Ordering::Acquire) == gen {
+                            *guard = Some(pre);
+                        }
                     }
                 }
             });
@@ -870,6 +876,7 @@ impl AudioEngine {
 
     pub fn clear_next(&self) {
         if let Ok(mut guard) = self.shared.preloaded_next.lock() {
+            self.shared.preload_gen.fetch_add(1, Ordering::AcqRel);
             *guard = None;
         }
     }

@@ -4149,13 +4149,16 @@ pub fn render_overlays(
     if let Some(trk) = app.track_menu_track.clone() {
         let (mx, my) = app.track_menu_pos.unwrap_or((320.0, 220.0));
         let menu_w = 240.0f32;
-        let est_h = if app.track_menu_playlist_open { 420.0f32 } else { 320.0f32 };
+        let max_h = (app.viewport_h - 64.0).max(200.0);
+        let est_h = (if app.track_menu_playlist_open { 490.0f32 } else { 320.0f32 }).min(max_h);
         let left_px = (mx - menu_w + 14.0).clamp(12.0, (app.viewport_w - menu_w - 12.0).max(12.0));
+        let max_top = (app.viewport_h - est_h - 12.0).max(48.0);
         let top_px = if my + est_h > app.viewport_h - 16.0 {
-            (my - est_h - 8.0).max(48.0)
+            (my - est_h - 8.0).clamp(48.0, max_top)
         } else {
-            (my + 10.0).max(48.0)
+            (my + 10.0).clamp(48.0, max_top)
         };
+        let menu_max_h = (app.viewport_h - top_px - 12.0).clamp(160.0, max_h);
 
         let is_fav = app.favorite_ids.contains(&trk.id);
         let is_cached = app.cached_ids.contains(&trk.id);
@@ -4206,10 +4209,13 @@ pub fn render_overlays(
         };
 
         let mut pop = surface_card(p, neu)
+            .id("track-action-menu")
             .absolute()
             .left(px(left_px))
             .top(px(top_px))
             .w(px(menu_w))
+            .max_h(px(menu_max_h))
+            .overflow_y_scroll()
             .p(px(6.0))
             .rounded(px(15.0))
             .bg(p.glass_strong)
@@ -4434,6 +4440,11 @@ pub fn render_overlays(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_overlays();
                     this.browse_search = artist_q.clone();
+                    this.browse_scope = "all".into();
+                    this.browse_lossless_filter = false;
+                    this.browse_hi_res_only = false;
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
                     this.browse_tab = "tracks".into();
                     this.navigate(Route::Browse);
                     cx.notify();
