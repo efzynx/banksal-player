@@ -180,7 +180,7 @@ data class MainUiState(
     val serverArtists: List<ArtistSummary> = emptyList(),
     val serverAlbums: List<AlbumSummary> = emptyList(),
     val localTracks: List<PlayerTrack> = emptyList(),
-    val localScanStatus: String = "Belum dipindai",
+    val localScanStatus: String = "",
     val visibleTracks: List<PlayerTrack> = emptyList(),
     val visibleArtists: List<ArtistSummary> = emptyList(),
     val visibleAlbums: List<AlbumSummary> = emptyList(),

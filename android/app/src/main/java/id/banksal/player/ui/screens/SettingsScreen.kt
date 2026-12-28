@@ -265,7 +265,9 @@ private fun SettingsRoot(
     SettingsCategoryRow(
         icon = Icons.Rounded.SdStorage,
         title = str.settingsLocalTitle,
-        subtitle = if (s.localMusicEnabled) state.localScanStatus else str.disabledLabel,
+        subtitle = if (s.localMusicEnabled) {
+            state.localScanStatus.ifBlank { if (str.isIndonesian) "Belum dipindai" else "Not scanned yet" }
+        } else str.disabledLabel,
         badge = if (s.localMusicEnabled) str.songsCount(state.localTracks.size) else str.offBadge,
         badgeActive = s.localMusicEnabled && state.localTracks.isNotEmpty(),
         onClick = { onNavigateSubpage(SettingsSubpage.LOCAL) },
@@ -1380,7 +1382,7 @@ private fun SettingsLocalMusicPage(
             )
 
             Text(
-                text = state.localScanStatus,
+                text = state.localScanStatus.ifBlank { if (str.isIndonesian) "Belum dipindai" else "Not scanned yet" },
                 color = c.soft,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
