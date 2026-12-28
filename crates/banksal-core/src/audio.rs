@@ -2873,6 +2873,7 @@ impl ProgressiveHttpSource {
                 let res = (|| -> anyhow::Result<()> {
                     let cli = reqwest::blocking::Client::builder()
                         .timeout(Duration::from_secs(300))
+                        .user_agent(crate::client::default_user_agent())
                         .build()?;
                     let mut offset: u64 = 0;
                     let mut total: Option<u64> = None;
