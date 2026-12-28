@@ -480,7 +480,7 @@ pub fn set_default_client_source(src: &'static str) {
     let _ = DEFAULT_CLIENT_SOURCE.set(src);
 }
 
-fn default_client_source() -> &'static str {
+pub fn default_client_source() -> &'static str {
     DEFAULT_CLIENT_SOURCE.get().copied().unwrap_or("rust")
 }
 
@@ -604,17 +604,22 @@ impl BanksalClient {
     /// Mengembalikan bearer token hanya untuk URL stream proxy `/media`.
     /// Direct presigned URL (R2/BYO) sudah membawa tanda tangan sendiri dan
     /// akan ditolak bila dikirimi header `Authorization` tambahan.
+    fn is_same_origin(&self, full_url: &str) -> bool {
+        let Ok(parsed) = Url::parse(full_url) else {
+            return false;
+        };
+        parsed.scheme() == self.base_url.scheme()
+            && parsed.host_str() == self.base_url.host_str()
+            && parsed.port_or_known_default() == self.base_url.port_or_known_default()
+    }
+
     pub fn stream_auth_header(&self, stream: &StreamResponse) -> Option<String> {
         if stream.direct {
             return None;
         }
         // Resolve exactly like HTTP callers so protocol-relative URLs (//host/...) never receive the API bearer token.
         let full = self.resolve_asset_url(&stream.url);
-        let parsed = Url::parse(&full).ok()?;
-        let same_origin = parsed.scheme() == self.base_url.scheme()
-            && parsed.host_str() == self.base_url.host_str()
-            && parsed.port_or_known_default() == self.base_url.port_or_known_default();
-        if same_origin {
+        if self.is_same_origin(&full) {
             self.bearer_token()
         } else {
             None
@@ -2372,9 +2377,11 @@ impl BanksalClient {
         for _ in 0..MAX_CHUNKS {
             let mut headers = HeaderMap::new();
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            if !stream.direct && self.is_same_origin(&full_url) {
+                headers.insert("X-Banksal-Client", client_source_header());
+            }
             if let Some(tok) = self.stream_auth_header(stream) {
                 headers.insert(ACCEPT_LANGUAGE, accept_language_header());
-                headers.insert("X-Banksal-Client", client_source_header());
                 if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                     headers.insert(AUTHORIZATION, val);
                 }

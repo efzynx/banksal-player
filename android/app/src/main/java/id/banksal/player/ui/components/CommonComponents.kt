@@ -1,5 +1,7 @@
 package id.banksal.player.ui.components
 
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +10,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -429,24 +434,45 @@ fun PlayingTag(
 /**
  * Embossed metallic gold Hi-Res emblem (pill shape) with periodic sliding sheen.
  * Callers must only render this for genuine Hi-Res lossless tracks (`track.isHiRes`).
+ * Skips animation when `reduceMotion` is enabled or system animator scale is 0,
+ * and pauses with zero frame requests during the idle interval between sweeps.
  */
 @Composable
 fun HiResEmblemBadge(
     label: String = "Hi-Res",
     compact: Boolean = true,
+    reduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(999.dp)
-    val transition = rememberInfiniteTransition(label = "hiResSheen")
-    val phase by transition.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 3.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "hiResSheenX",
-    )
+    val context = LocalContext.current
+    val systemReduced = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val shouldAnimate = !reduceMotion && !systemReduced
+    val sheenAnim = remember { Animatable(-0.6f) }
+    LaunchedEffect(shouldAnimate) {
+        if (!shouldAnimate) {
+            sheenAnim.snapTo(-0.6f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            sheenAnim.snapTo(-0.6f)
+            sheenAnim.animateTo(
+                targetValue = 1.8f,
+                animationSpec = tween(durationMillis = 1760, easing = LinearEasing),
+            )
+            sheenAnim.snapTo(-0.6f)
+            delay(3740L)
+        }
+    }
+    val phase = sheenAnim.value
     val goldBrush = Brush.linearGradient(
         colors = listOf(
             Color(0xFFFCE39C),
@@ -477,7 +503,7 @@ fun HiResEmblemBadge(
                     end = Offset(size.width - size.height * 0.4f, size.height - 0.9.dp.toPx()),
                     strokeWidth = 1.dp.toPx(),
                 )
-                if (phase in -0.25f..1.35f) {
+                if (shouldAnimate && phase in -0.25f..1.35f) {
                     val centerX = size.width * phase
                     val bandW = size.width * 0.34f
                     drawRect(

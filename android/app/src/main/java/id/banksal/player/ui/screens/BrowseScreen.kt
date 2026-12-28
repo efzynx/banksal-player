@@ -387,6 +387,7 @@ fun BrowseScreen(
                 detail = detail,
                 curTrackId = curTrack?.id,
                 isActivelyPlaying = isActivelyPlaying,
+                reduceMotion = state.settings.reduceMotion,
                 cachedIds = state.cachedTrackIds,
                 userCanDownload = state.userCanDownload,
                 isOwnVaultTrack = state::isOwnVaultTrack,
@@ -584,6 +585,7 @@ fun BrowseScreen(
                                     coverPath = state.coverPaths[track.coverHash],
                                     isActive = isActive,
                                     isAnimating = isActive && isActivelyPlaying,
+                                    reduceMotion = state.settings.reduceMotion,
                                     onClick = {
                                         if (state.searchQuery.isNotBlank()) {
                                             onCommitSearchHistory(state.searchQuery)
@@ -913,6 +915,7 @@ private fun TrackRowItem(
     coverPath: String?,
     isActive: Boolean,
     isAnimating: Boolean,
+    reduceMotion: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -997,7 +1000,11 @@ private fun TrackRowItem(
                     fontWeight = FontWeight.Bold,
                 )
                 if (track.isHiRes) {
-                    HiResEmblemBadge(label = "Hi-Res", compact = true)
+                    HiResEmblemBadge(
+                        label = "Hi-Res",
+                        compact = true,
+                        reduceMotion = reduceMotion,
+                    )
                 }
             }
         }
@@ -1205,6 +1212,7 @@ private fun DetailTrackListCard(
     detail: DetailSheetState,
     curTrackId: String?,
     isActivelyPlaying: Boolean,
+    reduceMotion: Boolean = false,
     cachedIds: Set<String>,
     userCanDownload: Boolean,
     isOwnVaultTrack: (PlayerTrack) -> Boolean = { false },
@@ -1415,7 +1423,11 @@ private fun DetailTrackListCard(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             if (track.isHiRes) {
-                                                HiResEmblemBadge(label = "Hi-Res", compact = true)
+                                                HiResEmblemBadge(
+                                                    label = "Hi-Res",
+                                                    compact = true,
+                                                    reduceMotion = reduceMotion,
+                                                )
                                             }
                                             Text(
                                                 text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",

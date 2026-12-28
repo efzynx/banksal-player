@@ -285,7 +285,15 @@ data class PlayerTrack(
     val isLossless: Boolean
         get() {
             val c = codec.trim().lowercase()
-            return c.isEmpty() || c in setOf("flac", "alac", "wav", "aiff", "aif", "dsd", "dsf", "dff", "pcm")
+            if (c.isEmpty()) {
+                val ct = container.trim().lowercase()
+                if (ct == "m4a" || ct == "mp4") {
+                    val q = quality.trim().lowercase()
+                    return q in setOf("lossless", "hi-res", "hi_res", "hi-res lossless", "hi_res_lossless")
+                }
+                return ct !in setOf("mp3", "aac", "opus", "ogg", "vorbis", "wma", "webm")
+            }
+            return c in setOf("flac", "alac", "wav", "aiff", "aif", "dsd", "dsf", "dff", "pcm")
         }
 
     val isHiRes: Boolean

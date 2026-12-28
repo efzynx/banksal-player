@@ -227,6 +227,7 @@ pub fn render_collections(
                         .gap(px(8.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.selected_playlist_id == pl_id {
+                                this.playlist_req_gen = this.playlist_req_gen.wrapping_add(1);
                                 this.selected_playlist_id.clear();
                                 this.selected_playlist_name.clear();
                                 this.playlist_tracks.clear();

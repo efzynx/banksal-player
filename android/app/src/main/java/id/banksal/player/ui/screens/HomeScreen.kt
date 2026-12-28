@@ -479,7 +479,11 @@ fun HomeScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            HiResEmblemBadge(label = "Hi-Res", compact = true)
+                                            HiResEmblemBadge(
+                                                label = "Hi-Res",
+                                                compact = true,
+                                                reduceMotion = state.settings.reduceMotion,
+                                            )
                                             Text(
                                                 text = "${track.shortSpec} · ${formatMs(track.durationMs)}",
                                                 color = c.vault,

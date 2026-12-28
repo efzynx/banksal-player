@@ -2883,7 +2883,9 @@ impl ProgressiveHttpSource {
                             .header(reqwest::header::RANGE, format!("bytes={offset}-"))
                             .header(reqwest::header::ACCEPT_ENCODING, "identity");
                         if let Some(tok) = auth_header.as_deref().filter(|t| !t.trim().is_empty()) {
-                            req = req.bearer_auth(tok);
+                            req = req
+                                .header("X-Banksal-Client", crate::client::default_client_source())
+                                .bearer_auth(tok);
                         }
                         let mut resp = req.send()?;
                         if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {

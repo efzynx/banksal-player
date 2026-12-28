@@ -320,6 +320,7 @@ pub enum BgEvent {
     },
     PlaylistDetailLoaded {
         gen: u64,
+        req_gen: u64,
         id: String,
         name: String,
         tracks: Vec<PlayerTrack>,
@@ -507,6 +508,7 @@ pub struct BanksalApp {
     pub selected_playlist_id: String,
     pub selected_playlist_name: String,
     pub playlist_tracks: Vec<PlayerTrack>,
+    pub playlist_req_gen: u64,
     pub history_items: Vec<HistoryItem>,
     pub profile_stats: Option<ProfileStatsResponse>,
     pub stats_from_history_fallback: bool,
@@ -797,6 +799,7 @@ impl BanksalApp {
         };
         let settings = store.load_settings().unwrap_or_default();
         banksal_core::client::set_default_client_source("desktop");
+        crate::components::set_reduce_motion(settings.reduce_motion);
         banksal_core::client::set_default_accept_language(
             if language_is_english(&settings.language) {
                 "en"
@@ -960,6 +963,7 @@ impl BanksalApp {
             selected_playlist_id: String::new(),
             selected_playlist_name: String::new(),
             playlist_tracks: Vec::new(),
+            playlist_req_gen: 0,
             history_items: Vec::new(),
             profile_stats: None,
             stats_from_history_fallback: false,
@@ -1552,6 +1556,7 @@ impl BanksalApp {
     }
 
     pub fn save_settings(&self) {
+        crate::components::set_reduce_motion(self.settings.reduce_motion);
         banksal_core::client::set_default_accept_language(if self.is_english() {
             "en"
         } else {
@@ -2084,6 +2089,7 @@ impl BanksalApp {
         self.selected_playlist_id.clear();
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
+        self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
         self.profile = None;
         self.profile_username_input.clear();
         self.profile_username_password_input.clear();
@@ -3611,6 +3617,8 @@ impl BanksalApp {
     }
 
     pub fn open_playlist(&mut self, id: String, name: String) {
+        self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
+        let req_gen = self.playlist_req_gen;
         self.selected_playlist_id = id.clone();
         self.selected_playlist_name = name.clone();
         self.playlist_tracks.clear();
@@ -3627,6 +3635,7 @@ impl BanksalApp {
                 }
                 let _ = tx.send(BgEvent::PlaylistDetailLoaded {
                     gen,
+                    req_gen,
                     id,
                     name,
                     tracks: detail.tracks,
@@ -3669,6 +3678,7 @@ impl BanksalApp {
         };
         self.playlists.retain(|p| p.id != id);
         if self.selected_playlist_id == id {
+            self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
             self.selected_playlist_id.clear();
             self.playlist_tracks.clear();
         }
@@ -7378,19 +7388,41 @@ impl BanksalApp {
             dirty = true;
         }
 
-        // 5a. Animasi kilau slide pada lencana TIER dan emblem Hi-Res saat terlihat
-        if (self.route == Route::Profile
-            || self.route == Route::Vault
-            || self.route == Route::Home
-            || self.route == Route::Browse
-            || self.route == Route::AlbumDetail
-            || self.route == Route::Collections
-            || self.route == Route::Offline
-            || self.route == Route::Player
-            || self.account_popover_open)
-            && crate::components::tier_sheen_phase().is_some()
-        {
-            dirty = true;
+        // 5a. Animasi kilau slide pada lencana TIER dan emblem Hi-Res hanya saat terlihat & motion aktif
+        if !self.settings.reduce_motion && crate::components::tier_sheen_phase().is_some() {
+            let sheen_visible = self.route == Route::Profile
+                || self.route == Route::Vault
+                || self.account_popover_open
+                || match self.route {
+                    Route::Player => self.current_track().map(|t| t.is_hi_res()).unwrap_or(false),
+                    Route::AlbumDetail => self.detail_tracks.iter().any(|t| t.is_hi_res()),
+                    Route::Collections => {
+                        self.playlist_tracks.iter().any(|t| t.is_hi_res())
+                            || self.favorite_tracks.iter().any(|t| t.is_hi_res())
+                    }
+                    Route::Home => self
+                        .library_tracks
+                        .iter()
+                        .chain(self.local_tracks.iter())
+                        .any(|t| t.is_hi_res()),
+                    Route::Browse => {
+                        self.browse_tab == "tracks"
+                            && self
+                                .library_tracks
+                                .iter()
+                                .chain(self.vault_tracks.iter())
+                                .chain(self.local_tracks.iter())
+                                .any(|t| t.is_hi_res())
+                    }
+                    Route::Offline => self
+                        .offline_tracks
+                        .iter()
+                        .any(|t| t.is_hi_res()),
+                    _ => false,
+                };
+            if sheen_visible {
+                dirty = true;
+            }
         }
 
         // 5a. Animasi hover kartu album (ease-out halus, 0% CPU saat diam)
@@ -7880,6 +7912,7 @@ impl BanksalApp {
             }
             BgEvent::PlaylistDetailLoaded {
                 gen,
+                req_gen,
                 id,
                 name,
                 tracks,
@@ -7887,7 +7920,7 @@ impl BanksalApp {
                 if self.account_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                if self.selected_playlist_id == id {
+                if self.playlist_req_gen == req_gen && self.selected_playlist_id == id {
                     self.selected_playlist_name = name;
                     self.playlist_tracks = tracks;
                 }

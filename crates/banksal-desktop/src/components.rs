@@ -1,5 +1,6 @@
 use std::f32::consts::PI;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -474,8 +475,17 @@ pub fn loading_spinner(size: f32, stroke: f32, color: Hsla) -> impl IntoElement 
     .size(px(size))
 }
 
-/// Kemajuan animasi kilau slide (sheen) berkala pada lencana TIER (siklus 5.5s, sweep 1.76s).
+static SHEEN_REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_reduce_motion(enabled: bool) {
+    SHEEN_REDUCE_MOTION.store(enabled, Ordering::Relaxed);
+}
+
+/// Kemajuan animasi kilau slide (sheen) berkala pada lencana TIER dan emblem Hi-Res (siklus 5.5s, sweep 1.76s).
 pub fn tier_sheen_phase() -> Option<f32> {
+    if SHEEN_REDUCE_MOTION.load(Ordering::Relaxed) {
+        return None;
+    }
     static START: OnceLock<Instant> = OnceLock::new();
     let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f32();
     let phase = (elapsed % 5.5) / 5.5;

@@ -426,7 +426,11 @@ fun NowPlayingSheet(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         if (player.isHires) {
-                            HiResEmblemBadge(label = "Hi-Res", compact = true)
+                            HiResEmblemBadge(
+                                label = "Hi-Res",
+                                compact = true,
+                                reduceMotion = state.settings.reduceMotion,
+                            )
                             Spacer(Modifier.width(7.dp))
                         } else {
                             Box(
