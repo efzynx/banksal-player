@@ -2620,10 +2620,18 @@ pub fn op_switch_account(account_id: &str) -> String {
                 core.audio.set_stream_cache_account(&acct.id);
                 ok_json(acct)
             } else {
-                err_json("URL server pada akun tersimpan tidak valid")
+                err_json(if core_is_english(&core) {
+                    "Saved account has an invalid server URL."
+                } else {
+                    "URL server pada akun tersimpan tidak valid."
+                })
             }
         }
-        Ok(None) => err_json("Akun tidak ditemukan"),
+        Ok(None) => err_json(if core_is_english(&core) {
+            "Account not found."
+        } else {
+            "Akun tidak ditemukan."
+        }),
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -2994,19 +3002,30 @@ pub fn op_upload_avatar(file_path: &str) -> String {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
+    let en = core_is_english(&core);
     let Some(cli) = core.client.lock().unwrap().clone() else {
-        return err_json("Belum login");
+        return err_json(if en { "Please sign in first." } else { "Belum login." });
     };
     let path = std::path::Path::new(file_path.trim());
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => return err_json(format!("Gagal membaca berkas avatar: {e}")),
+        Err(e) => {
+            return err_json(if en {
+                format!("Failed to read avatar file: {e}")
+            } else {
+                format!("Gagal membaca berkas avatar: {e}")
+            });
+        }
     };
     if bytes.is_empty() {
-        return err_json("Berkas avatar kosong.");
+        return err_json(if en { "Avatar file is empty." } else { "Berkas avatar kosong." });
     }
     if bytes.len() > 1024 * 1024 {
-        return err_json("Ukuran avatar maksimal 1 MB.");
+        return err_json(if en {
+            "Avatar size must be 1 MB or less."
+        } else {
+            "Ukuran avatar maksimal 1 MB."
+        });
     }
     match core.rt.block_on(cli.upload_avatar_bytes(&bytes)) {
         Ok(user) => ok_json(user),
@@ -5565,7 +5584,12 @@ pub fn op_eject_usb_dac() -> String {
 pub fn op_parse_autoeq(raw_text: &str, profile_name: &str) -> String {
     let res = banksal_core::eq::parse_autoeq_txt(raw_text, profile_name);
     if res.filters.is_empty() {
-        return err_json("Tidak ada baris Filter Parametric EQ valid yang ditemukan pada teks AutoEQ");
+        let en = get_core().map(|c| core_is_english(&c)).unwrap_or(true);
+        return err_json(if en {
+            "No valid Parametric EQ filter lines found in the AutoEQ text."
+        } else {
+            "Tidak ada baris Filter Parametric EQ valid yang ditemukan pada teks AutoEQ."
+        });
     }
     ok_json(res)
 }

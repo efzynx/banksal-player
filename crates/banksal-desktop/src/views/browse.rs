@@ -802,7 +802,13 @@ fn render_browse_track_row(
 
     let trk_fav = track.clone();
     let trk_dl = track.clone();
-    let trk_info = track.clone();
+    let trk_menu = track.clone();
+    let trk_menu_id = track.id.clone();
+    let menu_open_for_row = app
+        .track_menu_track
+        .as_ref()
+        .map(|t| t.id == trk_menu_id)
+        .unwrap_or(false);
 
     let mut row = div()
         .id(SharedString::from(format!("btrk-{index}-row")))
@@ -972,19 +978,43 @@ fn render_browse_track_row(
             })
             .child(
                 div()
-                    .id(SharedString::from(format!("btrk-{index}-info")))
+                    .id(SharedString::from(format!("btrk-{index}-more")))
                     .size(px(28.0))
                     .rounded(px(999.0))
+                    .bg(if menu_open_for_row {
+                        p.accent_soft
+                    } else {
+                        rgba(0x00000000).into()
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(p.highest))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inspector_track = Some(trk_info.clone());
-                        cx.notify();
-                    }))
-                    .child(icon("info", px(15.0), p.soft)),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let same = this
+                                .track_menu_track
+                                .as_ref()
+                                .map(|t| t.id == trk_menu.id)
+                                .unwrap_or(false);
+                            this.close_overlays();
+                            if !same {
+                                this.track_menu_track = Some(trk_menu.clone());
+                                this.track_menu_pos =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                                this.track_menu_playlist_open = false;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(icon(
+                        "more_vert",
+                        px(16.0),
+                        if menu_open_for_row { p.accent } else { p.soft },
+                    )),
             ),
     )
 }

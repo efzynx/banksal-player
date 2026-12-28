@@ -1808,6 +1808,7 @@ fn start_playback(
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<ActiveDecoder> {
     if let Ok(mut guard) = shared.preloaded_next.lock() {
+        shared.preload_gen.fetch_add(1, Ordering::AcqRel);
         *guard = None;
     }
     shared.stream_status.reset();

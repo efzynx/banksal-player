@@ -273,7 +273,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             cancelSleepTimer()
                             bridge.pause()
                             BanksalPlaybackService.sync(getApplication())
-                            _ui.update { it.copy(statusMessage = "Sleep Timer selesai di akhir lagu.") }
+                            _ui.update {
+                                it.copy(
+                                    statusMessage = if (uiStrings().isIndonesian) {
+                                        "Sleep Timer selesai di akhir lagu."
+                                    } else {
+                                        "Sleep timer ended after the current track."
+                                    },
+                                )
+                            }
                         }
                         lastLoadedLyricsTrackId = curTrack.id
                         fetchLyricsForTrack(curTrack.id)
@@ -535,7 +543,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun login(server: String, user: String, pass: String) {
         if (server.isBlank() || user.isBlank() || pass.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Server, username, dan kata sandi wajib diisi.", statusIsError = true) }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Server, username, dan kata sandi wajib diisi."
+                    } else {
+                        "Server, username, and password are required."
+                    },
+                    statusIsError = true,
+                )
+            }
             return
         }
         _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
@@ -612,7 +629,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loginToken(server: String, token: String) {
         if (server.isBlank() || token.isBlank()) {
-            _ui.update { it.copy(statusMessage = "Server dan token bks_pat_ wajib diisi.", statusIsError = true) }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Server dan token bks_pat_ wajib diisi."
+                    } else {
+                        "Server and bks_pat_ token are required."
+                    },
+                    statusIsError = true,
+                )
+            }
             return
         }
         _ui.update { it.copy(busy = true, statusMessage = null, statusIsError = false) }
@@ -874,7 +900,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 sleepTimerMode = SleepTimerMode.COUNTDOWN,
                 sleepTimerRemainingSecs = totalSecs,
-                statusMessage = "Sleep Timer aktif: $minutes menit.",
+                statusMessage = if (uiStrings().isIndonesian) {
+                    "Sleep Timer aktif: $minutes menit."
+                } else {
+                    "Sleep timer set for $minutes min."
+                },
             )
         }
         sleepTimerJob = viewModelScope.launch(Dispatchers.IO) {
@@ -901,7 +931,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         sleepTimerMode = SleepTimerMode.OFF,
                         sleepTimerRemainingSecs = 0,
-                        statusMessage = "Sleep Timer selesai — pemutaran dijeda & DAC dilepas.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Sleep Timer selesai — pemutaran dijeda & DAC dilepas."
+                        } else {
+                            "Sleep timer finished — playback paused and DAC released."
+                        },
                     )
                 }
             }
@@ -912,7 +946,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sleepTimerJob?.cancel()
         val curId = _ui.value.player.currentTrack?.id
         if (curId == null) {
-            _ui.update { it.copy(statusMessage = "Putar lagu terlebih dahulu untuk timer akhir lagu.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Putar lagu terlebih dahulu untuk timer akhir lagu."
+                    } else {
+                        "Play a track first to enable the end-of-track timer."
+                    },
+                )
+            }
             return
         }
         sleepEndTrackId = curId
@@ -920,7 +962,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 sleepTimerMode = SleepTimerMode.END_OF_TRACK,
                 sleepTimerRemainingSecs = 0,
-                statusMessage = "Pemutaran akan berhenti setelah lagu ini selesai.",
+                statusMessage = if (uiStrings().isIndonesian) {
+                    "Pemutaran akan berhenti setelah lagu ini selesai."
+                } else {
+                    "Playback will stop after this track finishes."
+                },
             )
         }
     }
@@ -996,11 +1042,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _ui.update {
                     it.copy(
-                        statusMessage = "AutoEQ \"${res.name}\" dimuat (${res.filters.size} filter).",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "AutoEQ \"${res.name}\" dimuat (${res.filters.size} filter)."
+                        } else {
+                            "Loaded AutoEQ \"${res.name}\" (${res.filters.size} filters)."
+                        },
                     )
                 }
             }.onFailure { err ->
-                _ui.update { it.copy(statusMessage = err.message ?: "Gagal membaca file AutoEQ.") }
+                _ui.update {
+                    it.copy(
+                        statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                            "Gagal membaca file AutoEQ."
+                        } else {
+                            "Failed to parse AutoEQ file."
+                        },
+                    )
+                }
             }
         }
     }
@@ -1092,7 +1150,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 autoSyncFavorites = next,
-                statusMessage = if (next) "Auto-Sync Offline Favorit diaktifkan." else "Auto-Sync Offline Favorit dimatikan.",
+                statusMessage = if (uiStrings().isIndonesian) {
+                    if (next) "Auto-Sync Offline Favorit diaktifkan." else "Auto-Sync Offline Favorit dimatikan."
+                } else {
+                    if (next) "Favorites Offline Auto-Sync enabled." else "Favorites Offline Auto-Sync disabled."
+                },
             )
         }
         persistAutoSyncPrefs()
@@ -1106,7 +1168,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 autoSyncPlaylistIds = next,
-                statusMessage = if (enable) "Playlist ditandai Auto-Sync Offline." else "Auto-Sync Offline playlist dimatikan.",
+                statusMessage = if (uiStrings().isIndonesian) {
+                    if (enable) "Playlist ditandai Auto-Sync Offline." else "Auto-Sync Offline playlist dimatikan."
+                } else {
+                    if (enable) "Playlist marked for Offline Auto-Sync." else "Playlist Offline Auto-Sync disabled."
+                },
             )
         }
         persistAutoSyncPrefs()
@@ -1179,7 +1245,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 detailSheet = DetailSheetState(
                     title = playlist.name,
-                    subtitle = "${playlist.trackCount} lagu · Playlist",
+                    subtitle = if (uiStrings().isIndonesian) {
+                        "${playlist.trackCount} lagu · Playlist"
+                    } else {
+                        "${playlist.trackCount} track(s) · Playlist"
+                    },
                     loading = true,
                     playlistId = playlist.id,
                 ),
@@ -1192,7 +1262,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             detailSheet = DetailSheetState(
                                 title = detail.playlist.name,
-                                subtitle = "${detail.tracks.size} lagu · Playlist",
+                                subtitle = if (uiStrings().isIndonesian) {
+                                    "${detail.tracks.size} lagu · Playlist"
+                                } else {
+                                    "${detail.tracks.size} track(s) · Playlist"
+                                },
                                 tracks = detail.tracks,
                                 loading = false,
                                 playlistId = detail.playlist.id,
@@ -1227,12 +1301,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { s ->
                         s.copy(
                             playlists = listOf(pl) + s.playlists.filterNot { it.id == pl.id },
-                            statusMessage = "Playlist \"${pl.name}\" dibuat.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Playlist \"${pl.name}\" dibuat."
+                            } else {
+                                "Playlist \"${pl.name}\" created."
+                            },
                         )
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal membuat playlist") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal membuat playlist."
+                            } else {
+                                "Failed to create playlist."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -1245,19 +1331,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             playlists = s.playlists.filterNot { it.id == playlistId },
                             detailSheet = if (s.detailSheet?.playlistId == playlistId) null else s.detailSheet,
-                            statusMessage = "Playlist dihapus.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Playlist dihapus."
+                            } else {
+                                "Playlist deleted."
+                            },
                         )
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus playlist") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menghapus playlist."
+                            } else {
+                                "Failed to delete playlist."
+                            },
+                        )
+                    }
                 }
         }
     }
 
     fun openAddToPlaylist(track: PlayerTrack) {
         if (track.id.startsWith("local::")) {
-            _ui.update { it.copy(statusMessage = "Lagu lokal belum bisa ditambahkan ke playlist server.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Lagu lokal belum bisa ditambahkan ke playlist server."
+                    } else {
+                        "Local tracks cannot be added to server playlists yet."
+                    },
+                )
+            }
             return
         }
         _ui.update { it.copy(addToPlaylistTarget = track) }
@@ -1278,13 +1384,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { s ->
                         s.copy(
                             addToPlaylistTarget = null,
-                            statusMessage = "\"${track.title}\" ditambahkan ke $plName.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "\"${track.title}\" ditambahkan ke $plName."
+                            } else {
+                                "Added \"${track.title}\" to $plName."
+                            },
                         )
                     }
                     refreshCollections()
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menambah ke playlist") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menambah ke playlist."
+                            } else {
+                                "Failed to add to playlist."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -1300,10 +1418,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         openPlaylist(pl)
                     }
                     refreshCollections()
-                    _ui.update { it.copy(statusMessage = "Lagu dihapus dari playlist.") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Lagu dihapus dari playlist."
+                            } else {
+                                "Removed track from playlist."
+                            },
+                        )
+                    }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus dari playlist") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menghapus dari playlist."
+                            } else {
+                                "Failed to remove from playlist."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -2169,14 +2303,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             offlineEntries = s.offlineEntries.filterNot { it.track.id == track.id },
                             inspectedTrack = if (s.inspectedTrack?.id == track.id) null else s.inspectedTrack,
                             detailSheet = s.detailSheet?.copy(tracks = s.detailSheet.tracks.filterNot { it.id == track.id }),
-                            statusMessage = "\"${track.title}\" dihapus dari Personal Vault.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "\"${track.title}\" dihapus dari Personal Vault."
+                            } else {
+                                "Deleted \"${track.title}\" from Personal Vault."
+                            },
                         )
                     }
                     rebuildVisibleLibrary()
                     loadVaultQuota()
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus lagu dari Vault.") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menghapus lagu dari Vault."
+                            } else {
+                                "Failed to delete track from Vault."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -2191,7 +2337,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Judul lagu wajib diisi.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Judul lagu wajib diisi."
+                    } else {
+                        "Track title is required."
+                    },
+                )
+            }
             return
         }
         val cleanArtist = artist.trim()
@@ -2230,9 +2384,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else t
                 }
                 val note = if (res.syncedToServer) {
-                    "Metadata \"${res.title}\" diperbarui di server Vault."
+                    if (uiStrings().isIndonesian) {
+                        "Metadata \"${res.title}\" diperbarui di server Vault."
+                    } else {
+                        "Updated metadata for \"${res.title}\" in Vault."
+                    }
                 } else {
-                    "Tersimpan di perangkat (endpoint edit metadata server belum aktif)."
+                    if (uiStrings().isIndonesian) {
+                        "Tersimpan di perangkat (endpoint edit metadata server belum aktif)."
+                    } else {
+                        "Saved locally (server metadata edit endpoint is not enabled)."
+                    }
                 }
                 _ui.update { s ->
                     s.copy(
@@ -2256,7 +2418,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 rebuildVisibleLibrary()
             }.onFailure { err ->
-                _ui.update { it.copy(statusMessage = err.message ?: "Gagal memperbarui metadata.") }
+                _ui.update {
+                    it.copy(
+                        statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                            "Gagal memperbarui metadata."
+                        } else {
+                            "Failed to update metadata."
+                        },
+                    )
+                }
             }
         }
     }
@@ -2307,7 +2477,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             avatarBusy = false,
                             passwordBusy = false,
                             vaultBulkBusy = false,
-                            statusMessage = "Beralih ke akun ${acct.username}.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Beralih ke akun ${acct.username}."
+                            } else {
+                                "Switched to account ${acct.username}."
+                            },
                             statusIsError = false,
                         )
                     }
@@ -2319,7 +2493,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshOffline()
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal mengganti akun") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal mengganti akun."
+                            } else {
+                                "Failed to switch account."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -2376,13 +2558,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _ui.update {
                             it.copy(
                                 savedAccounts = remaining,
-                                statusMessage = "Akun tersimpan dihapus.",
+                                statusMessage = if (uiStrings().isIndonesian) {
+                                    "Akun tersimpan dihapus."
+                                } else {
+                                    "Saved account removed."
+                                },
                             )
                         }
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menghapus akun") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menghapus akun."
+                            } else {
+                                "Failed to remove account."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -2624,7 +2818,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val task = _ui.value.vaultUploads.firstOrNull { it.id == taskId } ?: return
         val file = File(task.localPath)
         if (task.localPath.isBlank() || !file.isFile) {
-            _ui.update { it.copy(statusMessage = "Berkas sementara tidak ditemukan. Silakan pilih ulang berkas.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Berkas sementara tidak ditemukan. Silakan pilih ulang berkas."
+                    } else {
+                        "Temporary file not found. Please select the file again."
+                    },
+                )
+            }
             return
         }
         uploadAutoDismissJobs.remove(taskId)?.cancel()
@@ -2726,7 +2928,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 } else it
                             },
-                            statusMessage = "\"${task.filename}\" berhasil diunggah ke Vault Pribadi.",
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "\"${task.filename}\" berhasil diunggah ke Vault Pribadi."
+                            } else {
+                                "\"${task.filename}\" uploaded to Personal Vault."
+                            },
                         )
                     }
                     scheduleUploadAutoDismiss(taskId)
@@ -2763,7 +2969,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     it.copy(
                                         stage = UploadStage.FAILED,
                                         bytesPerSec = 0L,
-                                        errorMessage = err.message ?: "Gagal mengunggah ulang",
+                                        errorMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                            "Gagal mengunggah ulang."
+                                        } else {
+                                            "Retry upload failed."
+                                        },
                                     )
                                 } else it
                             },
@@ -2974,7 +3184,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { s ->
                         s.copy(
                             vaultUploads = s.vaultUploads.map {
-                                if (it.id == taskId) it.copy(stage = UploadStage.FAILED, errorMessage = "Gagal membaca berkas dari perangkat") else it
+                                if (it.id == taskId) {
+                                    it.copy(
+                                        stage = UploadStage.FAILED,
+                                        errorMessage = if (uiStrings().isIndonesian) {
+                                            "Gagal membaca berkas dari perangkat."
+                                        } else {
+                                            "Failed to read file from device."
+                                        },
+                                    )
+                                } else it
                             },
                         )
                     }
@@ -3210,7 +3429,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             it.copy(
                                                 stage = UploadStage.FAILED,
                                                 bytesPerSec = 0L,
-                                                errorMessage = err.message ?: "Gagal mengunggah",
+                                                errorMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                                    "Gagal mengunggah."
+                                                } else {
+                                                    "Upload failed."
+                                                },
                                                 localPath = tmpFile.absolutePath,
                                             )
                                         } else it
@@ -3226,7 +3449,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (successCount > 0) {
                 loadVaultQuota()
                 loadServerLibrary()
-                _ui.update { it.copy(statusMessage = "$successCount berkas berhasil diunggah ke Vault Pribadi.") }
+                _ui.update {
+                    it.copy(
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "$successCount berkas berhasil diunggah ke Vault Pribadi."
+                        } else {
+                            "$successCount file(s) uploaded to Personal Vault."
+                        },
+                    )
+                }
             }
         }
     }
@@ -3622,7 +3853,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update {
                     it.copy(
                         player = st,
-                        statusMessage = "Antrean berikutnya dikosongkan.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Antrean berikutnya dikosongkan."
+                        } else {
+                            "Upcoming queue cleared."
+                        },
                     )
                 }
             }
@@ -3634,11 +3869,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanName.isEmpty()) return
         val serverTracks = _ui.value.player.queue.filter { !it.id.startsWith("local::") }
         if (serverTracks.isEmpty()) {
-            _ui.update { it.copy(statusMessage = "Tidak ada lagu server di antrean untuk disimpan ke playlist.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Tidak ada lagu server di antrean untuk disimpan ke playlist."
+                    } else {
+                        "No server tracks in the queue to save as a playlist."
+                    },
+                )
+            }
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.createPlaylist(cleanName, "Disimpan dari antrean pemutaran")
+            val desc = if (uiStrings().isIndonesian) "Disimpan dari antrean pemutaran" else "Saved from playback queue"
+            bridge.createPlaylist(cleanName, desc)
                 .onSuccess { pl ->
                     var added = 0
                     for (t in serverTracks) {
@@ -3648,11 +3892,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshCollections()
                     _ui.update {
-                        it.copy(statusMessage = "Playlist \"$cleanName\" dibuat ($added lagu).")
+                        it.copy(
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Playlist \"$cleanName\" dibuat ($added lagu)."
+                            } else {
+                                "Playlist \"$cleanName\" created ($added track(s))."
+                            },
+                        )
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = err.message ?: "Gagal menyimpan antrean ke playlist") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                                "Gagal menyimpan antrean ke playlist."
+                            } else {
+                                "Failed to save queue as playlist."
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -3744,7 +4002,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         setVolume(safeVol)
         _ui.update {
             it.copy(
-                statusMessage = "Kontrol volume aplikasi & tombol fisik HP diaktifkan (${(safeVol * 100).toInt()}%).",
+                statusMessage = if (uiStrings().isIndonesian) {
+                    "Kontrol volume aplikasi & tombol fisik HP diaktifkan (${(safeVol * 100).toInt()}%)."
+                } else {
+                    "App & hardware volume control enabled (${(safeVol * 100).toInt()}%)."
+                },
             )
         }
     }
@@ -3941,7 +4203,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update {
                     it.copy(
                         player = st,
-                        statusMessage = "\"${track.title}\" ditambahkan ke urutan berikutnya.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "\"${track.title}\" ditambahkan ke urutan berikutnya."
+                        } else {
+                            "\"${track.title}\" will play next."
+                        },
                     )
                 }
             }.onFailure { err ->
@@ -4117,7 +4383,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { s ->
                     s.copy(
                         offlineDownloads = s.offlineDownloads.filterNot { it.track.id == track.id },
-                        statusMessage = if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari offline.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            if (cached) "${track.title} tersimpan di Music/banksal/." else "${track.title} dihapus dari offline."
+                        } else {
+                            if (cached) "${track.title} saved to Music/banksal/." else "${track.title} removed from offline storage."
+                        },
                     )
                 }
             }
@@ -4137,7 +4407,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     s.copy(
                         offlineDownloads = nextTasks,
-                        statusMessage = "Gagal menyimpan offline: ${err.message}",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Gagal menyimpan offline: ${err.message}"
+                        } else {
+                            "Failed to save offline: ${err.message}"
+                        },
                     )
                 }
             }
@@ -4179,7 +4453,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        _ui.update { it.copy(statusMessage = "Menghapus ${track.title} dari offline...") }
+        _ui.update {
+            it.copy(
+                statusMessage = if (uiStrings().isIndonesian) {
+                    "Menghapus ${track.title} dari offline..."
+                } else {
+                    "Removing ${track.title} from offline storage..."
+                },
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             bridge.toggleCache(track)
                 .onSuccess {
@@ -4187,10 +4469,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         OfflineMusicStorage.deletePublicMusicEntry(getApplication(), existingPath)
                     }
                     refreshOffline()
-                    _ui.update { it.copy(statusMessage = "${track.title} dihapus dari penyimpanan offline.") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "${track.title} dihapus dari penyimpanan offline."
+                            } else {
+                                "${track.title} removed from offline storage."
+                            },
+                        )
+                    }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(statusMessage = "Gagal menghapus offline: ${err.message}") }
+                    _ui.update {
+                        it.copy(
+                            statusMessage = if (uiStrings().isIndonesian) {
+                                "Gagal menghapus offline: ${err.message}"
+                            } else {
+                                "Failed to remove offline copy: ${err.message}"
+                            },
+                        )
+                    }
                 }
         }
     }
@@ -4356,11 +4654,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         outputProfiles = list,
                         settings = cfg ?: s.settings,
                         player = st ?: s.player,
-                        statusMessage = "Profil \"${saved.displayName}\" diperbarui.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Profil \"${saved.displayName}\" diperbarui."
+                        } else {
+                            "Profile \"${saved.displayName}\" updated."
+                        },
                     )
                 }
             }.onFailure { err ->
-                _ui.update { it.copy(statusMessage = err.message ?: "Gagal menyimpan profil output.") }
+                _ui.update {
+                    it.copy(
+                        statusMessage = err.message ?: if (uiStrings().isIndonesian) {
+                            "Gagal menyimpan profil output."
+                        } else {
+                            "Failed to save output profile."
+                        },
+                    )
+                }
             }
         }
     }
@@ -4386,7 +4696,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 s.copy(
                     settings = nextSettings,
                     player = st ?: s.player,
-                    statusMessage = "USB DAC dilepas ke mode Shared Android (Bit-Perfect dinonaktifkan).",
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "USB DAC dilepas ke mode Shared Android (Bit-Perfect dinonaktifkan)."
+                    } else {
+                        "USB DAC released to Shared Android mode (Bit-Perfect disabled)."
+                    },
                 )
             }
         }
@@ -4400,7 +4714,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(
                         outputProfiles = list,
                         settings = cfg ?: s.settings,
-                        statusMessage = "Profil output dihapus.",
+                        statusMessage = if (uiStrings().isIndonesian) {
+                            "Profil output dihapus."
+                        } else {
+                            "Output profile deleted."
+                        },
                     )
                 }
             }
@@ -4457,7 +4775,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshDacDevices()
 
         if (!_ui.value.settings.usbHotplugAutoSwitch) {
-            _ui.update { it.copy(statusMessage = "${route.displayName} terdeteksi.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "${route.displayName} terdeteksi."
+                    } else {
+                        "${route.displayName} detected."
+                    },
+                )
+            }
             return
         }
         if (route.hasUsbPermission) {
@@ -4465,7 +4791,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activateOutputRoute(route, showToast = true)
             }
         } else {
-            _ui.update { it.copy(statusMessage = "Izinkan akses USB untuk ${route.displayName}...") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Izinkan akses USB untuk ${route.displayName}..."
+                    } else {
+                        "Allow USB access for ${route.displayName}..."
+                    },
+                )
+            }
             UsbDacHotplugManager.requestUsbPermission(getApplication(), device)
         }
     }
@@ -4475,7 +4809,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val route = UsbDacHotplugManager.inspectUsbDevice(usbMgr, device) ?: return
         refreshDacDevices()
         if (!granted) {
-            _ui.update { it.copy(statusMessage = "Izin USB DAC ditolak untuk ${route.displayName}.") }
+            _ui.update {
+                it.copy(
+                    statusMessage = if (uiStrings().isIndonesian) {
+                        "Izin USB DAC ditolak untuk ${route.displayName}."
+                    } else {
+                        "USB DAC permission denied for ${route.displayName}."
+                    },
+                )
+            }
             return
         }
         if (_ui.value.settings.usbHotplugAutoSwitch || _ui.value.settings.directDacDevice == route.directHwId) {
