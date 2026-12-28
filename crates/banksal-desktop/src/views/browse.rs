@@ -13,7 +13,7 @@ use crate::components::{
 };
 use crate::i18n::tr;
 use crate::icons::icon;
-use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp, Route};
+use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp};
 use crate::theme::Palette;
 
 pub fn render_browse(
@@ -32,6 +32,14 @@ pub fn render_browse(
     ];
     let sort_options: Vec<(String, String)> = vec![
         ("default".into(), "Default".into()),
+        (
+            "recent".into(),
+            if en {
+                "Recently Added".into()
+            } else {
+                "Baru Ditambahkan".into()
+            },
+        ),
         (
             "title".into(),
             if en {
@@ -94,6 +102,7 @@ pub fn render_browse(
 
     // ─── Header 1:1 Image 12 ───
     let play_trks = all_filtered_tracks.clone();
+    let shuffle_trks = all_filtered_tracks.clone();
     scroll = scroll.child(
         div()
             .flex_shrink_0()
@@ -134,12 +143,34 @@ pub fn render_browse(
                         )),
                     )
                     .child(
-                        secondary_btn("browse-go-offline", "Offline", false, p, neu).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.navigate(Route::Offline);
-                                cx.notify();
-                            }),
-                        ),
+                        div()
+                            .id("browse-shuffle-all")
+                            .h(px(36.0))
+                            .px(px(14.0))
+                            .rounded(px(999.0))
+                            .bg(p.base)
+                            .border_1()
+                            .border_color(p.border)
+                            .when(neu, |el| el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.5))))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high).border_color(p.border_solid))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !shuffle_trks.is_empty() {
+                                    this.play_queue_shuffled(shuffle_trks.clone());
+                                    cx.notify();
+                                }
+                            }))
+                            .child(icon("shuffle", px(15.0), p.ink))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.ink)
+                                    .child(if en { "Shuffle" } else { "Acak" }),
+                            ),
                     )
                     .child(
                         primary_btn(
@@ -244,34 +275,253 @@ pub fn render_browse(
             },
             cx,
         ))
-        .child(
-            neu_pill(
-                "b-hires-only",
-                "Hi-Res Lossless",
-                app.browse_hi_res_only,
-                p,
-                neu,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.browse_hi_res_only = !this.browse_hi_res_only;
-                this.browse_page = 0;
-                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
-                cx.notify();
-            })),
-        )
-        .child(
-            neu_pill(
-                "browse-queue-chip",
-                if en { "Queue" } else { "Antrean" },
-                app.queue_drawer_open,
-                p,
-                neu,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.queue_drawer_open = !this.queue_drawer_open;
-                cx.notify();
-            })),
-        );
+        .child({
+            let active_count = usize::from(app.browse_lossless_filter)
+                + usize::from(app.browse_hi_res_only);
+            let q_open = app.active_dropdown == Some("browse-quality");
+            let q_label = match (app.browse_lossless_filter, app.browse_hi_res_only) {
+                (false, false) => {
+                    if en {
+                        "Quality".to_string()
+                    } else {
+                        "Kualitas".to_string()
+                    }
+                }
+                (true, false) => "Lossless".to_string(),
+                (false, true) => "Hi-Res".to_string(),
+                (true, true) => {
+                    if en {
+                        "Quality (2)".to_string()
+                    } else {
+                        "Kualitas (2)".to_string()
+                    }
+                }
+            };
+            let mut q_wrap = div().relative();
+            let q_trig = div()
+                .id("dd-trig-browse-quality")
+                .h(px(32.0))
+                .px(px(11.0))
+                .rounded(px(10.0))
+                .bg(if q_open && neu {
+                    p.lowest
+                } else if active_count > 0 {
+                    p.accent_soft
+                } else {
+                    p.base
+                })
+                .border_1()
+                .border_color(if q_open || active_count > 0 {
+                    p.accent_border
+                } else {
+                    p.border
+                })
+                .when(neu && !q_open && active_count == 0, |el| {
+                    el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.5)))
+                })
+                .when(neu && q_open, |el| el.shadow(p.neu_recessed(px(4.5))))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.high))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let next = if this.active_dropdown == Some("browse-quality") {
+                        None
+                    } else {
+                        Some("browse-quality")
+                    };
+                    this.close_overlays();
+                    this.active_dropdown = next;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if q_open || active_count > 0 {
+                            p.accent
+                        } else {
+                            p.ink
+                        })
+                        .child(q_label),
+                )
+                .child(icon(
+                    if q_open { "chevron_up" } else { "chevron_down" },
+                    px(14.0),
+                    if q_open || active_count > 0 {
+                        p.accent
+                    } else {
+                        p.soft
+                    },
+                ));
+            q_wrap = q_wrap.child(q_trig);
+            if q_open {
+                let ll_on = app.browse_lossless_filter;
+                let hr_on = app.browse_hi_res_only;
+                let mut menu_list = div()
+                    .w(px(236.0))
+                    .p(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("bq-opt-lossless")
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(if ll_on { p.accent_soft } else { rgba(0x00000000).into() })
+                            .border_1()
+                            .border_color(if ll_on { p.accent_border } else { rgba(0x00000000).into() })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_lossless_filter = !this.browse_lossless_filter;
+                                this.browse_page = 0;
+                                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if ll_on { p.accent } else { p.ink })
+                                            .child("Lossless"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.soft)
+                                            .child("16-bit / ≤48 kHz"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .size(px(16.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(if ll_on { p.accent } else { p.border_solid })
+                                    .bg(if ll_on { p.accent } else { rgba(0x00000000).into() })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(ll_on, |el| el.child(icon("check", px(11.0), p.on_primary))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("bq-opt-hires")
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(if hr_on { p.accent_soft } else { rgba(0x00000000).into() })
+                            .border_1()
+                            .border_color(if hr_on { p.accent_border } else { rgba(0x00000000).into() })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_hi_res_only = !this.browse_hi_res_only;
+                                this.browse_page = 0;
+                                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if hr_on { p.accent } else { p.ink })
+                                            .child("Hi-Res Lossless"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.soft)
+                                            .child(">16-bit / >48 kHz"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .size(px(16.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(if hr_on { p.accent } else { p.border_solid })
+                                    .bg(if hr_on { p.accent } else { rgba(0x00000000).into() })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(hr_on, |el| el.child(icon("check", px(11.0), p.on_primary))),
+                            ),
+                    );
+                if active_count > 0 {
+                    menu_list = menu_list
+                        .child(div().h(px(1.0)).mx(px(4.0)).my(px(2.0)).bg(p.border))
+                        .child(
+                            div()
+                                .id("bq-clear")
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.high))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.browse_lossless_filter = false;
+                                    this.browse_hi_res_only = false;
+                                    this.browse_page = 0;
+                                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.soft)
+                                        .child(if en { "Clear filters" } else { "Hapus filter" }),
+                                ),
+                        );
+                }
+                let q_menu = surface_card(p, neu)
+                    .absolute()
+                    .top(px(36.0))
+                    .right_0()
+                    .rounded(px(14.0))
+                    .bg(p.low)
+                    .border_color(p.border)
+                    .shadow(p.neu_float())
+                    .overflow_hidden()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(menu_list);
+                q_wrap = q_wrap.child(gpui::deferred(q_menu).with_priority(100));
+            }
+            q_wrap
+        });
 
     let mut filter_bar = surface_card(p, neu)
         .rounded(px(16.0))

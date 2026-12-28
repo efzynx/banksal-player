@@ -78,6 +78,66 @@ class BrowseSortingTest {
     }
 
     @Test
+    fun `filterAndSortTracks and Albums support multi-select lossless and hi-res`() {
+        val lossyTrack = PlayerTrack(
+            id = "4",
+            title = "Lossy",
+            artist = "Gamma",
+            album = "AAC Single",
+            codec = "aac",
+            bitDepth = 0,
+            sampleRate = 44100,
+        )
+        val allTracks = listOf(cdTrack, hiresTrack, hiRateTrack, lossyTrack)
+        val albums = listOf(
+            AlbumSummary(album = "Early", artist = "Beta", year = 2019),
+            AlbumSummary(album = "Master", artist = "Alfa", year = 2024),
+            AlbumSummary(album = "AAC Single", artist = "Gamma", year = 2023),
+        )
+
+        assertEquals(
+            listOf("1"),
+            filterAndSortTracks(allTracks, BrowseSortMode.DEFAULT, hiResOnly = false, losslessOnly = true).map { it.id },
+        )
+        assertEquals(
+            listOf("2", "3"),
+            filterAndSortTracks(allTracks, BrowseSortMode.DEFAULT, hiResOnly = true, losslessOnly = false).map { it.id },
+        )
+        assertEquals(
+            listOf("1", "2", "3"),
+            filterAndSortTracks(allTracks, BrowseSortMode.DEFAULT, hiResOnly = true, losslessOnly = true).map { it.id },
+        )
+        assertEquals(
+            listOf("Early"),
+            filterAndSortAlbums(albums, allTracks, BrowseSortMode.DEFAULT, hiResOnly = false, losslessOnly = true).map { it.album },
+        )
+        assertEquals(
+            listOf("Early", "Master"),
+            filterAndSortAlbums(albums, allTracks, BrowseSortMode.DEFAULT, hiResOnly = true, losslessOnly = true).map { it.album },
+        )
+    }
+
+    @Test
+    fun `filterAndSortTracks and Albums sort recently added newest first`() {
+        val older = cdTrack.copy(id = "old", title = "Old", addedAt = 1_000L)
+        val newer = hiresTrack.copy(id = "new", title = "New", addedAt = 5_000L)
+        val newest = hiRateTrack.copy(id = "newest", title = "Newest", addedAt = 9_000L)
+        assertEquals(
+            listOf("newest", "new", "old"),
+            filterAndSortTracks(listOf(older, newer, newest), BrowseSortMode.RECENTLY_ADDED, hiResOnly = false).map { it.id },
+        )
+
+        val albums = listOf(
+            AlbumSummary(album = "Early", artist = "Beta", addedAt = 1_000L),
+            AlbumSummary(album = "Master", artist = "Alfa", addedAt = 2_000L),
+        )
+        assertEquals(
+            listOf("Master", "Early"),
+            filterAndSortAlbums(albums, listOf(older, newest), BrowseSortMode.RECENTLY_ADDED, hiResOnly = false).map { it.album },
+        )
+    }
+
+    @Test
     fun `recordSearchHistory deduplicates case-insensitively and caps at maxEntries`() {
         val initial = listOf("Flac", "Ambient", "Jazz", "Rock", "Classical", "Blues", "Soul", "Pop")
         val updated = recordSearchHistory(initial, "jazz", maxEntries = 8)

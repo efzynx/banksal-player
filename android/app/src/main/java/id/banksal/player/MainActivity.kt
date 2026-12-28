@@ -1026,6 +1026,7 @@ private fun BanksalRootApp(
                         onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
                         onAddToPlaylist = vm::openAddToPlaylist,
                         onSortModeChanged = vm::setSortMode,
+                        onToggleLosslessOnly = vm::toggleLosslessOnly,
                         onToggleHiResOnly = vm::toggleHiResOnly,
                         onCommitSearchHistory = vm::commitSearchHistory,
                         onRemoveSearchHistory = vm::removeSearchHistoryItem,

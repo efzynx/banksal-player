@@ -481,12 +481,16 @@ pub struct BanksalApp {
     pub account_popover_open: bool,
     pub download_popover_open: bool,
     pub scheme_popover_open: bool,
+    pub scheme_popover_from_player: bool,
     pub pipeline_modal_open: bool,
     pub live_pipeline_modal_open: bool,
     pub lyrics_popup_open: bool,
     pub player_actions_open: bool,
     pub player_save_pl_open: bool,
     pub active_dropdown: Option<&'static str>,
+    pub track_menu_track: Option<PlayerTrack>,
+    pub track_menu_pos: Option<(f32, f32)>,
+    pub track_menu_playlist_open: bool,
     pub inspector_track: Option<PlayerTrack>,
     pub toast: Option<(String, Instant)>,
 
@@ -521,6 +525,7 @@ pub struct BanksalApp {
     pub browse_tab: String,
     pub browse_search: String,
     pub browse_sort: String,
+    pub browse_lossless_filter: bool,
     pub browse_hi_res_only: bool,
     pub browse_page: usize,
     pub browse_scroll: ScrollHandle,
@@ -613,6 +618,8 @@ pub struct BanksalApp {
     pub turntable_src_bgra: Option<Arc<(u32, Vec<u8>)>>,
     pub turntable_rotated_img: Option<Arc<RenderImage>>,
     pub turntable_last_rendered_angle: f32,
+    pub cover_aura_color: Option<gpui::Hsla>,
+    pub cover_aura_colors: HashMap<String, gpui::Hsla>,
     pub smooth_pos_ms: f64,
     pub last_tick_instant: Instant,
     pub smooth_watt: f32,
@@ -788,6 +795,13 @@ impl BanksalApp {
             }
         };
         let settings = store.load_settings().unwrap_or_default();
+        banksal_core::client::set_default_accept_language(
+            if settings.language.eq_ignore_ascii_case("id") {
+                "id"
+            } else {
+                "en"
+            },
+        );
         let init_tt_scale = settings.turntable_scale_pct.clamp(70, 200);
         let init_txt_scale = settings.player_text_scale_pct.clamp(75, 150);
         let init_lglow = settings.lyric_glow_pct.clamp(0, 150);
@@ -920,12 +934,16 @@ impl BanksalApp {
             account_popover_open: false,
             download_popover_open: false,
             scheme_popover_open: false,
+            scheme_popover_from_player: false,
             pipeline_modal_open: false,
             live_pipeline_modal_open: false,
             lyrics_popup_open: false,
             player_actions_open: false,
             player_save_pl_open: false,
             active_dropdown: None,
+            track_menu_track: None,
+            track_menu_pos: None,
+            track_menu_playlist_open: false,
             inspector_track: None,
             toast: None,
             albums: Vec::new(),
@@ -956,6 +974,7 @@ impl BanksalApp {
             browse_tab: "albums".to_string(),
             browse_search: String::new(),
             browse_sort: "default".to_string(),
+            browse_lossless_filter: false,
             browse_hi_res_only: false,
             browse_page: 0,
             browse_scroll: ScrollHandle::new(),
@@ -1040,6 +1059,8 @@ impl BanksalApp {
             turntable_src_bgra: None,
             turntable_rotated_img: None,
             turntable_last_rendered_angle: f32::NAN,
+            cover_aura_color: None,
+            cover_aura_colors: HashMap::new(),
             smooth_pos_ms: 0.0,
             last_tick_instant: Instant::now(),
             smooth_watt: 0.0,
@@ -1240,10 +1261,14 @@ impl BanksalApp {
             .unwrap_or_default();
 
         if hash.is_empty() {
-            if self.turntable_rotated_img.is_some() || !self.turntable_src_hash.is_empty() {
+            if self.turntable_rotated_img.is_some()
+                || !self.turntable_src_hash.is_empty()
+                || self.cover_aura_color.is_some()
+            {
                 self.turntable_src_hash.clear();
                 self.turntable_src_bgra = None;
                 self.turntable_last_rendered_angle = f32::NAN;
+                self.cover_aura_color = None;
                 if let Some(old) = self.turntable_rotated_img.take() {
                     cx.drop_image(old, None);
                 }
@@ -1258,6 +1283,7 @@ impl BanksalApp {
                     self.turntable_src_hash = hash;
                     self.turntable_src_bgra = None;
                     self.turntable_last_rendered_angle = f32::NAN;
+                    self.cover_aura_color = None;
                     if let Some(old) = self.turntable_rotated_img.take() {
                         cx.drop_image(old, None);
                     }
@@ -1265,8 +1291,22 @@ impl BanksalApp {
                 }
                 return false;
             };
+            let loaded = load_square_cover_bgra(&path, 220).map(Arc::new);
+            if let Some(ref buf) = loaded {
+                if let Some(&cached) = self.cover_aura_colors.get(&hash) {
+                    self.cover_aura_color = Some(cached);
+                } else {
+                    let extracted = extract_dominant_aura_color(buf.0, &buf.1);
+                    if let Some(col) = extracted {
+                        self.cover_aura_colors.insert(hash.clone(), col);
+                    }
+                    self.cover_aura_color = extracted;
+                }
+            } else {
+                self.cover_aura_color = None;
+            }
             self.turntable_src_hash = hash;
-            self.turntable_src_bgra = load_square_cover_bgra(&path, 220).map(Arc::new);
+            self.turntable_src_bgra = loaded;
             self.turntable_last_rendered_angle = f32::NAN;
         }
 
@@ -1322,10 +1362,14 @@ impl BanksalApp {
         self.account_popover_open = false;
         self.download_popover_open = false;
         self.scheme_popover_open = false;
+        self.scheme_popover_from_player = false;
         self.lyrics_popup_open = false;
         self.player_actions_open = false;
         self.player_save_pl_open = false;
         self.active_dropdown = None;
+        self.track_menu_track = None;
+        self.track_menu_pos = None;
+        self.track_menu_playlist_open = false;
     }
 
     pub fn has_open_popup(&self) -> bool {
@@ -1336,6 +1380,7 @@ impl BanksalApp {
             || self.player_actions_open
             || self.player_save_pl_open
             || self.active_dropdown.is_some()
+            || self.track_menu_track.is_some()
     }
 
     pub fn update_volume_from_y(&mut self, y: Pixels) {
@@ -1504,6 +1549,11 @@ impl BanksalApp {
     }
 
     pub fn save_settings(&self) {
+        banksal_core::client::set_default_accept_language(if self.is_english() {
+            "en"
+        } else {
+            "id"
+        });
         let _ = self.store.save_settings(&self.settings);
     }
 
@@ -2559,6 +2609,153 @@ impl BanksalApp {
         }
         self.pending_resume_pos_ms = None;
         self.play_current_track(0);
+    }
+
+    pub fn play_queue_shuffled(&mut self, tracks: Vec<PlayerTrack>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize ^ (d.as_secs() as usize))
+            .unwrap_or(0);
+        let start = seed % tracks.len();
+        self.shuffle_on = true;
+        self.play_queue(tracks, start);
+    }
+
+    pub fn enqueue_next(&mut self, track: PlayerTrack) {
+        let en = self.is_english();
+        if self.queue.is_empty() || self.queue_index.is_none() {
+            self.play_queue(vec![track], 0);
+            return;
+        }
+        let title = track.title.clone();
+        let mut cur = self.queue_index.unwrap_or(0);
+        if self.queue.get(cur).map(|t| t.id == track.id).unwrap_or(false) {
+            self.show_toast(if en {
+                format!("Already playing: {title}")
+            } else {
+                format!("Sedang diputar: {title}")
+            });
+            return;
+        }
+        if let Some(existing) = self.queue.iter().position(|t| t.id == track.id) {
+            self.queue.remove(existing);
+            if existing < cur {
+                cur = cur.saturating_sub(1);
+                self.queue_index = Some(cur);
+            }
+            if self.shuffle_on && !self.shuffle_order.is_empty() {
+                self.shuffle_order.retain(|&i| i != existing);
+                for slot in &mut self.shuffle_order {
+                    if *slot > existing {
+                        *slot -= 1;
+                    }
+                }
+            }
+        }
+        let insert_idx = (cur + 1).min(self.queue.len());
+        self.queue.insert(insert_idx, track);
+        if self.shuffle_on {
+            if self.shuffle_order.len() + 1 == self.queue.len() {
+                for slot in &mut self.shuffle_order {
+                    if *slot >= insert_idx {
+                        *slot += 1;
+                    }
+                }
+                let cur_pos = self
+                    .shuffle_order
+                    .iter()
+                    .position(|&i| i == cur)
+                    .unwrap_or(0);
+                self.shuffle_order
+                    .insert((cur_pos + 1).min(self.shuffle_order.len()), insert_idx);
+            } else {
+                self.shuffle_order = build_shuffle_order(self.queue.len(), cur);
+            }
+        }
+        self.audio.clear_next();
+        self.persist_playback_session();
+        self.show_toast(if en {
+            format!("Playing next: {title}")
+        } else {
+            format!("Diputar berikutnya: {title}")
+        });
+    }
+
+    pub fn enqueue_end(&mut self, track: PlayerTrack) {
+        let en = self.is_english();
+        if self.queue.is_empty() || self.queue_index.is_none() {
+            self.play_queue(vec![track], 0);
+            return;
+        }
+        let title = track.title.clone();
+        if self.queue.iter().any(|t| t.id == track.id) {
+            self.show_toast(if en {
+                format!("Already in queue: {title}")
+            } else {
+                format!("Sudah ada di antrean: {title}")
+            });
+            return;
+        }
+        let new_idx = self.queue.len();
+        self.queue.push(track);
+        if self.shuffle_on {
+            if self.shuffle_order.len() + 1 == self.queue.len() {
+                self.shuffle_order.push(new_idx);
+            } else {
+                self.shuffle_order =
+                    build_shuffle_order(self.queue.len(), self.queue_index.unwrap_or(0));
+            }
+        }
+        self.persist_playback_session();
+        self.show_toast(if en {
+            format!("Added to queue: {title}")
+        } else {
+            format!("Ditambahkan ke antrean: {title}")
+        });
+    }
+
+    pub fn add_existing_track_to_playlist(
+        &mut self,
+        playlist_id: String,
+        playlist_name: String,
+        track_id: String,
+    ) {
+        let en = self.is_english();
+        if track_id.starts_with("local::") {
+            self.show_toast(if en {
+                "Local tracks cannot be added to server playlists."
+            } else {
+                "Lagu lokal tidak dapat ditambahkan ke playlist server."
+            });
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            match cli.add_track_to_playlist(&playlist_id, &track_id).await {
+                Ok(_) => {
+                    let msg = if en {
+                        format!("Added to \"{playlist_name}\".")
+                    } else {
+                        format!("Ditambahkan ke \"{playlist_name}\".")
+                    };
+                    let _ = tx.send(BgEvent::VaultMutated(msg));
+                }
+                Err(e) => {
+                    let msg = if en {
+                        format!("Failed to add to playlist: {e}")
+                    } else {
+                        format!("Gagal menambahkan ke playlist: {e}")
+                    };
+                    let _ = tx.send(BgEvent::Toast(msg));
+                }
+            }
+        });
     }
 
     pub fn play_current_track(&mut self, explicit_start_ms: u64) {
@@ -8536,6 +8733,15 @@ impl BanksalApp {
 
     // ─── Filtered Views Helpers ──────────────────────────────────────────────────
 
+    pub fn track_matches_quality_filter(&self, t: &PlayerTrack) -> bool {
+        match (self.browse_lossless_filter, self.browse_hi_res_only) {
+            (false, false) => true,
+            (true, true) => t.is_lossless(),
+            (true, false) => t.is_lossless() && !t.is_hi_res(),
+            (false, true) => t.is_hi_res(),
+        }
+    }
+
     pub fn filtered_albums(&self) -> Vec<AlbumSummary> {
         let q = self.browse_search.trim().to_lowercase();
         let mut out: Vec<AlbumSummary> = match self.browse_scope.as_str() {
@@ -8566,12 +8772,79 @@ impl BanksalApp {
                 all
             }
         };
+        if self.browse_lossless_filter || self.browse_hi_res_only {
+            out.retain(|a| {
+                let match_fn = |t: &PlayerTrack| {
+                    track_matches_album(t, a) && self.track_matches_quality_filter(t)
+                };
+                match self.browse_scope.as_str() {
+                    "local" => self.local_tracks.iter().any(match_fn),
+                    "global" => self
+                        .library_tracks
+                        .iter()
+                        .filter(|t| t.scope == "global" || t.scope.is_empty() || t.is_public_vault())
+                        .any(match_fn),
+                    "personal" => self.vault_tracks.iter().any(match_fn),
+                    _ => self
+                        .library_tracks
+                        .iter()
+                        .chain(self.local_tracks.iter())
+                        .any(match_fn),
+                }
+            });
+        }
         if !q.is_empty() {
             out.retain(|a| {
                 a.album.to_lowercase().contains(&q) || a.artist.to_lowercase().contains(&q)
             });
         }
         match self.browse_sort.as_str() {
+            "recent" => {
+                let mut added_map: HashMap<(String, String), i64> = HashMap::new();
+                for t in self.library_tracks.iter().chain(self.local_tracks.iter()) {
+                    let alb_key = if t.album.trim().is_empty() {
+                        "single / tanpa album".to_string()
+                    } else {
+                        t.album.trim().to_lowercase()
+                    };
+                    let art_key = if !t.album_artist.trim().is_empty() {
+                        t.album_artist.trim().to_lowercase()
+                    } else {
+                        t.artist.trim().to_lowercase()
+                    };
+                    for k in [
+                        (art_key, alb_key.clone()),
+                        (t.artist.trim().to_lowercase(), alb_key),
+                    ] {
+                        let entry = added_map.entry(k).or_insert(0);
+                        if t.added_at > *entry {
+                            *entry = t.added_at;
+                        }
+                    }
+                }
+                out.sort_by(|a, b| {
+                    let ta = a.added_at.max(
+                        added_map
+                            .get(&(
+                                a.artist.trim().to_lowercase(),
+                                a.album.trim().to_lowercase(),
+                            ))
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                    let tb = b.added_at.max(
+                        added_map
+                            .get(&(
+                                b.artist.trim().to_lowercase(),
+                                b.album.trim().to_lowercase(),
+                            ))
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                    tb.cmp(&ta)
+                        .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
+                });
+            }
             "title" => out.sort_by(|a, b| a.album.to_lowercase().cmp(&b.album.to_lowercase())),
             "artist" => out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
             "quality" => {
@@ -8645,8 +8918,8 @@ impl BanksalApp {
                 all
             }
         };
-        if self.browse_hi_res_only {
-            out.retain(|t| t.is_hi_res());
+        if self.browse_lossless_filter || self.browse_hi_res_only {
+            out.retain(|t| self.track_matches_quality_filter(t));
         }
         if !q.is_empty() {
             out.retain(|t| {
@@ -8656,6 +8929,11 @@ impl BanksalApp {
             });
         }
         match self.browse_sort.as_str() {
+            "recent" => out.sort_by(|a, b| {
+                b.added_at
+                    .cmp(&a.added_at)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            }),
             "title" => out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
             "artist" => out.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
             "quality" => out.sort_by(|a, b| {
@@ -9315,6 +9593,71 @@ pub fn dedup_queue_with_target(
         out.push(t);
     }
     (out, mapped)
+}
+
+fn extract_dominant_aura_color(dim: u32, bgra: &[u8]) -> Option<gpui::Hsla> {
+    if dim == 0 || bgra.len() < (dim * dim * 4) as usize {
+        return None;
+    }
+    const BINS: usize = 18;
+    let mut weights = [0.0f32; BINS];
+    let mut sum_h_sin = [0.0f32; BINS];
+    let mut sum_h_cos = [0.0f32; BINS];
+    let mut sum_s = [0.0f32; BINS];
+
+    let step = (dim / 48).max(1) as usize;
+    let dim_u = dim as usize;
+    let mut y = 0usize;
+    while y < dim_u {
+        let mut x = 0usize;
+        while x < dim_u {
+            let idx = (y * dim_u + x) * 4;
+            let b = bgra[idx] as f32 / 255.0;
+            let g = bgra[idx + 1] as f32 / 255.0;
+            let r = bgra[idx + 2] as f32 / 255.0;
+            let a = bgra[idx + 3] as f32 / 255.0;
+            if a > 0.5 {
+                let max = r.max(g).max(b);
+                let min = r.min(g).min(b);
+                let delta = max - min;
+                let l = (max + min) * 0.5;
+                if delta > 0.08 && l > 0.10 && l < 0.90 {
+                    let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
+                    let mut h = if (max - r).abs() < 1e-4 {
+                        ((g - b) / delta).rem_euclid(6.0)
+                    } else if (max - g).abs() < 1e-4 {
+                        (b - r) / delta + 2.0
+                    } else {
+                        (r - g) / delta + 4.0
+                    } / 6.0;
+                    if h < 0.0 {
+                        h += 1.0;
+                    }
+                    let w = s * s * (1.0 - (2.0 * l - 1.0).abs()) * (0.35 + 0.65 * max);
+                    let bin = ((h * BINS as f32) as usize).min(BINS - 1);
+                    let rad = h * std::f32::consts::TAU;
+                    weights[bin] += w;
+                    sum_h_sin[bin] += rad.sin() * w;
+                    sum_h_cos[bin] += rad.cos() * w;
+                    sum_s[bin] += s * w;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+
+    let (best_bin, &best_w) = weights
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+    if best_w < 0.2 {
+        return None;
+    }
+    let avg_rad = sum_h_sin[best_bin].atan2(sum_h_cos[best_bin]);
+    let hue = (avg_rad / std::f32::consts::TAU).rem_euclid(1.0);
+    let sat = (sum_s[best_bin] / best_w).clamp(0.55, 0.92);
+    Some(gpui::hsla(hue, sat, 0.54, 1.0))
 }
 
 pub fn build_shuffle_order(len: usize, current: usize) -> Vec<usize> {

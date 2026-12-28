@@ -172,6 +172,7 @@ data class MainUiState(
     val scope: String = "all",
     val searchQuery: String = "",
     val sortMode: BrowseSortMode = BrowseSortMode.DEFAULT,
+    val losslessOnly: Boolean = false,
     val hiResOnly: Boolean = false,
     val searchHistory: List<String> = emptyList(),
     val libraryLoading: Boolean = false,

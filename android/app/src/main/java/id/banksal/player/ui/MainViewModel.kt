@@ -778,6 +778,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         rebuildVisibleLibrary()
     }
 
+    fun toggleLosslessOnly() {
+        _ui.update { it.copy(losslessOnly = !it.losslessOnly) }
+        rebuildVisibleLibrary()
+    }
+
     fun toggleHiResOnly() {
         _ui.update { it.copy(hiResOnly = !it.hiResOnly) }
         rebuildVisibleLibrary()
@@ -3394,7 +3399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 addAll(filteredLocal)
             }
         }
-        val tracks = filterAndSortTracks(rawTracks, st.sortMode, st.hiResOnly)
+        val tracks = filterAndSortTracks(rawTracks, st.sortMode, st.hiResOnly, st.losslessOnly)
 
         val localAlbumMap = linkedMapOf<Pair<String, String>, AlbumSummary>()
         val localArtistMap = linkedMapOf<String, Pair<ArtistSummary, MutableSet<String>>>()
@@ -3444,7 +3449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 addAll(localAlbumMap.values.sortedBy { it.album.lowercase() })
             }
         }
-        val albums = filterAndSortAlbums(rawAlbums, rawTracks, st.sortMode, st.hiResOnly)
+        val albums = filterAndSortAlbums(rawAlbums, rawTracks, st.sortMode, st.hiResOnly, st.losslessOnly)
 
         val artistMerged = linkedMapOf<String, ArtistSummary>()
         if (scope != "local") {

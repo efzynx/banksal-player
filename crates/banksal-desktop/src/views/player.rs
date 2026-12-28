@@ -357,8 +357,6 @@ pub fn render_player(
         .child(render_vertical_vol_rail(app, p, neu, stage_h, cx));
 
     // ─── RIGHT STAGE (1:1 Images 1 & 2!) ───
-    let trk_share = track.clone();
-    let trk_insp = track.clone();
     let trk_fav = track.clone();
 
     let stage_topbar = div()
@@ -440,34 +438,29 @@ pub fn render_player(
                         ),
                 )
                 .child(
-                    icon_btn("p-top-share", "share", 36.0, false, p, neu).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.copy_share_text(&trk_share, cx);
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    icon_btn("p-top-info", "info", 36.0, false, p, neu).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.inspector_track = Some(trk_insp.clone());
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
                     icon_btn(
                         "p-top-theme",
                         if app.is_dark() { "sun" } else { "moon" },
                         36.0,
-                        false,
+                        app.scheme_popover_open && app.scheme_popover_from_player,
                         p,
                         neu,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_theme();
                         cx.notify();
-                    })),
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let next = !(this.scheme_popover_open && this.scheme_popover_from_player);
+                            this.close_overlays();
+                            this.scheme_popover_open = next;
+                            this.scheme_popover_from_player = next;
+                            cx.notify();
+                        }),
+                    ),
                 ),
         );
 
@@ -939,22 +932,39 @@ pub fn render_player(
         .relative()
         .overflow_hidden()
         .child(root_bounds_probe)
-        // Smooth GPU Gaussian ambient aura behind left turntable (0 banding, 0 clipping seam!)
+        // Smooth GPU Gaussian ambient aura derived from the active cover color
         .when(depth_aura, |el| {
+            let mut aura_col = app.cover_aura_color.unwrap_or(p.accent);
+            if !p.is_dark {
+                aura_col.l = aura_col.l.min(0.48);
+                aura_col.s = aura_col.s.max(0.62);
+            } else {
+                aura_col.l = aura_col.l.clamp(0.48, 0.60);
+                aura_col.s = aura_col.s.max(0.68);
+            }
             el.child(
                 div()
                     .absolute()
-                    .left(px(-140.0))
-                    .top(px(110.0))
-                    .size(px(460.0))
+                    .left(px(-150.0))
+                    .top(px(60.0))
+                    .size(px(540.0))
                     .rounded(px(999.0))
-                    .shadow(vec![BoxShadow {
-                        color: p.accent.opacity(if p.is_dark { 0.14 } else { 0.09 }),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(240.0),
-                        spread_radius: px(35.0),
-                        inset: false,
-                    }]),
+                    .shadow(vec![
+                        BoxShadow {
+                            color: aura_col.opacity(if p.is_dark { 0.36 } else { 0.28 }),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(210.0),
+                            spread_radius: px(55.0),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: aura_col.opacity(if p.is_dark { 0.18 } else { 0.14 }),
+                            offset: point(px(160.0), px(70.0)),
+                            blur_radius: px(280.0),
+                            spread_radius: px(70.0),
+                            inset: false,
+                        },
+                    ]),
             )
         })
         .child(
