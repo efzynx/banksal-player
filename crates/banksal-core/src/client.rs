@@ -488,6 +488,20 @@ fn client_source_header() -> HeaderValue {
     HeaderValue::from_static(default_client_source())
 }
 
+fn client_user_agent_for(source: &str) -> String {
+    let ver = env!("CARGO_PKG_VERSION");
+    match source.trim().to_ascii_lowercase().as_str() {
+        "desktop" => format!("BANKSAL-Desktop/{ver}"),
+        "android" => format!("BANKSAL-Android/{ver}"),
+        _ => format!("BANKSAL-Player/{ver}"),
+    }
+}
+
+/// Returns the process-wide `User-Agent` matching [`default_client_source`].
+pub fn default_user_agent() -> String {
+    client_user_agent_for(default_client_source())
+}
+
 fn normalize_accept_language(lang: &str) -> bool {
     let lower = lang.trim().to_ascii_lowercase();
     lower == "id"
@@ -536,12 +550,13 @@ impl BanksalClient {
         }
 
         let jar = Arc::new(reqwest::cookie::Jar::default());
+        let user_agent = default_user_agent();
 
         let http = Client::builder()
             .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Keep offline download read timeout short so stalled connections retry quickly.
@@ -550,7 +565,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Keep chunk uploads on HTTP/1.1 to avoid H2 flow-control bottlenecks and keep `Connection: close` valid on complete.
@@ -560,7 +575,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Disables connection pooling on HTTP/1.1 so the chunk right after a slow transfer gets a fresh TCP socket.
@@ -571,7 +586,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         Ok(Self {
@@ -3283,5 +3298,60 @@ mod tests {
                 ("id".to_string(), default_client_source().to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn client_user_agent_matches_client_source() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ver = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            client_user_agent_for("desktop"),
+            format!("BANKSAL-Desktop/{ver}")
+        );
+        assert_eq!(
+            client_user_agent_for("ANDROID"),
+            format!("BANKSAL-Android/{ver}")
+        );
+        assert_eq!(
+            client_user_agent_for("rust"),
+            format!("BANKSAL-Player/{ver}")
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for _ in 0..4 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ua = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("user-agent:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+                    .unwrap_or_default();
+                captured.push(ua);
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            captured
+        });
+
+        let expected = default_user_agent();
+        let client = BanksalClient::new(&format!("http://{addr}"), None).unwrap();
+        let url = format!("http://{addr}/ua");
+        for cli in [
+            &client.http,
+            &client.download_http,
+            &client.upload_http,
+            &client.upload_http_fresh,
+        ] {
+            let _ = cli.get(&url).send().await.unwrap();
+        }
+
+        let captured = server.await.unwrap();
+        assert_eq!(captured, vec![expected; 4]);
     }
 }

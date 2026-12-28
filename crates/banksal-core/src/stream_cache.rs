@@ -841,6 +841,7 @@ fn spawn_worker(shared: Arc<Shared>, initial_seq: Option<Response>) {
 fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()> {
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
+        .user_agent(crate::client::default_user_agent())
         .build()
         .context("http client cache stream")?;
 
