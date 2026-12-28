@@ -268,8 +268,10 @@ fun NowPlayingSheet(
         else -> c.border
     }
     val pillSummary = buildString {
-        append(player.qualityLabel.ifBlank { "Lossless" })
-        append(" · ")
+        if (!player.isHires) {
+            append(player.qualityLabel.ifBlank { "Lossless" })
+            append(" · ")
+        }
         if (snap.bitPerfectActive) {
             append(if (snap.directExclusiveActive) "Bit-Perfect USB" else "Bit-Perfect")
         } else {

@@ -501,7 +501,11 @@ pub fn tier_sheen_phase() -> Option<f32> {
 pub fn quality_badge(track: &PlayerTrack, sm: bool, p: &Palette) -> Div {
     let is_hires = track.is_hi_res();
     let is_lossless = track.is_lossless();
-    let label = track.quality_label();
+    let label = if is_hires {
+        "Hi-Res".to_string()
+    } else {
+        track.quality_label()
+    };
     let h = if sm { 19.0 } else { 22.0 };
     let px_l = if sm { 6.0 } else { 7.5 };
     let px_r = if sm { 6.5 } else { 8.5 };
