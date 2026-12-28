@@ -1000,6 +1000,37 @@ impl BanksalClient {
         Ok(created.playlist)
     }
 
+    pub async fn update_playlist(
+        &self,
+        id: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<PlaylistSummary, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            name: &'a str,
+            description: &'a str,
+        }
+        let mut url = self.base_url.clone();
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| ApiError::InvalidUrl("base URL bukan hierarchical".into()))?;
+            segs.extend(["api", "v1", "playlists", id]);
+        }
+        let updated: PlaylistCreatedResponse = self
+            .send_json(
+                Method::PATCH,
+                url,
+                Some(&Body {
+                    name: name.trim(),
+                    description: description.trim(),
+                }),
+            )
+            .await?;
+        Ok(updated.playlist)
+    }
+
     pub async fn delete_playlist(&self, id: &str) -> Result<(), ApiError> {
         let mut url = self.base_url.clone();
         {

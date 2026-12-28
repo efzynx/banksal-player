@@ -96,6 +96,7 @@ fun SwipeableTrackContainer(
     onToggleFavorite: (() -> Unit)? = null,
     onToggleOffline: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     trackTitle: String = "",
     trackArtist: String = "",
     isOfflineRemoveOnly: Boolean = false,
@@ -231,6 +232,7 @@ fun SwipeableTrackContainer(
             hasPlaylistAction = hasPlaylistAction,
             hasFavAction = hasFavAction,
             hasOfflineAction = hasOfflineAction,
+            hasRemoveFromPlaylistAction = onRemoveFromPlaylist != null,
             onDismiss = { showActionsMenu = false },
             onAddToPlaylist = {
                 showActionsMenu = false
@@ -247,6 +249,10 @@ fun SwipeableTrackContainer(
             onToggleOffline = {
                 showActionsMenu = false
                 onToggleOffline?.invoke()
+            },
+            onRemoveFromPlaylist = {
+                showActionsMenu = false
+                onRemoveFromPlaylist?.invoke()
             },
             onInspect = {
                 showActionsMenu = false
@@ -269,11 +275,13 @@ private fun TrackQuickActionsDialog(
     hasPlaylistAction: Boolean,
     hasFavAction: Boolean,
     hasOfflineAction: Boolean,
+    hasRemoveFromPlaylistAction: Boolean,
     onDismiss: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEnqueueNext: () -> Unit,
     onToggleOffline: () -> Unit,
+    onRemoveFromPlaylist: () -> Unit,
     onInspect: () -> Unit,
 ) {
     val c = BanksalTheme.colors
@@ -385,6 +393,14 @@ private fun TrackQuickActionsDialog(
                         onClick = onToggleOffline,
                     )
                 }
+                if (hasRemoveFromPlaylistAction) {
+                    QuickActionMenuRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = str.removeFromPlaylistDesc,
+                        tint = c.error,
+                        onClick = onRemoveFromPlaylist,
+                    )
+                }
                 QuickActionMenuRow(
                     icon = Icons.Rounded.Info,
                     label = if (isEnglish) "Inspect Metadata" else "Inspeksi Metadata",
@@ -397,7 +413,7 @@ private fun TrackQuickActionsDialog(
 }
 
 @Composable
-private fun QuickActionMenuRow(
+fun QuickActionMenuRow(
     icon: ImageVector,
     label: String,
     tint: Color,

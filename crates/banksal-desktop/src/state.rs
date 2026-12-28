@@ -165,6 +165,8 @@ pub enum ActiveInput {
     OfflineSearch,
     NewPlaylistName,
     NewPlaylistNote,
+    PlaylistEditName,
+    PlaylistEditNote,
     CollectionsSearch,
     QueuePlaylistName,
     VaultEditTitle,
@@ -324,6 +326,10 @@ pub enum BgEvent {
         id: String,
         name: String,
         tracks: Vec<PlayerTrack>,
+    },
+    PlaylistUpdated {
+        gen: u64,
+        playlist: PlaylistSummary,
     },
     CoverReady {
         hash: String,
@@ -546,6 +552,9 @@ pub struct BanksalApp {
     pub collections_search: String,
     pub new_playlist_name: String,
     pub new_playlist_note: String,
+    pub editing_playlist_id: String,
+    pub editing_playlist_name: String,
+    pub editing_playlist_note: String,
     pub queue_playlist_name: String,
 
     // Offline State
@@ -997,6 +1006,9 @@ impl BanksalApp {
             collections_search: String::new(),
             new_playlist_name: String::new(),
             new_playlist_note: String::new(),
+            editing_playlist_id: String::new(),
+            editing_playlist_name: String::new(),
+            editing_playlist_note: String::new(),
             queue_playlist_name: String::new(),
             offline_tracks,
             cached_ids,
@@ -2089,6 +2101,9 @@ impl BanksalApp {
         self.selected_playlist_id.clear();
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
+        self.editing_playlist_id.clear();
+        self.editing_playlist_name.clear();
+        self.editing_playlist_note.clear();
         self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
         self.profile = None;
         self.profile_username_input.clear();
@@ -3645,28 +3660,100 @@ impl BanksalApp {
     }
 
     pub fn create_playlist(&mut self, name: String, tracks: Vec<String>) {
+        self.create_playlist_with_desc(name, String::new(), tracks);
+    }
+
+    pub fn create_playlist_with_desc(
+        &mut self,
+        name: String,
+        description: String,
+        tracks: Vec<String>,
+    ) {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
             return;
         }
+        let desc = description.trim().to_string();
         let Some(cli) = self.client.clone() else {
             return;
         };
+        let en = self.is_english();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
-            match cli.create_playlist(&trimmed, "").await {
+            match cli.create_playlist(&trimmed, &desc).await {
                 Ok(created) => {
                     for tid in tracks {
                         if !tid.starts_with("local::") {
                             let _ = cli.add_track_to_playlist(&created.id, &tid).await;
                         }
                     }
-                    let _ = tx.send(BgEvent::VaultMutated(format!(
-                        "Playlist \"{trimmed}\" dibuat."
-                    )));
+                    let msg = if en {
+                        format!("Playlist \"{trimmed}\" created.")
+                    } else {
+                        format!("Playlist \"{trimmed}\" dibuat.")
+                    };
+                    let _ = tx.send(BgEvent::VaultMutated(msg));
                 }
                 Err(e) => {
-                    let _ = tx.send(BgEvent::Toast(format!("Gagal membuat playlist: {e}")));
+                    let msg = if en {
+                        format!("Failed to create playlist: {e}")
+                    } else {
+                        format!("Gagal membuat playlist: {e}")
+                    };
+                    let _ = tx.send(BgEvent::Toast(msg));
+                }
+            }
+        });
+    }
+
+    pub fn start_edit_playlist(&mut self, pl: PlaylistSummary) {
+        self.editing_playlist_id = pl.id;
+        self.editing_playlist_name = pl.name;
+        self.editing_playlist_note = pl.description;
+        self.active_input = Some(ActiveInput::PlaylistEditName);
+    }
+
+    pub fn cancel_edit_playlist(&mut self) {
+        self.editing_playlist_id.clear();
+        self.editing_playlist_name.clear();
+        self.editing_playlist_note.clear();
+        if matches!(
+            self.active_input,
+            Some(ActiveInput::PlaylistEditName | ActiveInput::PlaylistEditNote)
+        ) {
+            self.active_input = None;
+        }
+    }
+
+    pub fn save_edit_playlist(&mut self) {
+        let id = self.editing_playlist_id.clone();
+        let name = self.editing_playlist_name.trim().to_string();
+        let desc = self.editing_playlist_note.trim().to_string();
+        if id.is_empty() || name.is_empty() {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let en = self.is_english();
+        let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        self.rt.spawn(async move {
+            match cli.update_playlist(&id, &name, &desc).await {
+                Ok(playlist) => {
+                    if agen_ref.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let _ = tx.send(BgEvent::PlaylistUpdated { gen, playlist });
+                }
+                Err(e) => {
+                    let msg = if en {
+                        format!("Failed to update playlist: {e}")
+                    } else {
+                        format!("Gagal memperbarui playlist: {e}")
+                    };
+                    let _ = tx.send(BgEvent::Toast(msg));
                 }
             }
         });
@@ -3677,15 +3764,24 @@ impl BanksalApp {
             return;
         };
         self.playlists.retain(|p| p.id != id);
+        if self.editing_playlist_id == id {
+            self.cancel_edit_playlist();
+        }
         if self.selected_playlist_id == id {
             self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
             self.selected_playlist_id.clear();
             self.playlist_tracks.clear();
         }
+        let en = self.is_english();
         let tx = self.bg_tx.clone();
         self.rt.spawn(async move {
             if let Err(e) = cli.delete_playlist(&id).await {
-                let _ = tx.send(BgEvent::Toast(format!("Gagal menghapus playlist: {e}")));
+                let msg = if en {
+                    format!("Failed to delete playlist: {e}")
+                } else {
+                    format!("Gagal menghapus playlist: {e}")
+                };
+                let _ = tx.send(BgEvent::Toast(msg));
             }
         });
     }
@@ -6600,8 +6696,12 @@ impl BanksalApp {
                 match field {
                     ActiveInput::NewPlaylistName => {
                         let name = std::mem::take(&mut self.new_playlist_name);
-                        self.create_playlist(name, Vec::new());
+                        let note = std::mem::take(&mut self.new_playlist_note);
+                        self.create_playlist_with_desc(name, note, Vec::new());
                         self.active_input = None;
+                    }
+                    ActiveInput::PlaylistEditName | ActiveInput::PlaylistEditNote => {
+                        self.save_edit_playlist();
                     }
                     ActiveInput::QueuePlaylistName => {
                         let name = std::mem::take(&mut self.queue_playlist_name);
@@ -6710,6 +6810,8 @@ impl BanksalApp {
             ActiveInput::OfflineSearch => &self.offline_search,
             ActiveInput::NewPlaylistName => &self.new_playlist_name,
             ActiveInput::NewPlaylistNote => &self.new_playlist_note,
+            ActiveInput::PlaylistEditName => &self.editing_playlist_name,
+            ActiveInput::PlaylistEditNote => &self.editing_playlist_note,
             ActiveInput::CollectionsSearch => &self.collections_search,
             ActiveInput::QueuePlaylistName => &self.queue_playlist_name,
             ActiveInput::VaultEditTitle => &self.vault_edit_title,
@@ -6765,6 +6867,8 @@ impl BanksalApp {
             }
             ActiveInput::NewPlaylistName => &mut self.new_playlist_name,
             ActiveInput::NewPlaylistNote => &mut self.new_playlist_note,
+            ActiveInput::PlaylistEditName => &mut self.editing_playlist_name,
+            ActiveInput::PlaylistEditNote => &mut self.editing_playlist_note,
             ActiveInput::CollectionsSearch => {
                 self.collections_page = 0;
                 &mut self.collections_search
@@ -7924,6 +8028,27 @@ impl BanksalApp {
                     self.selected_playlist_name = name;
                     self.playlist_tracks = tracks;
                 }
+            }
+            BgEvent::PlaylistUpdated { gen, playlist } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let updated_name = playlist.name.clone();
+                if let Some(existing) = self.playlists.iter_mut().find(|p| p.id == playlist.id) {
+                    *existing = playlist.clone();
+                }
+                if self.selected_playlist_id == playlist.id {
+                    self.selected_playlist_name = updated_name.clone();
+                }
+                if self.editing_playlist_id == playlist.id {
+                    self.cancel_edit_playlist();
+                }
+                let msg = if self.is_english() {
+                    format!("Playlist \"{updated_name}\" updated.")
+                } else {
+                    format!("Playlist \"{updated_name}\" diperbarui.")
+                };
+                self.show_toast(msg);
             }
             BgEvent::CoverReady { hash, path } => {
                 self.cover_inflight.remove(&hash);

@@ -63,6 +63,7 @@ open class BanksalBridge {
     open fun listPlaylists(): Result<List<PlaylistSummary>> = BanksalNativeBridge.listPlaylists()
     open fun getPlaylist(id: String): Result<PlaylistDetailPayload> = BanksalNativeBridge.getPlaylist(id)
     open fun createPlaylist(name: String, description: String = ""): Result<PlaylistSummary> = BanksalNativeBridge.createPlaylist(name, description)
+    open fun updatePlaylist(id: String, name: String, description: String = ""): Result<PlaylistSummary> = BanksalNativeBridge.updatePlaylist(id, name, description)
     open fun deletePlaylist(id: String): Result<Boolean> = BanksalNativeBridge.deletePlaylist(id)
     open fun addTrackToPlaylist(playlistId: String, trackId: String): Result<Boolean> = BanksalNativeBridge.addTrackToPlaylist(playlistId, trackId)
     open fun removeTrackFromPlaylist(playlistId: String, position: Int): Result<Boolean> = BanksalNativeBridge.removeTrackFromPlaylist(playlistId, position)

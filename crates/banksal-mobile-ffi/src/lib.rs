@@ -2544,6 +2544,31 @@ pub fn op_create_playlist(name: &str, description: &str) -> String {
     }
 }
 
+pub fn op_update_playlist(id: &str, name: &str, description: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some(cli) = core.client.lock().unwrap().clone() else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    if name.trim().is_empty() {
+        return err_json(if en {
+            "Playlist name cannot be empty"
+        } else {
+            "Nama playlist tidak boleh kosong"
+        });
+    }
+    match core
+        .rt
+        .block_on(cli.update_playlist(id, name, description))
+    {
+        Ok(pl) => ok_json(pl),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
 pub fn op_delete_playlist(id: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
@@ -4581,6 +4606,20 @@ mod android_jni {
         let nm = jstr(&mut env, name);
         let desc = jstr(&mut env, description);
         ret_str(&env, op_create_playlist(&nm, &desc))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeUpdatePlaylist(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: JString<'_>,
+        name: JString<'_>,
+        description: JString<'_>,
+    ) -> jstring {
+        let pid = jstr(&mut env, id);
+        let nm = jstr(&mut env, name);
+        let desc = jstr(&mut env, description);
+        ret_str(&env, op_update_playlist(&pid, &nm, &desc))
     }
 
     #[unsafe(no_mangle)]

@@ -99,6 +99,7 @@ data class DetailSheetState(
     val tracks: List<PlayerTrack> = emptyList(),
     val loading: Boolean = false,
     val playlistId: String? = null,
+    val playlistDescription: String = "",
 )
 
 data class ExpiredSessionInfo(
