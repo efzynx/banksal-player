@@ -488,6 +488,15 @@ fn client_source_header() -> HeaderValue {
     HeaderValue::from_static(default_client_source())
 }
 
+fn client_user_agent_for(source: &str) -> String {
+    let ver = env!("CARGO_PKG_VERSION");
+    match source.trim().to_ascii_lowercase().as_str() {
+        "desktop" => format!("BANKSAL-Desktop/{ver}"),
+        "android" => format!("BANKSAL-Android/{ver}"),
+        _ => format!("BANKSAL-Player/{ver}"),
+    }
+}
+
 fn normalize_accept_language(lang: &str) -> bool {
     let lower = lang.trim().to_ascii_lowercase();
     lower == "id"
@@ -536,12 +545,13 @@ impl BanksalClient {
         }
 
         let jar = Arc::new(reqwest::cookie::Jar::default());
+        let user_agent = client_user_agent_for(default_client_source());
 
         let http = Client::builder()
             .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Keep offline download read timeout short so stalled connections retry quickly.
@@ -550,7 +560,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Keep chunk uploads on HTTP/1.1 to avoid H2 flow-control bottlenecks and keep `Connection: close` valid on complete.
@@ -560,7 +570,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         // Disables connection pooling on HTTP/1.1 so the chunk right after a slow transfer gets a fresh TCP socket.
@@ -571,7 +581,7 @@ impl BanksalClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .tcp_keepalive(Duration::from_secs(20))
-            .user_agent("BANKSAL-Player/0.2")
+            .user_agent(&user_agent)
             .build()?;
 
         Ok(Self {
@@ -3282,6 +3292,23 @@ mod tests {
                 ("en".to_string(), default_client_source().to_string()),
                 ("id".to_string(), default_client_source().to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn client_user_agent_matches_client_source() {
+        let ver = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            client_user_agent_for("desktop"),
+            format!("BANKSAL-Desktop/{ver}")
+        );
+        assert_eq!(
+            client_user_agent_for("ANDROID"),
+            format!("BANKSAL-Android/{ver}")
+        );
+        assert_eq!(
+            client_user_agent_for("rust"),
+            format!("BANKSAL-Player/{ver}")
         );
     }
 }
