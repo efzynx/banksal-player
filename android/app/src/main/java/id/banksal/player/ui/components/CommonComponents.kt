@@ -54,13 +54,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -490,18 +496,21 @@ fun HiResEmblemBadge(
             .background(goldBrush, shape)
             .drawWithContent {
                 drawContent()
-                // Top metallic specular rim & bottom recessed shadow for embossed bevel
-                drawLine(
-                    color = Color(0x99FFF6D1),
-                    start = Offset(size.height * 0.4f, 0.9.dp.toPx()),
-                    end = Offset(size.width - size.height * 0.4f, 0.9.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                )
-                drawLine(
-                    color = Color(0x555E3404),
-                    start = Offset(size.height * 0.4f, size.height - 0.9.dp.toPx()),
-                    end = Offset(size.width - size.height * 0.4f, size.height - 0.9.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
+                // Smooth capsule inner bevel following the rounded border cleanly
+                val inset = 1.dp.toPx()
+                val r = (size.height - inset * 2f) / 2f
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0x99FFF6D1),
+                            Color.Transparent,
+                            Color(0x555E3404),
+                        ),
+                    ),
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = 1.dp.toPx()),
                 )
                 if (shouldAnimate && phase in -0.25f..1.35f) {
                     val centerX = size.width * phase
@@ -523,6 +532,7 @@ fun HiResEmblemBadge(
             .padding(horizontal = if (compact) 6.dp else 8.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val textSize = if (compact) 8.5.sp else 9.5.sp
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
@@ -536,9 +546,17 @@ fun HiResEmblemBadge(
             Text(
                 text = label,
                 color = darkInk,
-                fontSize = if (compact) 8.5.sp else 9.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.3.sp,
+                style = TextStyle(
+                    fontSize = textSize,
+                    lineHeight = textSize,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.3.sp,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both,
+                    ),
+                ),
                 maxLines = 1,
             )
         }
