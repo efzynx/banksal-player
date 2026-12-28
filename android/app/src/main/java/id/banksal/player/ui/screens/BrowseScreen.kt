@@ -105,6 +105,7 @@ import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalTrackCard
 import id.banksal.player.ui.components.CollectionsTabContent
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.theme.neuPrimary
 import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
@@ -995,6 +996,9 @@ private fun TrackRowItem(
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
+                if (track.isHiRes) {
+                    HiResEmblemBadge(label = "Hi-Res", compact = true)
+                }
             }
         }
     }
@@ -1406,11 +1410,21 @@ private fun DetailTrackListCard(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
-                                            color = c.soft,
-                                            fontSize = 10.5.sp,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (track.isHiRes) {
+                                                HiResEmblemBadge(label = "Hi-Res", compact = true)
+                                            }
+                                            Text(
+                                                text = "${formatMs(track.durationMs)} · ${track.shortSpec}${if (isLocal) " · ${str.scopeLocalShort}" else ""}",
+                                                color = c.soft,
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         val credit = track.publicVaultCredit
                                         if (credit.isNotBlank()) {
                                             Text(

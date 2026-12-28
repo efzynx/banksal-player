@@ -7378,8 +7378,16 @@ impl BanksalApp {
             dirty = true;
         }
 
-        // 5a. Animasi kilau slide pada lencana TIER (PRO/PREMIUM/OWNER) hanya saat terlihat
-        if (self.route == Route::Profile || self.route == Route::Vault || self.account_popover_open)
+        // 5a. Animasi kilau slide pada lencana TIER dan emblem Hi-Res saat terlihat
+        if (self.route == Route::Profile
+            || self.route == Route::Vault
+            || self.route == Route::Home
+            || self.route == Route::Browse
+            || self.route == Route::AlbumDetail
+            || self.route == Route::Collections
+            || self.route == Route::Offline
+            || self.route == Route::Player
+            || self.account_popover_open)
             && crate::components::tier_sheen_phase().is_some()
         {
             dirty = true;

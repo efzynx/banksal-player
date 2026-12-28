@@ -54,6 +54,7 @@ import id.banksal.player.core.formatMs
 import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.CoverThumb
+import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
 
@@ -474,13 +475,19 @@ fun HomeScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = "${track.shortSpec} · ${formatMs(track.durationMs)}",
-                                            color = c.vault,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            HiResEmblemBadge(label = "Hi-Res", compact = true)
+                                            Text(
+                                                text = "${track.shortSpec} · ${formatMs(track.durationMs)}",
+                                                color = c.vault,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -226,7 +226,13 @@ pub fn render_collections(
                         .justify_between()
                         .gap(px(8.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_playlist(pl_id.clone(), pl_name.clone());
+                            if this.selected_playlist_id == pl_id {
+                                this.selected_playlist_id.clear();
+                                this.selected_playlist_name.clear();
+                                this.playlist_tracks.clear();
+                            } else {
+                                this.open_playlist(pl_id.clone(), pl_name.clone());
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -265,19 +271,31 @@ pub fn render_collections(
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("pl-del-{}", pl.id)))
-                                .size(px(28.0))
-                                .rounded(px(8.0))
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.error_bg))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_playlist(pl_del_id.clone());
-                                    cx.notify();
-                                }))
-                                .child(icon("trash", px(14.0), p.error)),
+                                .gap(px(4.0))
+                                .child(icon(
+                                    if active { "chevron_down" } else { "chevron_right" },
+                                    px(16.0),
+                                    if active { p.accent } else { p.soft },
+                                ))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("pl-del-{}", pl.id)))
+                                        .size(px(28.0))
+                                        .rounded(px(8.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.error_bg))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_playlist(pl_del_id.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(icon("trash", px(14.0), p.error)),
+                                ),
                         ),
                 );
             }

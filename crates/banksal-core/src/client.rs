@@ -484,6 +484,10 @@ fn default_client_source() -> &'static str {
     DEFAULT_CLIENT_SOURCE.get().copied().unwrap_or("rust")
 }
 
+fn client_source_header() -> HeaderValue {
+    HeaderValue::from_static(default_client_source())
+}
+
 fn normalize_accept_language(lang: &str) -> bool {
     let lower = lang.trim().to_ascii_lowercase();
     lower == "id"
@@ -657,6 +661,7 @@ impl BanksalClient {
     ) -> Result<Response, ApiError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -1539,6 +1544,7 @@ impl BanksalClient {
     fn auth_header_map(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         let (bearer, csrf) = self
             .auth
             .read()
@@ -1967,6 +1973,7 @@ impl BanksalClient {
                 }
                 let mut headers = HeaderMap::new();
                 headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+                headers.insert("X-Banksal-Client", client_source_header());
                 headers.insert(
                     CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
@@ -2276,6 +2283,7 @@ impl BanksalClient {
         }
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+        headers.insert("X-Banksal-Client", client_source_header());
         headers.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
         if let Some(tok) = self.bearer_token() {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
@@ -2366,6 +2374,7 @@ impl BanksalClient {
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
             if let Some(tok) = self.stream_auth_header(stream) {
                 headers.insert(ACCEPT_LANGUAGE, accept_language_header());
+                headers.insert("X-Banksal-Client", client_source_header());
                 if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
                     headers.insert(AUTHORIZATION, val);
                 }
@@ -3204,7 +3213,12 @@ mod tests {
                     .find(|l| l.to_ascii_lowercase().starts_with("accept-language:"))
                     .map(|l| l.split_once(':').unwrap().1.trim().to_string())
                     .unwrap_or_default();
-                captured.push(lang);
+                let client_hdr = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("x-banksal-client:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+                    .unwrap_or_default();
+                captured.push((lang, client_hdr));
                 let body = r#"{"authenticated":false}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3224,6 +3238,12 @@ mod tests {
         set_default_accept_language("en");
 
         let captured = server.await.unwrap();
-        assert_eq!(captured, vec!["en".to_string(), "id".to_string()]);
+        assert_eq!(
+            captured,
+            vec![
+                ("en".to_string(), default_client_source().to_string()),
+                ("id".to_string(), default_client_source().to_string()),
+            ]
+        );
     }
 }

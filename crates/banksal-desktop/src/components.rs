@@ -499,30 +499,21 @@ pub fn quality_badge(track: &PlayerTrack, sm: bool, p: &Palette) -> Div {
     let ic_sz = if sm { 10.5 } else { 11.5 };
 
     if is_hires {
-        let bg = if p.is_dark {
-            linear_gradient(
-                135.0,
-                linear_color_stop(rgba(0xf4cf842e), 0.0),
-                linear_color_stop(rgba(0xc8882e24), 1.0),
-            )
-        } else {
-            linear_gradient(
-                135.0,
-                linear_color_stop(rgba(0xf3d89c66), 0.0),
-                linear_color_stop(rgba(0xd99f4a45), 1.0),
-            )
-        };
-        let fg: Hsla = if p.is_dark {
-            rgba(0xf8d792ff).into()
-        } else {
-            rgba(0x7c4a0eff).into()
-        };
+        // Metallic embossed gold Hi-Res emblem with sliding sheen (pill shape preserved)
+        let bg = linear_gradient(
+            135.0,
+            linear_color_stop(rgba(0xfce39cff), 0.0),
+            linear_color_stop(rgba(0xc8821eff), 1.0),
+        );
+        let fg: Hsla = rgba(0x1b1103ff).into();
         let bd: Hsla = if p.is_dark {
-            rgba(0xf5cd786b).into()
+            rgba(0xffebb0aa).into()
         } else {
-            rgba(0xb4741f66).into()
+            rgba(0x8e560dff).into()
         };
-        div()
+        let mut el = div()
+            .relative()
+            .overflow_hidden()
             .h(px(h))
             .pl(px(px_l))
             .pr(px(px_r))
@@ -530,13 +521,29 @@ pub fn quality_badge(track: &PlayerTrack, sm: bool, p: &Palette) -> Div {
             .bg(bg)
             .border_1()
             .border_color(bd)
-            .shadow(vec![BoxShadow {
-                color: rgba(0xfff1c922).into(),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(0.0),
-                inset: true,
-            }])
+            .shadow(vec![
+                BoxShadow {
+                    color: rgba(0xfff6d199).into(),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: rgba(0x61380455).into(),
+                    offset: point(px(0.0), px(-1.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: rgba(0xe3a93e38).into(),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(4.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ])
             .flex()
             .items_center()
             .gap(px(if sm { 3.5 } else { 4.5 }))
@@ -545,10 +552,54 @@ pub fn quality_badge(track: &PlayerTrack, sm: bool, p: &Palette) -> Div {
             .child(
                 div()
                     .text_size(px(fs))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::EXTRA_BOLD)
                     .text_color(fg)
                     .child(label),
+            );
+        if let Some(raw_p) = tier_sheen_phase() {
+            let eased = if raw_p < 0.5 {
+                2.0 * raw_p * raw_p
+            } else {
+                1.0 - (-2.0 * raw_p + 2.0).powi(2) / 2.0
+            };
+            let sheen_canvas = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width).max(1.0);
+                    let bh = f32::from(bounds.size.height).max(1.0);
+                    let skew = bh * 0.45;
+                    let center_x = -w * 0.55 + (w * 2.15) * eased;
+                    let paint_band = |cx_off: f32, half_w: f32, alpha: f32, win: &mut gpui::Window| {
+                        let mut pb = PathBuilder::fill();
+                        let lx = f32::from(bounds.left()) + cx_off;
+                        let ty = f32::from(bounds.top()) - 2.0;
+                        let by = f32::from(bounds.top()) + bh + 2.0;
+                        pb.move_to(point(px(lx - half_w + skew), px(ty)));
+                        pb.line_to(point(px(lx + half_w + skew), px(ty)));
+                        pb.line_to(point(px(lx + half_w - skew), px(by)));
+                        pb.line_to(point(px(lx - half_w - skew), px(by)));
+                        pb.close();
+                        if let Ok(path) = pb.build() {
+                            win.paint_path(
+                                path,
+                                Hsla {
+                                    h: 0.12,
+                                    s: 0.9,
+                                    l: 0.95,
+                                    a: alpha,
+                                },
+                            );
+                        }
+                    };
+                    paint_band(center_x, (w * 0.2).max(10.0), 0.22, window);
+                    paint_band(center_x, (w * 0.08).max(4.5), 0.52, window);
+                },
             )
+            .absolute()
+            .inset_0();
+            el = el.child(sheen_canvas);
+        }
+        el
     } else if is_lossless {
         let bg = if p.is_dark {
             linear_gradient(
