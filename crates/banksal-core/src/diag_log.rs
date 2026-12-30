@@ -154,7 +154,8 @@ fn write_line_with_rotation(sink: &mut LogSink, bytes: &[u8], max_bytes: u64) ->
 
 fn format_log_line(category: &str, event: &str, detail: &str) -> String {
     let ts = format_utc_now();
-    let clean_detail: String = detail
+    let scrubbed = scrub_urls_in_text(detail);
+    let clean_detail: String = scrubbed
         .chars()
         .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
         .collect();
@@ -162,6 +163,53 @@ fn format_log_line(category: &str, event: &str, detail: &str) -> String {
         format!("{ts} [{category}] {event}\n")
     } else {
         format!("{ts} [{category}] {event} {clean_detail}\n")
+    }
+}
+
+/// Removes userinfo, query strings, and fragments from any `http://` or `https://`
+/// URLs embedded in free-form diagnostic text (such as wrapped error messages).
+pub fn scrub_urls_in_text(input: &str) -> String {
+    if !input.contains("http://") && !input.contains("https://") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = find_next_url(rest) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | '<' | '>' | ',')
+            })
+            .unwrap_or(after.len());
+        let raw_url = &after[..end];
+        if let Ok(parsed) = reqwest::Url::parse(raw_url) {
+            out.push_str(parsed.scheme());
+            out.push_str("://");
+            if let Some(host) = parsed.host_str() {
+                out.push_str(host);
+            }
+            if let Some(port) = parsed.port() {
+                out.push(':');
+                out.push_str(&port.to_string());
+            }
+            out.push_str(parsed.path());
+        } else {
+            let cut = raw_url.find(['?', '#']).unwrap_or(raw_url.len());
+            out.push_str(&raw_url[..cut]);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_next_url(s: &str) -> Option<usize> {
+    match (s.find("https://"), s.find("http://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
     }
 }
 
@@ -264,5 +312,22 @@ mod tests {
     fn civil_date_matches_known_epochs() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_454), (2026, 1, 1));
+    }
+
+    #[test]
+    fn format_log_line_scrubs_secrets_from_reqwest_errors() {
+        let cli = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let err = cli
+            .get("http://user:pass@127.0.0.1:1/stream?tid=1&sig=TOPSECRET&X-Amz-Signature=AMZSECRET")
+            .send()
+            .unwrap_err();
+        let line = format_log_line("stream", "range_retry", &format!("err={err}"));
+        assert!(!line.contains("TOPSECRET"), "log leaked sig query: {line}");
+        assert!(!line.contains("AMZSECRET"), "log leaked X-Amz-Signature: {line}");
+        assert!(!line.contains("pass@"), "log leaked userinfo: {line}");
+        assert!(line.contains("http://127.0.0.1:1/stream"), "safe host/path should remain: {line}");
     }
 }

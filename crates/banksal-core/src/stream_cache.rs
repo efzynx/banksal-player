@@ -33,10 +33,12 @@ const PARALLEL_RANGE_WORKERS: usize = 3;
 const MAX_BATCH_CHUNKS: u64 = 16;
 /// Batas default per request Range untuk stream non-Worker pada seek/batch (1 MiB).
 const DEFAULT_BATCH_CHUNKS: u64 = 4;
-/// Batas waktu koneksi dan timeout dinamis per ukuran batch Range agar soket macet cepat di-retry.
+/// Batas waktu koneksi dan timeout dinamis per ukuran batch Range agar soket macet cepat di-retry
+/// tanpa memutus stream lambat yang masih mengirim progres.
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const STREAM_MIN_RANGE_TIMEOUT_SECS: u64 = 12;
-const STREAM_MAX_RANGE_TIMEOUT_SECS: u64 = 35;
+const STREAM_PROBE_TIMEOUT_SECS: u64 = 30;
+const STREAM_MIN_RANGE_TIMEOUT_SECS: u64 = 20;
+const STREAM_MAX_RANGE_TIMEOUT_SECS: u64 = 45;
 /// Jumlah error berturut-turut lintas worker sebelum stream dihentikan.
 const MAX_CONSECUTIVE_WORKER_ERRORS: usize = 4;
 /// Interval minimum persist metadata ke disk saat streaming aktif.
@@ -56,9 +58,13 @@ pub struct StreamCancelHandle {
 }
 
 impl StreamCancelHandle {
+    pub(crate) fn new(cancel: Arc<AtomicBool>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { cancel, notify }
+    }
+
     #[cfg(test)]
     pub(crate) fn new_for_test(cancel: Arc<AtomicBool>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { cancel, notify }
+        Self::new(cancel, notify)
     }
 
     pub fn cancel(&self) {
@@ -346,6 +352,8 @@ struct Shared {
     writer: Mutex<File>,
     error: Mutex<Option<String>>,
     stop: AtomicBool,
+    range_mode_aborted: AtomicBool,
+    active_range_writers: AtomicUsize,
     worker_running: AtomicBool,
     active_workers: AtomicUsize,
     consecutive_errors: AtomicUsize,
@@ -394,6 +402,24 @@ impl Drop for InFlightGuard<'_> {
             }
             self.shared.cv.notify_all();
         }
+    }
+}
+
+struct RangeWriteGuard<'a> {
+    shared: &'a Shared,
+}
+
+impl<'a> RangeWriteGuard<'a> {
+    fn enter(shared: &'a Shared) -> Self {
+        shared.active_range_writers.fetch_add(1, Ordering::SeqCst);
+        Self { shared }
+    }
+}
+
+impl Drop for RangeWriteGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.active_range_writers.fetch_sub(1, Ordering::SeqCst);
+        self.shared.cv.notify_all();
     }
 }
 
@@ -774,7 +800,7 @@ fn write_at(shared: &Shared, offset: u64, data: &[u8]) -> Result<()> {
 enum FetchOutcome {
     Range { resp: Response, total: u64 },
     Empty { total: u64 },
-    Full { resp: Response, content_length: Option<u64> },
+    NotRangeSupported { content_length: Option<u64> },
 }
 
 fn parse_total_from_content_range(resp: &Response) -> u64 {
@@ -806,18 +832,23 @@ fn open_range_response(
     worker_id: usize,
     start: u64,
     end_inclusive: u64,
+    is_probe: bool,
 ) -> std::result::Result<(FetchOutcome, u128), RangeOpenError> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..3u64 {
-        if shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) || shared.range_mode_aborted.load(Ordering::SeqCst) {
             return Err(RangeOpenError::Fatal(anyhow!("cache stream dihentikan")));
         }
         let req_started = std::time::Instant::now();
         let batch_bytes = end_inclusive.saturating_sub(start).saturating_add(1);
-        let range_timeout = Duration::from_secs(
-            (6 + batch_bytes / (160 * 1024))
-                .clamp(STREAM_MIN_RANGE_TIMEOUT_SECS, STREAM_MAX_RANGE_TIMEOUT_SECS),
-        );
+        let range_timeout = if is_probe {
+            Duration::from_secs(STREAM_PROBE_TIMEOUT_SECS)
+        } else {
+            Duration::from_secs(
+                (15 + batch_bytes / (96 * 1024))
+                    .clamp(STREAM_MIN_RANGE_TIMEOUT_SECS, STREAM_MAX_RANGE_TIMEOUT_SECS),
+            )
+        };
         let resp_res = apply_bearer(
             client
                 .get(&shared.url)
@@ -835,14 +866,11 @@ fn open_range_response(
                     let total = parse_total_from_content_range(&resp);
                     return Ok((FetchOutcome::Range { resp, total }, ttfb_ms));
                 } else if status.as_u16() == 200 {
+                    // Lepas respons 200 yang terikat timeout Range pendek agar fallback sekuensial
+                    // dibuka ulang tanpa batas waktu total 12-30 detik.
                     let content_length = resp.content_length();
-                    return Ok((
-                        FetchOutcome::Full {
-                            resp,
-                            content_length,
-                        },
-                        ttfb_ms,
-                    ));
+                    drop(resp);
+                    return Ok((FetchOutcome::NotRangeSupported { content_length }, ttfb_ms));
                 } else if status.as_u16() == 416 {
                     let total = parse_total_from_content_range(&resp);
                     return Ok((FetchOutcome::Empty { total }, ttfb_ms));
@@ -878,20 +906,21 @@ fn open_range_response(
                 }
             }
             Err(e) => {
+                let safe_err = e.without_url();
                 crate::diag_log::record(
                     "stream",
                     "range_retry",
                     &format!(
-                        "worker={worker_id} route={} host={} range={start}-{end_inclusive} ttfb_ms={ttfb_ms} attempt={} err={e}",
+                        "worker={worker_id} route={} host={} range={start}-{end_inclusive} ttfb_ms={ttfb_ms} attempt={} err={safe_err}",
                         shared.log_route,
                         shared.log_host,
                         attempt + 1
                     ),
                 );
-                last_err = Some(anyhow!(e));
+                last_err = Some(anyhow!(safe_err));
             }
         }
-        if shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) || shared.range_mode_aborted.load(Ordering::SeqCst) {
             return Err(RangeOpenError::Fatal(anyhow!("cache stream dihentikan")));
         }
         thread::sleep(Duration::from_millis(300 * (attempt + 1)));
@@ -899,6 +928,20 @@ fn open_range_response(
     Err(RangeOpenError::Transient(
         last_err.unwrap_or_else(|| anyhow!("gagal mengambil range stream")),
     ))
+}
+
+fn open_unbounded_sequential_response(client: &Client, shared: &Shared) -> Result<Response> {
+    let resp = apply_bearer(
+        client
+            .get(&shared.url)
+            .header(ACCEPT_ENCODING, "identity"),
+        shared.auth_header.as_deref(),
+    )
+    .send()
+    .map_err(|e| anyhow!(e.without_url()))
+    .and_then(|r| r.error_for_status().map_err(|e| anyhow!(e.without_url())))
+    .context("fallback unduhan sekuensial gagal")?;
+    Ok(resp)
 }
 
 struct RangeStreamStats {
@@ -932,6 +975,16 @@ fn stream_range_into_cache(
     let start_chunk = start_byte / CHUNK_SIZE;
     let batch_end_chunk = end_inclusive / CHUNK_SIZE;
 
+    let _range_write_guard = RangeWriteGuard::enter(shared);
+    if shared.range_mode_aborted.load(Ordering::SeqCst) {
+        return Ok(RangeStreamStats {
+            written: 0,
+            chunks_added: 0,
+            completed_now: false,
+            preempted: true,
+        });
+    }
+
     if mark_range_supported {
         if let Ok(mut m) = shared.meta.lock() {
             m.supports_range = Some(true);
@@ -945,7 +998,7 @@ fn stream_range_into_cache(
     }
 
     loop {
-        if shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) || shared.range_mode_aborted.load(Ordering::SeqCst) {
             break;
         }
         // Preempt hanya bila priority chunk berada DI LUAR batch ini [start_chunk, batch_end_chunk],
@@ -1032,6 +1085,11 @@ fn stream_range_into_cache(
         }
 
         let offset = start_byte.saturating_add(written);
+        if shared.range_mode_aborted.load(Ordering::SeqCst) {
+            drop(write_guard);
+            preempted = true;
+            break;
+        }
         if let Err(e) = write_at(shared, offset, &buf[..allowed]) {
             drop(write_guard);
             return Err(e);
@@ -1046,6 +1104,12 @@ fn stream_range_into_cache(
                     return Err(anyhow!("lock meta cache poisoned"));
                 }
             };
+            if shared.range_mode_aborted.load(Ordering::SeqCst) || m.supports_range == Some(false) {
+                drop(m);
+                drop(write_guard);
+                preempted = true;
+                break;
+            }
             if total_hint > 0 && m.total_bytes == 0 {
                 m.total_bytes = total_hint;
             }
@@ -1121,7 +1185,7 @@ fn fetch_and_stream_range(
 ) -> std::result::Result<RangeFetchResult, RangeOpenError> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..3u64 {
-        if shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) || shared.range_mode_aborted.load(Ordering::SeqCst) {
             return Ok(RangeFetchResult::Streamed(RangeStreamStats {
                 written: 0,
                 chunks_added: 0,
@@ -1129,7 +1193,14 @@ fn fetch_and_stream_range(
                 preempted: true,
             }));
         }
-        match open_range_response(client, shared, worker_id, start_byte, end_inclusive)? {
+        match open_range_response(
+            client,
+            shared,
+            worker_id,
+            start_byte,
+            end_inclusive,
+            mark_range_supported,
+        )? {
             (FetchOutcome::Range { mut resp, total }, ttfb_ms) => {
                 match stream_range_into_cache(
                     shared,
@@ -1145,24 +1216,18 @@ fn fetch_and_stream_range(
                     Ok(stats) => return Ok(RangeFetchResult::Streamed(stats)),
                     Err(e) => {
                         last_err = Some(e);
-                        if attempt < 2 && !shared.stop.load(Ordering::SeqCst) {
+                        if attempt < 2
+                            && !shared.stop.load(Ordering::SeqCst)
+                            && !shared.range_mode_aborted.load(Ordering::SeqCst)
+                        {
                             thread::sleep(Duration::from_millis(300 * (attempt + 1)));
                         }
                     }
                 }
             }
             (FetchOutcome::Empty { total }, _) => return Ok(RangeFetchResult::Empty { total }),
-            (
-                FetchOutcome::Full {
-                    resp,
-                    content_length,
-                },
-                _,
-            ) => {
-                return Ok(RangeFetchResult::Full {
-                    resp,
-                    content_length,
-                })
+            (FetchOutcome::NotRangeSupported { content_length }, _) => {
+                return Ok(RangeFetchResult::NotRangeSupported { content_length })
             }
         }
     }
@@ -1174,7 +1239,7 @@ fn fetch_and_stream_range(
 enum RangeFetchResult {
     Streamed(RangeStreamStats),
     Empty { total: u64 },
-    Full { resp: Response, content_length: Option<u64> },
+    NotRangeSupported { content_length: Option<u64> },
 }
 
 fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
@@ -1445,7 +1510,9 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                         shared.update_buffered_status();
                         shared.cv.notify_all();
                     }
-                    Ok(RangeFetchResult::Full { resp, content_length }) => {
+                    Ok(RangeFetchResult::NotRangeSupported { content_length }) => {
+                        drop(_probe_guard);
+                        shared.range_mode_aborted.store(true, Ordering::SeqCst);
                         {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -1466,6 +1533,7 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                             let _ = w.seek(SeekFrom::Start(0));
                         }
                         shared.persist_meta();
+                        let resp = open_unbounded_sequential_response(client, shared)?;
                         return sequential_fill(shared, resp);
                     }
                     Err(RangeOpenError::Fatal(e)) | Err(RangeOpenError::Transient(e)) => {
@@ -1477,7 +1545,8 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                 if worker_id != 0 {
                     return Ok(());
                 }
-                // Server tidak mendukung Range: fallback unduhan sekuensial penuh.
+                // Server tidak mendukung Range: fallback unduhan sekuensial penuh tanpa timeout Range pendek.
+                shared.range_mode_aborted.store(true, Ordering::SeqCst);
                 {
                     let mut m = match shared.meta.lock() {
                         Ok(g) => g,
@@ -1493,15 +1562,7 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                     let _ = w.seek(SeekFrom::Start(0));
                 }
                 shared.persist_meta();
-                let resp = apply_bearer(
-                    client
-                        .get(&shared.url)
-                        .header(ACCEPT_ENCODING, "identity"),
-                    shared.auth_header.as_deref(),
-                )
-                .send()
-                .and_then(|r| r.error_for_status())
-                .context("fallback unduhan sekuensial gagal")?;
+                let resp = open_unbounded_sequential_response(client, shared)?;
                 if let Some(len) = resp.content_length() {
                     if let Ok(mut m) = shared.meta.lock() {
                         m.total_bytes = len;
@@ -1739,8 +1800,10 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                         shared.cv.notify_all();
                         thread::sleep(Duration::from_millis(200));
                     }
-                    Ok(RangeFetchResult::Full { resp, content_length }) => {
+                    Ok(RangeFetchResult::NotRangeSupported { content_length }) => {
                         drop(in_flight_guard);
+                        // Hentikan seluruh writer Range paralel terlebih dahulu dan tunggu hingga
+                        // benar-benar selesai sebelum memotong data.bin untuk mode sekuensial.
                         let became_seq_owner = {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -1749,6 +1812,7 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                             if m.supports_range == Some(false) {
                                 false
                             } else {
+                                shared.range_mode_aborted.store(true, Ordering::SeqCst);
                                 m.supports_range = Some(false);
                                 if let Some(len) = content_length {
                                     m.total_bytes = len;
@@ -1764,19 +1828,47 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                         if !became_seq_owner {
                             return Ok(());
                         }
+                        {
+                            let mut guard = match shared.meta.lock() {
+                                Ok(g) => g,
+                                Err(_) => return Ok(()),
+                            };
+                            while shared.active_range_writers.load(Ordering::SeqCst) > 0
+                                && !shared.stop.load(Ordering::SeqCst)
+                            {
+                                guard = shared
+                                    .cv
+                                    .wait_timeout(guard, Duration::from_millis(50))
+                                    .map_err(|_| anyhow!("lock meta cache poisoned"))?
+                                    .0;
+                            }
+                            if shared.stop.load(Ordering::SeqCst) {
+                                return Ok(());
+                            }
+                            guard.chunks.clear();
+                            shared.live_bytes.store(0, Ordering::Relaxed);
+                            shared.clear_partial_chunks();
+                        }
                         if let Ok(mut w) = shared.writer.lock() {
                             let _ = w.set_len(0);
                             let _ = w.seek(SeekFrom::Start(0));
                         }
                         shared.persist_meta();
+                        let resp = open_unbounded_sequential_response(client, shared)?;
                         return sequential_fill(shared, resp);
                     }
                     Err(RangeOpenError::Fatal(e)) => {
                         drop(in_flight_guard);
+                        if shared.range_mode_aborted.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
                         return Err(e);
                     }
                     Err(RangeOpenError::Transient(e)) => {
                         drop(in_flight_guard);
+                        if shared.range_mode_aborted.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
                         let errs = shared.consecutive_errors.fetch_add(1, Ordering::SeqCst) + 1;
                         crate::diag_log::record(
                             "stream",
@@ -1868,6 +1960,8 @@ fn create_shared(
         writer: Mutex::new(writer),
         error: Mutex::new(None),
         stop: AtomicBool::new(false),
+        range_mode_aborted: AtomicBool::new(false),
+        active_range_writers: AtomicUsize::new(0),
         worker_running: AtomicBool::new(false),
         active_workers: AtomicUsize::new(0),
         consecutive_errors: AtomicUsize::new(0),
@@ -2904,6 +2998,8 @@ mod tests {
             writer: Mutex::new(writer),
             error: Mutex::new(None),
             stop: AtomicBool::new(false),
+            range_mode_aborted: AtomicBool::new(false),
+            active_range_writers: AtomicUsize::new(0),
             worker_running: AtomicBool::new(false),
             active_workers: AtomicUsize::new(0),
             consecutive_errors: AtomicUsize::new(0),
@@ -3462,5 +3558,121 @@ mod tests {
         assert_eq!(prefetch_chunks_for(10, 200_000), 12);
         assert!(prefetch_chunks_for(10, 900_000) >= 35);
         assert_eq!(prefetch_chunks_for(6, 115_000), 4);
+    }
+
+    #[test]
+    fn concurrent_206_to_200_transition_drains_range_writers_without_corruption() {
+        let payload = Arc::new(test_payload(3 * 1024 * 1024)); // 3 MiB
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let hit_counter = Arc::new(AtomicUsize::new(0));
+
+        let stop_srv = stop.clone();
+        let payload_srv = payload.clone();
+        let hits_srv = hit_counter.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut conns = Vec::new();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let p = payload_srv.clone();
+                        let hits = hits_srv.clone();
+                        conns.push(thread::spawn(move || {
+                            let mut req = Vec::new();
+                            let mut buf = [0u8; 1024];
+                            loop {
+                                let n = match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                req.extend_from_slice(&buf[..n]);
+                                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&req);
+                            let range_hdr = text
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                                .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string());
+                            let total = p.len();
+                            let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                            if let Some(r) = range_hdr {
+                                if n <= 2 {
+                                    // Request 1 (probe) dan 2 (range paralel) balas 206, tetapi
+                                    // request 2 sengaja melambat agar overlap dengan transisi 200 di request 3.
+                                    let spec = r.trim_start_matches("bytes=");
+                                    let mut parts = spec.split('-');
+                                    let start: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                                    let end: usize = parts
+                                        .next()
+                                        .and_then(|v| v.parse().ok())
+                                        .unwrap_or(total - 1)
+                                        .min(total - 1);
+                                    let body = &p[start..=end];
+                                    let head = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let _ = stream.write_all(head.as_bytes());
+                                    if n == 2 {
+                                        thread::sleep(Duration::from_millis(80));
+                                    }
+                                    let _ = stream.write_all(body);
+                                    let _ = stream.flush();
+                                } else {
+                                    // Mulai request 3: server mendadak mengabaikan Range dan mengirim 200.
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                    );
+                                    let _ = stream.write_all(head.as_bytes());
+                                    let _ = stream.write_all(&p);
+                                    let _ = stream.flush();
+                                }
+                            } else {
+                                // Plain GET sekuensial tanpa Range header.
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&p);
+                                let _ = stream.flush();
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for h in conns {
+                let _ = h.join();
+            }
+        });
+
+        let base = temp_dir("206-to-200");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-206-200".into(),
+            prefetch_secs: 10,
+            max_cache_mb: 64,
+        };
+        let url = format!("http://{addr}/switch-206-200.flac");
+        let mut src =
+            open_cached_source(&url, &cfg, Some(200_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let got = read_n(&mut src, payload.len());
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+
+        assert_eq!(got.len(), payload.len());
+        assert_eq!(got, *payload, "data tidak boleh korup saat transisi 206 -> 200 konkuren");
+        let _ = fs::remove_dir_all(&base);
     }
 }

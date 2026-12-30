@@ -202,6 +202,7 @@ enum EngineCmd {
         preferred_device: Option<String>,
         exclusive_bit_perfect: bool,
         start_pos_ms: u64,
+        play_gen: u64,
     },
     SwitchOutputSink {
         preferred_device: Option<String>,
@@ -279,6 +280,7 @@ pub(crate) struct SharedState {
     pub(crate) stream_status: Arc<crate::stream_cache::StreamCacheStatus>,
     active_paused: Mutex<Option<Arc<AtomicBool>>>,
     active_stream_cancel: Mutex<Option<crate::stream_cache::StreamCancelHandle>>,
+    cmd_gen: AtomicU64,
     underrun_frames: AtomicU64,
     underrun_events: AtomicU64,
 }
@@ -368,6 +370,7 @@ impl SharedState {
             stream_status: Arc::new(crate::stream_cache::StreamCacheStatus::default()),
             active_paused: Mutex::new(None),
             active_stream_cancel: Mutex::new(None),
+            cmd_gen: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
             underrun_events: AtomicU64::new(0),
         }
@@ -700,6 +703,7 @@ impl AudioEngine {
         exclusive_bit_perfect: bool,
         start_pos_ms: u64,
     ) {
+        let play_gen = self.shared.cmd_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.set_error(None);
         self.shared.set_status(PlaybackStatus::Loading);
         let _ = self.tx.send(EngineCmd::Play {
@@ -707,6 +711,7 @@ impl AudioEngine {
             preferred_device,
             exclusive_bit_perfect,
             start_pos_ms,
+            play_gen,
         });
     }
 
@@ -714,6 +719,7 @@ impl AudioEngine {
     /// segera membungkam dan menghentikan track sebelumnya agar tidak ada suara lagu lama yang bocor
     /// selama track baru buffering, sekaligus menjaga status tetap `Loading`.
     pub fn mark_loading(&self) {
+        self.shared.cmd_gen.fetch_add(1, Ordering::SeqCst);
         self.shared.silence_and_cancel_active();
         self.shared.set_status(PlaybackStatus::Loading);
         self.shared.position_ms.store(0, Ordering::Relaxed);
@@ -733,6 +739,7 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) {
+        self.shared.cmd_gen.fetch_add(1, Ordering::SeqCst);
         self.shared.silence_and_cancel_active();
         let _ = self.tx.send(EngineCmd::Stop);
     }
@@ -740,6 +747,7 @@ impl AudioEngine {
     /// Menghentikan pemutaran secara sinkron dan memastikan hardware USB DAC / ALSA
     /// sudah dilepas kembali ke sistem operasi (dipakai saat swipe-from-recents atau kehilangan AudioFocus).
     pub fn stop_and_release_sync(&self) {
+        self.shared.cmd_gen.fetch_add(1, Ordering::SeqCst);
         self.shared.silence_and_cancel_active();
         let (ack_tx, ack_rx) = mpsc::channel();
         if self.tx.send(EngineCmd::StopAndRelease(ack_tx)).is_ok() {
@@ -1292,7 +1300,11 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         preferred_device,
                         exclusive_bit_perfect,
                         start_pos_ms,
+                        play_gen,
                     } => {
+                        if shared.cmd_gen.load(Ordering::SeqCst) != play_gen {
+                            continue;
+                        }
                         preferred_dev = preferred_device.clone();
                         let was_direct = active
                             .as_ref()
@@ -1333,9 +1345,18 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             start_pos_ms,
                             &shared,
                         ) {
-                            Ok(new_dec) => active = Some(new_dec),
+                            Ok(new_dec) => {
+                                if shared.cmd_gen.load(Ordering::SeqCst) == play_gen {
+                                    active = Some(new_dec);
+                                } else {
+                                    drop(new_dec);
+                                    shared.clear_active_controls();
+                                }
+                            }
                             Err(err) => {
-                                if !shared.is_active_stream_cancelled() {
+                                if shared.cmd_gen.load(Ordering::SeqCst) == play_gen
+                                    && !shared.is_active_stream_cancelled()
+                                {
                                     crate::diag_log::record(
                                         "audio",
                                         "start_err",
@@ -1473,6 +1494,9 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         }
                         shared.clear_active_controls();
                         shared.stream_active.store(false, Ordering::SeqCst);
+                        shared.exclusive_active.store(false, Ordering::Relaxed);
+                        shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                        shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
                         shared.position_ms.store(0, Ordering::Relaxed);
                         shared.duration_ms.store(0, Ordering::Relaxed);
                         shared.buffer_fill_pct.store(0, Ordering::Relaxed);
@@ -1721,7 +1745,11 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     preferred_device,
                     exclusive_bit_perfect,
                     start_pos_ms,
+                    play_gen,
                 } => {
+                    if shared.cmd_gen.load(Ordering::SeqCst) != play_gen {
+                        continue;
+                    }
                     preferred_dev = preferred_device.clone().or(preferred_dev);
                     if !exclusive_bit_perfect {
                         #[cfg(target_os = "linux")]
@@ -1736,9 +1764,18 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         start_pos_ms,
                         &shared,
                     ) {
-                        Ok(new_dec) => active = Some(new_dec),
+                        Ok(new_dec) => {
+                            if shared.cmd_gen.load(Ordering::SeqCst) == play_gen {
+                                active = Some(new_dec);
+                            } else {
+                                drop(new_dec);
+                                shared.clear_active_controls();
+                            }
+                        }
                         Err(err) => {
-                            if !shared.is_active_stream_cancelled() {
+                            if shared.cmd_gen.load(Ordering::SeqCst) == play_gen
+                                && !shared.is_active_stream_cancelled()
+                            {
                                 crate::diag_log::record(
                                     "audio",
                                     "start_err",
@@ -1754,11 +1791,17 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                     #[cfg(target_os = "linux")]
                     crate::linux_alsa::release_card_reservation();
                     shared.clear_active_controls();
+                    shared.exclusive_active.store(false, Ordering::Relaxed);
+                    shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
                     shared.position_ms.store(0, Ordering::Relaxed);
                     shared.set_status(PlaybackStatus::Stopped);
                 }
                 EngineCmd::StopForLoading => {
                     shared.clear_active_controls();
+                    shared.exclusive_active.store(false, Ordering::Relaxed);
+                    shared.direct_exclusive_active.store(false, Ordering::Relaxed);
+                    shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
                     shared.position_ms.store(0, Ordering::Relaxed);
                     shared.duration_ms.store(0, Ordering::Relaxed);
                     shared.buffer_fill_pct.store(0, Ordering::Relaxed);
@@ -1867,21 +1910,27 @@ fn open_preloaded_decoder(
                     }
                     Err(err) => {
                         tracing::warn!("gagal membuka cache stream, fallback progresif: {err}");
+                        let (prog, handle) =
+                            ProgressiveHttpSource::open_with_cancel(url, tmp_dir, auth_header)?;
                         if register_as_active {
                             if let Ok(mut guard) = shared.active_stream_cancel.lock() {
-                                *guard = None;
+                                *guard = Some(handle.clone());
                             }
                         }
-                        Box::new(ProgressiveHttpSource::open(url, tmp_dir, auth_header)?)
+                        cancel_handle = Some(handle);
+                        Box::new(prog)
                     }
                 }
             } else {
+                let (prog, handle) =
+                    ProgressiveHttpSource::open_with_cancel(url, tmp_dir, auth_header)?;
                 if register_as_active {
                     if let Ok(mut guard) = shared.active_stream_cancel.lock() {
-                        *guard = None;
+                        *guard = Some(handle.clone());
                     }
                 }
-                Box::new(ProgressiveHttpSource::open(url, tmp_dir, auth_header)?)
+                cancel_handle = Some(handle);
+                Box::new(prog)
             };
             (src, codec_hint)
         }
@@ -3105,10 +3154,15 @@ struct ProgressiveHttpSource {
     temp_path: PathBuf,
     pos: u64,
     state: Arc<(Mutex<StreamBufState>, Condvar)>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl ProgressiveHttpSource {
-    fn open(url: String, base_temp_dir: PathBuf, auth_header: Option<String>) -> anyhow::Result<Self> {
+    fn open_with_cancel(
+        url: String,
+        base_temp_dir: PathBuf,
+        auth_header: Option<String>,
+    ) -> anyhow::Result<(Self, crate::stream_cache::StreamCancelHandle)> {
         let _ = std::fs::create_dir_all(&base_temp_dir);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let temp_path = base_temp_dir.join(format!("banksal-stream-{nanos}.tmp"));
@@ -3128,13 +3182,16 @@ impl ProgressiveHttpSource {
             }),
             Condvar::new(),
         ));
+        let cancel = Arc::new(AtomicBool::new(false));
         let bg_state = state.clone();
+        let bg_cancel = cancel.clone();
 
         thread::Builder::new()
             .name("banksal-http-stream".into())
             .spawn(move || {
                 let res = (|| -> anyhow::Result<()> {
                     let cli = reqwest::blocking::Client::builder()
+                        .connect_timeout(Duration::from_secs(10))
                         .timeout(Duration::from_secs(300))
                         .user_agent(crate::client::default_user_agent())
                         .build()?;
@@ -3142,6 +3199,9 @@ impl ProgressiveHttpSource {
                     let mut total: Option<u64> = None;
                     let mut buf = [0u8; 64 * 1024];
                     loop {
+                        if bg_cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
                         let mut req = cli
                             .get(&url)
                             .header(reqwest::header::RANGE, format!("bytes={offset}-"))
@@ -3151,11 +3211,13 @@ impl ProgressiveHttpSource {
                                 .header("X-Banksal-Client", crate::client::default_client_source())
                                 .bearer_auth(tok);
                         }
-                        let mut resp = req.send()?;
+                        let mut resp = req.send().map_err(|e| anyhow::anyhow!(e.without_url()))?;
                         if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
                             break;
                         }
-                        resp = resp.error_for_status()?;
+                        resp = resp
+                            .error_for_status()
+                            .map_err(|e| anyhow::anyhow!(e.without_url()))?;
                         let status = resp.status();
                         if status == reqwest::StatusCode::PARTIAL_CONTENT {
                             if total.is_none() {
@@ -3190,6 +3252,9 @@ impl ProgressiveHttpSource {
                         }
                         let prev_offset = offset;
                         loop {
+                            if bg_cancel.load(Ordering::SeqCst) {
+                                break;
+                            }
                             let n = resp.read(&mut buf)?;
                             if n == 0 {
                                 break;
@@ -3200,6 +3265,9 @@ impl ProgressiveHttpSource {
                             let (lock, cvar) = &*bg_state;
                             lock.lock().unwrap().written = offset;
                             cvar.notify_all();
+                        }
+                        if bg_cancel.load(Ordering::SeqCst) {
+                            break;
                         }
                         if status != reqwest::StatusCode::PARTIAL_CONTENT {
                             break;
@@ -3225,17 +3293,32 @@ impl ProgressiveHttpSource {
                 cvar.notify_all();
             })?;
 
-        Ok(Self {
-            reader,
-            temp_path,
-            pos: 0,
-            state,
-        })
+        let weak_state = Arc::downgrade(&state);
+        let cancel_handle = crate::stream_cache::StreamCancelHandle::new(
+            cancel.clone(),
+            Arc::new(move || {
+                if let Some(st) = weak_state.upgrade() {
+                    st.1.notify_all();
+                }
+            }),
+        );
+        Ok((
+            Self {
+                reader,
+                temp_path,
+                pos: 0,
+                state,
+                cancel,
+            },
+            cancel_handle,
+        ))
     }
 }
 
 impl Drop for ProgressiveHttpSource {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.state.1.notify_all();
         let _ = std::fs::remove_file(&self.temp_path);
     }
 }
@@ -3245,7 +3328,19 @@ impl Read for ProgressiveHttpSource {
         let (lock, cvar) = &*self.state;
         let mut st = lock.lock().unwrap();
         while st.written <= self.pos && !st.finished {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "stream dibatalkan",
+                ));
+            }
             st = cvar.wait(st).unwrap();
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stream dibatalkan",
+            ));
         }
         if let Some(ref err) = st.error {
             if st.written <= self.pos {
@@ -3269,7 +3364,19 @@ impl Seek for ProgressiveHttpSource {
                 let (lock, cvar) = &*self.state;
                 let mut st = lock.lock().unwrap();
                 while st.total.is_none() && !st.finished {
+                    if self.cancel.load(Ordering::SeqCst) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "stream dibatalkan",
+                        ));
+                    }
                     st = cvar.wait(st).unwrap();
+                }
+                if self.cancel.load(Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "stream dibatalkan",
+                    ));
                 }
                 let len = st.total.unwrap_or(st.written) as i64;
                 (len + d).max(0) as u64
@@ -3278,7 +3385,19 @@ impl Seek for ProgressiveHttpSource {
         let (lock, cvar) = &*self.state;
         let mut st = lock.lock().unwrap();
         while st.written < target && !st.finished {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "stream dibatalkan",
+                ));
+            }
             st = cvar.wait(st).unwrap();
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stream dibatalkan",
+            ));
         }
         self.pos = target.min(st.written);
         Ok(self.pos)
@@ -3551,6 +3670,9 @@ mod tests {
         engine.shared.position_ms.store(143_000, Ordering::Relaxed);
         engine.shared.duration_ms.store(298_000, Ordering::Relaxed);
         engine.shared.buffer_fill_pct.store(100, Ordering::Relaxed);
+        engine.shared.exclusive_active.store(true, Ordering::Relaxed);
+        engine.shared.direct_exclusive_active.store(true, Ordering::Relaxed);
+        engine.shared.uac_hw_volume_active.store(true, Ordering::Relaxed);
         engine.shared.set_status(PlaybackStatus::Playing);
 
         engine.mark_loading();
@@ -3558,10 +3680,91 @@ mod tests {
         assert!(paused.load(Ordering::SeqCst), "output audio lama harus langsung dibungkam");
         assert!(cancel_flag.load(Ordering::SeqCst), "stream lama harus langsung dibatalkan");
         assert!(notified.load(Ordering::SeqCst), "reader stream lama harus langsung dibangunkan");
+        // Tunggu sebentar agar worker memproses EngineCmd::StopForLoading.
+        thread::sleep(Duration::from_millis(60));
         let snap = engine.snapshot();
         assert_eq!(snap.status, PlaybackStatus::Loading);
         assert_eq!(snap.position_ms, 0);
         assert_eq!(snap.duration_ms, 0);
         assert_eq!(snap.buffer_fill_pct, 0);
+        assert!(!snap.bit_perfect_active, "flag exclusive harus dibersihkan saat Loading");
+        assert!(!snap.direct_exclusive_active, "flag direct_exclusive harus dibersihkan saat Loading");
+        assert!(!snap.uac_hw_volume, "flag uac_hw_volume harus dibersihkan saat Loading");
+    }
+
+    #[test]
+    fn superseded_play_command_is_skipped_without_error() {
+        let engine = AudioEngine::start(0.8, false);
+        // Enqueue Play untuk berkas yang tidak ada, lalu segera batalkan dengan mark_loading().
+        // Bila Play lama dieksekusi, status akan menjadi Error; karena cmd_gen sudah bertambah,
+        // worker harus melewatinya dan tetap di status Loading tanpa error.
+        engine.play_at(
+            AudioInput::LocalFile {
+                path: PathBuf::from("/nonexistent/banksal-superseded-track.flac"),
+                codec_hint: "flac".into(),
+            },
+            None,
+            false,
+            0,
+        );
+        engine.mark_loading();
+        thread::sleep(Duration::from_millis(120));
+        let snap = engine.snapshot();
+        assert_eq!(snap.status, PlaybackStatus::Loading);
+        assert!(snap.last_error.is_none(), "Play yang sudah tergantikan tidak boleh memicu Error");
+    }
+
+    #[test]
+    fn progressive_http_source_cancel_immediately_unblocks_read() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let srv = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut held = Vec::new();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((s, _)) => held.push(s),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(held);
+        });
+
+        let tmp = std::env::temp_dir().join(format!("banksal-prog-cancel-{}", std::process::id()));
+        let (mut src, cancel) = ProgressiveHttpSource::open_with_cancel(
+            format!("http://{addr}/stalled.flac"),
+            tmp.clone(),
+            None,
+        )
+        .unwrap();
+
+        let cancel_bg = cancel.clone();
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            cancel_bg.cancel();
+        });
+
+        let started = Instant::now();
+        let mut buf = [0u8; 256];
+        let err = src.read(&mut buf).unwrap_err();
+        let elapsed = started.elapsed();
+        let _ = trigger.join();
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "ProgressiveHttpSource harus langsung batal saat cancel(), elapsed={elapsed:?}"
+        );
     }
 }
