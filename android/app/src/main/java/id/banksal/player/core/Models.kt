@@ -228,7 +228,7 @@ data class AppSettings(
     @SerialName("crossfeed_enabled") val crossfeedEnabled: Boolean = false,
     @SerialName("crossfeed_level") val crossfeedLevel: Float = 0.35f,
     @SerialName("remember_track_position") val rememberTrackPosition: Boolean = true,
-    @SerialName("stream_prefetch_secs") val streamPrefetchSecs: Int = 6,
+    @SerialName("stream_prefetch_secs") val streamPrefetchSecs: Int = 10,
     @SerialName("stream_cache_max_mb") val streamCacheMaxMb: Int = 512,
     @SerialName("stream_cache_enabled") val streamCacheEnabled: Boolean = true,
     @SerialName("lyric_glow_pct") val lyricGlowPct: Int = 100,

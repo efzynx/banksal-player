@@ -443,6 +443,63 @@ impl PlayerTrack {
         }
     }
 
+    /// Estimasi byte/detik berkas audio untuk ukuran jendela prefetch stream cache.
+    /// Memakai `size_bytes / duration_ms` (prioritas dari `StreamResponse`), lalu `bitrate`,
+    /// lalu perhitungan laju PCM lossless (`sample_rate * bit_depth * channels * 0.6`).
+    pub fn estimated_bytes_per_sec(&self, stream: Option<&StreamResponse>) -> u64 {
+        let size = stream
+            .map(|s| s.size_bytes)
+            .filter(|&v| v > 0)
+            .unwrap_or(self.size_bytes);
+        let dur_ms = if self.duration_ms > 1000 {
+            self.duration_ms
+        } else if self.duration > 1 {
+            self.duration * 1000
+        } else {
+            0
+        };
+        if size > 0 && dur_ms > 1000 {
+            return (((size as u64).saturating_mul(1000)) / (dur_ms as u64)).max(1);
+        }
+        let bitrate_bps = stream
+            .map(|s| s.bitrate)
+            .filter(|&v| v > 0)
+            .unwrap_or(self.bitrate);
+        if bitrate_bps > 0 {
+            return ((bitrate_bps as u64) / 8).max(1);
+        }
+        let codec_raw = stream
+            .map(|s| s.codec.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(self.codec.as_str());
+        let codec = codec_raw.trim().to_ascii_lowercase();
+        let lossless = codec.is_empty()
+            || matches!(
+                codec.as_str(),
+                "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
+            );
+        if !lossless {
+            return 32_000;
+        }
+        let rate = stream
+            .map(|s| s.sample_rate)
+            .filter(|&v| v > 0)
+            .unwrap_or(self.sample_rate)
+            .max(44_100) as u64;
+        let bits = stream
+            .map(|s| s.bit_depth)
+            .filter(|&v| v > 0)
+            .unwrap_or(self.bit_depth)
+            .max(16) as u64;
+        let ch = stream
+            .map(|s| s.channels)
+            .filter(|&v| v > 0)
+            .unwrap_or(self.channels)
+            .max(1) as u64;
+        let uncompressed = rate.saturating_mul(bits).saturating_mul(ch) / 8;
+        (uncompressed * 60 / 100).max(1)
+    }
+
     pub fn bitrate_text(&self) -> String {
         let bps = if self.bitrate > 0 {
             self.bitrate
@@ -863,7 +920,7 @@ impl Default for AppSettings {
             crossfeed_enabled: false,
             crossfeed_level: 0.35,
             remember_track_position: true,
-            stream_prefetch_secs: 6,
+            stream_prefetch_secs: 10,
             stream_cache_max_mb: 512,
             stream_cache_enabled: true,
             turntable_scale_pct: default_turntable_scale_pct(),

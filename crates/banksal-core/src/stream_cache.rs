@@ -25,12 +25,15 @@ use symphonia::core::io::MediaSource;
 
 /// Ukuran chunk dasar cache streaming (256 KiB).
 pub const CHUNK_SIZE: u64 = 256 * 1024;
-/// Unduhan awal untuk kebutuhan probe codec (512 KiB).
-const INITIAL_FETCH_BYTES: u64 = 512 * 1024;
+/// Unduhan awal untuk kebutuhan probe codec + cover art FLAC/ALAC (1 MiB, dialirkan per chunk).
+const INITIAL_FETCH_BYTES: u64 = 1024 * 1024;
 /// Maksimum chunk per request Range untuk URL Worker yang mengiklankan batas `max` (4 MiB).
 const MAX_BATCH_CHUNKS: u64 = 16;
-/// Batas default per request Range untuk stream non-Worker (1 MiB).
+/// Batas default per request Range untuk stream non-Worker pada seek (1 MiB).
 const DEFAULT_BATCH_CHUNKS: u64 = 4;
+/// Interval minimum persist metadata ke disk saat streaming aktif.
+const META_PERSIST_INTERVAL: Duration = Duration::from_secs(2);
+const META_PERSIST_CHUNK_BATCH: usize = 8;
 /// Entri cache yang tidak disentuh selama 7 hari akan dibersihkan.
 const MAX_CACHE_AGE_SECS: u64 = 7 * 24 * 3600;
 /// Estimasi bitrate fallback bila metadata tidak tersedia (~150 KB/s).
@@ -195,7 +198,7 @@ fn prefetch_chunks_for(prefetch_secs: u32, bytes_per_sec: u64) -> u64 {
     let secs = prefetch_secs.clamp(2, 30) as u64;
     let bytes = bytes_per_sec.max(1).saturating_mul(secs);
     let chunks = (bytes + CHUNK_SIZE - 1) / CHUNK_SIZE;
-    chunks.clamp(2, 64)
+    chunks.clamp(2, 96)
 }
 
 fn dir_chunks_bytes(meta: &CacheMeta) -> u64 {
@@ -217,6 +220,24 @@ fn dir_chunks_bytes(meta: &CacheMeta) -> u64 {
 static EVICT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTIVE_SOURCES: OnceLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = OnceLock::new();
 static INACTIVE_BYTES: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+static STREAM_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn stream_http_client() -> Result<&'static Client> {
+    if let Some(cli) = STREAM_HTTP_CLIENT.get() {
+        return Ok(cli);
+    }
+    let cli = Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .user_agent(crate::client::default_user_agent())
+        .build()
+        .context("http client cache stream")?;
+    let _ = STREAM_HTTP_CLIENT.set(cli);
+    Ok(STREAM_HTTP_CLIENT.get().expect("stream http client initialized"))
+}
 
 fn evict_mutex() -> &'static Mutex<()> {
     EVICT_LOCK.get_or_init(|| Mutex::new(()))
@@ -287,6 +308,7 @@ struct Shared {
     live_bytes: AtomicU64,
     reserved_bytes: AtomicU64,
     uncommitted_bytes: AtomicU64,
+    partial_chunks: Mutex<HashMap<u64, u64>>,
     status: Arc<StreamCacheStatus>,
 }
 
@@ -379,6 +401,31 @@ impl Shared {
                 meta.chunks.insert(c);
             }
         }
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            partials.retain(|c, _| !meta.chunks.contains(c));
+        }
+    }
+
+    fn record_partial_chunk(&self, chunk: u64, bytes_in_chunk: u64, completed_chunks: &BTreeSet<u64>) {
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            if bytes_in_chunk == 0 || completed_chunks.contains(&chunk) {
+                partials.remove(&chunk);
+            } else {
+                let entry = partials.entry(chunk).or_insert(0);
+                if bytes_in_chunk > *entry {
+                    *entry = bytes_in_chunk;
+                }
+            }
+            let sum: u64 = partials.values().copied().sum();
+            self.uncommitted_bytes.store(sum, Ordering::Relaxed);
+        }
+    }
+
+    fn clear_partial_chunks(&self) {
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            partials.clear();
+        }
+        self.uncommitted_bytes.store(0, Ordering::Relaxed);
     }
 
     fn update_completed(&self, meta: &mut CacheMeta) {
@@ -614,7 +661,8 @@ fn write_at(shared: &Shared, offset: u64, data: &[u8]) -> Result<()> {
 }
 
 enum FetchOutcome {
-    Range { bytes: Vec<u8>, total: u64 },
+    Range { resp: Response, total: u64 },
+    Empty { total: u64 },
     Full { resp: Response, content_length: Option<u64> },
 }
 
@@ -636,7 +684,7 @@ fn apply_bearer(req: reqwest::blocking::RequestBuilder, auth: Option<&str>) -> r
     }
 }
 
-fn fetch_range(
+fn open_range_response(
     client: &Client,
     url: &str,
     auth: Option<&str>,
@@ -654,15 +702,11 @@ fn fetch_range(
         )
         .send();
         match resp_res {
-            Ok(mut resp) => {
+            Ok(resp) => {
                 let status = resp.status();
                 if status.as_u16() == 206 {
                     let total = parse_total_from_content_range(&resp);
-                    let mut bytes = Vec::new();
-                    match resp.read_to_end(&mut bytes) {
-                        Ok(_) => return Ok(FetchOutcome::Range { bytes, total }),
-                        Err(e) => last_err = Some(anyhow!(e)),
-                    }
+                    return Ok(FetchOutcome::Range { resp, total });
                 } else if status.as_u16() == 200 {
                     let content_length = resp.content_length();
                     return Ok(FetchOutcome::Full {
@@ -671,10 +715,7 @@ fn fetch_range(
                     });
                 } else if status.as_u16() == 416 {
                     let total = parse_total_from_content_range(&resp);
-                    return Ok(FetchOutcome::Range {
-                        bytes: Vec::new(),
-                        total,
-                    });
+                    return Ok(FetchOutcome::Empty { total });
                 } else if status.is_server_error() || status.as_u16() == 429 {
                     last_err = Some(anyhow!("HTTP {} saat mengambil range stream", status));
                 } else {
@@ -686,6 +727,240 @@ fn fetch_range(
         thread::sleep(Duration::from_millis(300 * (attempt + 1)));
     }
     Err(last_err.unwrap_or_else(|| anyhow!("gagal mengambil range stream")))
+}
+
+struct RangeStreamStats {
+    written: u64,
+    chunks_added: usize,
+    completed_now: bool,
+    preempted: bool,
+}
+
+/// Mengalirkan body respons HTTP 206 ke disk secara progresif per 64 KiB dan langsung
+/// menandai chunk 256 KiB begitu lengkap, sehingga decoder terbangun tanpa menunggu
+/// seluruh batch 1–4 MiB selesai diunduh.
+fn stream_range_into_cache(
+    shared: &Arc<Shared>,
+    resp: &mut Response,
+    start_byte: u64,
+    end_inclusive: u64,
+    total_hint: u64,
+    is_demand: bool,
+    mark_range_supported: bool,
+) -> Result<RangeStreamStats> {
+    let mut written: u64 = 0;
+    let mut chunks_added: usize = 0;
+    let mut completed_now = false;
+    let mut preempted = false;
+    let mut buf = [0u8; 64 * 1024];
+    let mut last_status_at = std::time::Instant::now();
+    let start_chunk = start_byte / CHUNK_SIZE;
+    let batch_end_chunk = end_inclusive / CHUNK_SIZE;
+
+    if mark_range_supported {
+        if let Ok(mut m) = shared.meta.lock() {
+            m.supports_range = Some(true);
+            if total_hint > 0 && m.total_bytes == 0 {
+                m.total_bytes = total_hint;
+            }
+            shared.status.range_supported.store(true, Ordering::Relaxed);
+        }
+    }
+
+    loop {
+        if shared.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        // Preempt only when a priority chunk is OUTSIDE this batch [start_chunk, batch_end_chunk]
+        // and not already cached. If the reader caught up to a chunk inside this batch (or just
+        // finished it), keep streaming on the existing connection without discarding progress.
+        if !mark_range_supported {
+            let p = shared.priority_chunk.load(Ordering::Relaxed);
+            if p >= 0 {
+                let pu = p as u64;
+                if pu < start_chunk || pu > batch_end_chunk {
+                    let already_cached = shared
+                        .meta
+                        .lock()
+                        .map(|m| m.chunks.contains(&pu))
+                        .unwrap_or(false);
+                    if already_cached {
+                        let _ = shared.priority_chunk.compare_exchange(
+                            p,
+                            -1,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        );
+                    } else {
+                        preempted = true;
+                        break;
+                    }
+                } else {
+                    let current_write_chunk = start_byte.saturating_add(written) / CHUNK_SIZE;
+                    if pu < current_write_chunk {
+                        let _ = shared.priority_chunk.compare_exchange(
+                            p,
+                            -1,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        );
+                    }
+                }
+            }
+        }
+        let n = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                if chunks_added > 0 {
+                    // Chunk penuh yang sudah masuk tetap dipakai; loop utama akan
+                    // melanjutkan dari chunk berikutnya tanpa memutus pemutaran.
+                    break;
+                }
+                return Err(anyhow!(e));
+            }
+        };
+
+        let write_guard = acquire_write_budget(shared, n as u64);
+        let allowed = if write_guard.fits {
+            n
+        } else if is_demand && written < CHUNK_SIZE {
+            let demand_rem = CHUNK_SIZE.saturating_sub(written) as usize;
+            let free_avail = write_guard.free_bytes_before as usize;
+            n.min(demand_rem.max(free_avail))
+        } else {
+            (write_guard.free_bytes_before as usize).min(n)
+        };
+
+        if allowed == 0 {
+            drop(write_guard);
+            break;
+        }
+
+        let offset = start_byte.saturating_add(written);
+        if let Err(e) = write_at(shared, offset, &buf[..allowed]) {
+            drop(write_guard);
+            return Err(e);
+        }
+        written = written.saturating_add(allowed as u64);
+
+        let added_now = {
+            let mut m = match shared.meta.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    drop(write_guard);
+                    return Err(anyhow!("lock meta cache poisoned"));
+                }
+            };
+            if total_hint > 0 && m.total_bytes == 0 {
+                m.total_bytes = total_hint;
+            }
+            let effective_total = if total_hint > 0 { total_hint } else { m.total_bytes };
+            let before = m.chunks.len();
+            shared.mark_chunks(&mut m, start_byte, written, effective_total);
+            let added = m.chunks.len().saturating_sub(before);
+            let marked = dir_chunks_bytes(&m);
+            shared.live_bytes.store(marked, Ordering::Relaxed);
+            let reached_eof =
+                effective_total > 0 && start_byte.saturating_add(written) >= effective_total;
+            let partial_in_cur = if reached_eof { 0 } else { written % CHUNK_SIZE };
+            let cur_chunk = start_byte.saturating_add(written) / CHUNK_SIZE;
+            shared.record_partial_chunk(cur_chunk, partial_in_cur, &m.chunks);
+            shared.update_completed(&mut m);
+            completed_now = m.completed;
+            added
+        };
+        drop(write_guard);
+
+        if added_now > 0 || completed_now {
+            chunks_added += added_now;
+            shared.cv.notify_all();
+            if last_status_at.elapsed() >= Duration::from_millis(250) {
+                last_status_at = std::time::Instant::now();
+                shared.update_buffered_status();
+            }
+        }
+        if allowed < n {
+            break;
+        }
+    }
+
+    shared.update_buffered_status();
+    shared.cv.notify_all();
+
+    Ok(RangeStreamStats {
+        written,
+        chunks_added,
+        completed_now,
+        preempted,
+    })
+}
+
+/// Membuka Range dan mengalirkannya ke cache dengan retry terbatas (hingga 3 kali)
+/// bila terjadi error baca body sebelum satu pun chunk penuh selesai.
+fn fetch_and_stream_range(
+    client: &Client,
+    shared: &Arc<Shared>,
+    start_byte: u64,
+    end_inclusive: u64,
+    is_demand: bool,
+    mark_range_supported: bool,
+) -> Result<RangeFetchResult> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..3u64 {
+        if shared.stop.load(Ordering::SeqCst) {
+            return Ok(RangeFetchResult::Streamed(RangeStreamStats {
+                written: 0,
+                chunks_added: 0,
+                completed_now: false,
+                preempted: true,
+            }));
+        }
+        match open_range_response(
+            client,
+            &shared.url,
+            shared.auth_header.as_deref(),
+            start_byte,
+            end_inclusive,
+        )? {
+            FetchOutcome::Range { mut resp, total } => {
+                match stream_range_into_cache(
+                    shared,
+                    &mut resp,
+                    start_byte,
+                    end_inclusive,
+                    total,
+                    is_demand,
+                    mark_range_supported,
+                ) {
+                    Ok(stats) => return Ok(RangeFetchResult::Streamed(stats)),
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt < 2 {
+                            thread::sleep(Duration::from_millis(300 * (attempt + 1)));
+                        }
+                    }
+                }
+            }
+            FetchOutcome::Empty { total } => return Ok(RangeFetchResult::Empty { total }),
+            FetchOutcome::Full {
+                resp,
+                content_length,
+            } => {
+                return Ok(RangeFetchResult::Full {
+                    resp,
+                    content_length,
+                })
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("gagal mengalirkan range stream")))
+}
+
+enum RangeFetchResult {
+    Streamed(RangeStreamStats),
+    Empty { total: u64 },
+    Full { resp: Response, content_length: Option<u64> },
 }
 
 fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
@@ -839,17 +1114,15 @@ fn spawn_worker(shared: Arc<Shared>, initial_seq: Option<Response>) {
 }
 
 fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(60))
-        .user_agent(crate::client::default_user_agent())
-        .build()
-        .context("http client cache stream")?;
+    let client = stream_http_client()?;
 
     if let Some(resp) = initial_seq {
         return sequential_fill(shared, resp);
     }
 
     let worker_batch_chunks = url_worker_max_chunks(&shared.url);
+    let mut last_persist_at = std::time::Instant::now();
+    let mut chunks_since_persist: usize = 0;
 
     loop {
         if shared.stop.load(Ordering::SeqCst) {
@@ -872,33 +1145,30 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
 
         match supports_range {
             None => {
-                // Probe awal: minta 512 KiB pertama dengan Range.
-                match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), 0, INITIAL_FETCH_BYTES - 1)? {
-                    FetchOutcome::Range { bytes, total } => {
-                        let write_guard = acquire_write_budget(shared, bytes.len() as u64);
-                        if !bytes.is_empty() {
-                            write_at(shared, 0, &bytes)?;
+                // Probe awal: minta 1 MiB pertama (dibatasi max_cache_bytes) secara streaming per chunk.
+                let probe_bytes = INITIAL_FETCH_BYTES
+                    .min(current_max_bytes(shared))
+                    .max(CHUNK_SIZE);
+                match fetch_and_stream_range(client, shared, 0, probe_bytes - 1, true, true)? {
+                    RangeFetchResult::Streamed(_stats) => {
+                        shared.persist_meta();
+                        last_persist_at = std::time::Instant::now();
+                        chunks_since_persist = 0;
+                    }
+                    RangeFetchResult::Empty { total } => {
+                        if let Ok(mut m) = shared.meta.lock() {
+                            m.supports_range = Some(true);
+                            if total > 0 {
+                                m.total_bytes = total;
+                            }
+                            shared.update_completed(&mut m);
+                            shared.status.range_supported.store(true, Ordering::Relaxed);
                         }
-                        let mut m = match shared.meta.lock() {
-                            Ok(g) => g,
-                            Err(_) => return Ok(()),
-                        };
-                        m.supports_range = Some(true);
-                        if total > 0 {
-                            m.total_bytes = total;
-                        }
-                        let effective_total = m.total_bytes;
-                        shared.mark_chunks(&mut m, 0, bytes.len() as u64, effective_total);
-                        shared.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
-                        shared.update_completed(&mut m);
-                        shared.status.range_supported.store(true, Ordering::Relaxed);
-                        drop(m);
-                        drop(write_guard);
                         shared.persist_meta();
                         shared.update_buffered_status();
                         shared.cv.notify_all();
                     }
-                    FetchOutcome::Full { resp, content_length } => {
+                    RangeFetchResult::Full { resp, content_length } => {
                         {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -910,6 +1180,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             }
                             m.chunks.clear();
                             shared.live_bytes.store(0, Ordering::Relaxed);
+                            shared.clear_partial_chunks();
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -971,10 +1242,12 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         u64::MAX
                     };
                     let mut start: Option<u64> = None;
+                    let mut from_priority = false;
                     if priority >= 0 {
                         let p = priority as u64;
                         if p < total_chunks && !m.chunks.contains(&p) {
                             start = Some(p);
+                            from_priority = true;
                         }
                     }
                     if start.is_none() {
@@ -983,7 +1256,18 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             c += 1;
                         }
                         if c < window_end && c < total_chunks {
-                            start = Some(c);
+                            // Hysteresis untuk prefetch latar Hi-Res: hindari menembak request
+                            // 256 KiB satu per satu saat buffer di depan masih lega; tunggu
+                            // sampai celah mencapai minimal batch agar request lebih besar & efisien.
+                            let buffered_ahead = c.saturating_sub(read_chunk);
+                            let missing_in_window = window_end.saturating_sub(c);
+                            let min_refill = (prefetch / 4).clamp(1, 8);
+                            let hits_eof = window_end >= total_chunks;
+                            if buffered_ahead >= 2 && missing_in_window < min_refill && !hits_eof {
+                                start = None;
+                            } else {
+                                start = Some(c);
+                            }
                         }
                     }
                     match start {
@@ -1018,13 +1302,13 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                                 shared.update_completed(&mut m);
                                 None
                             } else {
-                                Some((start_byte, end_byte - 1))
+                                Some((start_byte, end_byte - 1, from_priority))
                             }
                         }
                     }
                 };
 
-                let Some((start_byte, end_inclusive)) = chosen else {
+                let Some((start_byte, end_inclusive, from_priority)) = chosen else {
                     shared.update_buffered_status();
                     let guard = match shared.meta.lock() {
                         Ok(g) => g,
@@ -1038,8 +1322,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                 };
 
                 let start_chunk = start_byte / CHUNK_SIZE;
-                let is_start_demand = (priority >= 0 && start_chunk == priority as u64)
-                    || start_chunk <= read_chunk.saturating_add(1);
+                let is_start_demand = from_priority || start_chunk <= read_chunk.saturating_add(1);
                 let mut end_inclusive = end_inclusive;
                 let batch_bytes = end_inclusive.saturating_sub(start_byte).saturating_add(1);
                 let (fits, free_bytes) = enforce_limit_with_reserve(
@@ -1078,61 +1361,45 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     }
                 }
 
-                match fetch_range(&client, &shared.url, shared.auth_header.as_deref(), start_byte, end_inclusive)? {
-                    FetchOutcome::Range { bytes, total } => {
-                        let write_guard = acquire_write_budget(shared, bytes.len() as u64);
-                        let write_len = if write_guard.fits {
-                            bytes.len()
-                        } else if is_start_demand {
-                            let max_allowed = CHUNK_SIZE
-                                .max((write_guard.free_bytes_before / CHUNK_SIZE) * CHUNK_SIZE);
-                            bytes.len().min(max_allowed as usize)
-                        } else {
-                            let max_allowed =
-                                (write_guard.free_bytes_before / CHUNK_SIZE) * CHUNK_SIZE;
-                            bytes.len().min(max_allowed as usize)
-                        };
-                        if write_len == 0 && !bytes.is_empty() {
-                            drop(write_guard);
-                            shared.update_buffered_status();
-                            let guard = match shared.meta.lock() {
-                                Ok(g) => g,
-                                Err(_) => return Ok(()),
-                            };
-                            let _ = shared
-                                .cv
-                                .wait_timeout(guard, Duration::from_millis(250))
-                                .map_err(|_| anyhow!("lock meta cache poisoned"))?;
-                            continue;
+                match fetch_and_stream_range(
+                    client,
+                    shared,
+                    start_byte,
+                    end_inclusive,
+                    is_start_demand,
+                    false,
+                )? {
+                    RangeFetchResult::Streamed(stats) => {
+                        chunks_since_persist += stats.chunks_added;
+                        if stats.completed_now
+                            || chunks_since_persist >= META_PERSIST_CHUNK_BATCH
+                            || last_persist_at.elapsed() >= META_PERSIST_INTERVAL
+                        {
+                            shared.persist_meta();
+                            last_persist_at = std::time::Instant::now();
+                            chunks_since_persist = 0;
                         }
-                        if write_len > 0 {
-                            write_at(shared, start_byte, &bytes[..write_len])?;
-                        }
-                        let mut m = match shared.meta.lock() {
-                            Ok(g) => g,
-                            Err(_) => return Ok(()),
-                        };
-                        if total > 0 && m.total_bytes == 0 {
-                            m.total_bytes = total;
-                        }
-                        let effective_total = if total > 0 { total } else { m.total_bytes };
-                        let before = m.chunks.len();
-                        shared.mark_chunks(&mut m, start_byte, write_len as u64, effective_total);
-                        shared.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
-                        let progressed = m.chunks.len() > before;
-                        shared.update_completed(&mut m);
-                        let completed_now = m.completed;
-                        drop(m);
-                        drop(write_guard);
-                        shared.persist_meta();
-                        shared.update_buffered_status();
-                        shared.cv.notify_all();
-                        if write_len == 0 || (!progressed && !completed_now) {
+                        if !stats.preempted
+                            && (stats.written == 0
+                                || (stats.chunks_added == 0 && !stats.completed_now))
+                        {
                             // Hindari loop rapat bila server tidak memajukan data.
                             thread::sleep(Duration::from_millis(200));
                         }
                     }
-                    FetchOutcome::Full { resp, content_length } => {
+                    RangeFetchResult::Empty { total } => {
+                        if let Ok(mut m) = shared.meta.lock() {
+                            if total > 0 && m.total_bytes == 0 {
+                                m.total_bytes = total;
+                            }
+                            shared.update_completed(&mut m);
+                        }
+                        shared.persist_meta();
+                        shared.update_buffered_status();
+                        shared.cv.notify_all();
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    RangeFetchResult::Full { resp, content_length } => {
                         {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -1144,6 +1411,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             }
                             m.chunks.clear();
                             shared.live_bytes.store(0, Ordering::Relaxed);
+                            shared.clear_partial_chunks();
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -1234,6 +1502,7 @@ fn create_shared(
         live_bytes: AtomicU64::new(init_live_bytes),
         reserved_bytes: AtomicU64::new(0),
         uncommitted_bytes: AtomicU64::new(0),
+        partial_chunks: Mutex::new(HashMap::new()),
         status,
     });
 
@@ -1976,7 +2245,7 @@ mod tests {
     fn prefetch_window_computation_respects_bounds() {
         assert_eq!(prefetch_chunks_for(6, 150_000), 4); // 900 KB → 4 chunk
         assert_eq!(prefetch_chunks_for(2, 10_000), 2); // minimum 2 chunk
-        assert_eq!(prefetch_chunks_for(30, 3_000_000), 64); // dibatasi 64 chunk
+        assert_eq!(prefetch_chunks_for(30, 3_000_000), 96); // dibatasi 96 chunk (24 MiB)
         assert_eq!(prefetch_chunks_for(1, 150_000), 2); // clamp durasi minimum 2 detik
     }
 
@@ -2223,6 +2492,7 @@ mod tests {
             live_bytes: AtomicU64::new(256 * 1024),
             reserved_bytes: AtomicU64::new(0),
             uncommitted_bytes: AtomicU64::new(192 * 1024),
+            partial_chunks: Mutex::new(HashMap::new()),
             status: Arc::new(StreamCacheStatus::default()),
         });
         {
@@ -2406,6 +2676,190 @@ mod tests {
                 "non-Worker stream exceeded 1 MiB batch window: {r}"
             );
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn streaming_range_wakes_reader_before_full_batch_finishes() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let payload = test_payload(1024 * 1024); // 1 MiB
+        let payload_srv = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                                break;
+                            }
+                        }
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload_srv.len() - 1,
+                            payload_srv.len(),
+                            payload_srv.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        // Kirim chunk pertama 256 KiB segera, lalu tunda sisa 768 KiB 700 ms.
+                        let _ = stream.write_all(&payload_srv[..CHUNK_SIZE as usize]);
+                        let _ = stream.flush();
+                        thread::sleep(Duration::from_millis(700));
+                        let _ = stream.write_all(&payload_srv[CHUNK_SIZE as usize..]);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base = temp_dir("progressive-wakeup");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-prog".into(),
+            prefetch_secs: 6,
+            max_cache_mb: 64,
+        };
+        let url = format!("http://{addr}/hires-progressive.flac");
+        let started = std::time::Instant::now();
+        let mut src =
+            open_cached_source(&url, &cfg, Some(900_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let first_chunk = read_n(&mut src, CHUNK_SIZE as usize);
+        let elapsed = started.elapsed();
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+
+        assert_eq!(first_chunk, payload[..CHUNK_SIZE as usize]);
+        assert!(
+            elapsed < Duration::from_millis(550),
+            "reader harus bangun saat chunk pertama tiba tanpa menunggu sisa 700ms (elapsed={elapsed:?})"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hires_prefetch_coalesces_batches_instead_of_single_chunk_requests() {
+        let payload = test_payload(6 * 1024 * 1024); // 6 MiB = 24 chunk
+        let server = start_test_server(payload.clone(), true);
+        let base = temp_dir("hires-coalesce");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-hires".into(),
+            prefetch_secs: 10,
+            max_cache_mb: 64,
+        };
+        let mut src = open_cached_source(
+            &server.url,
+            &cfg,
+            Some(900_000),
+            Arc::new(StreamCacheStatus::default()),
+        )
+        .unwrap();
+        let all = read_n(&mut src, payload.len());
+        drop(src);
+        let reqs = server.requests.load(Ordering::SeqCst);
+        assert_eq!(all, payload);
+        assert!(
+            reqs <= 6,
+            "stream Hi-Res 6 MiB tidak boleh dipecah ke banyak request 256 KiB (got {reqs} requests)"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn range_body_error_before_first_chunk_retries_and_succeeds() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let payload = test_payload(512 * 1024); // 512 KiB
+        let payload_srv = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                                break;
+                            }
+                        }
+                        let hit = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload_srv.len() - 1,
+                            payload_srv.len(),
+                            payload_srv.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        if hit == 1 {
+                            // Putuskan koneksi sebelum 256 KiB pertama lengkap (memicu body read error/EOF).
+                            let _ = stream.write_all(&payload_srv[..64 * 1024]);
+                            let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        } else {
+                            let _ = stream.write_all(&payload_srv);
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base = temp_dir("body-retry");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-retry".into(),
+            prefetch_secs: 6,
+            max_cache_mb: 64,
+        };
+        let url = format!("http://{addr}/retry.flac");
+        let mut src =
+            open_cached_source(&url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let got = read_n(&mut src, payload.len());
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+
+        assert_eq!(got, payload);
+        assert!(hits.load(Ordering::SeqCst) >= 2, "harus retry setelah body terputus awal");
         let _ = fs::remove_dir_all(&base);
     }
 }

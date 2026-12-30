@@ -288,6 +288,7 @@ struct PreloadedDecoder {
     duration_ms: u64,
     codec_label: String,
     rg_info: ReplayGainInfo,
+    is_remote_stream: bool,
 }
 
 impl SharedState {
@@ -352,7 +353,7 @@ impl SharedState {
             preload_gen: AtomicU64::new(0),
             gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
-            stream_cache_prefetch_secs: AtomicU32::new(6),
+            stream_cache_prefetch_secs: AtomicU32::new(10),
             stream_cache_max_mb: AtomicU32::new(512),
             stream_cache_enabled: AtomicBool::new(true),
             stream_cache_account: Mutex::new("local".to_string()),
@@ -1189,6 +1190,7 @@ struct ActiveDecoder {
     crossfade_done_frames: u64,
     crossfade_next_src_frames: u64,
     equalizer: TenBandEqualizer,
+    is_remote_stream: bool,
     shared: Arc<SharedState>,
     pcm: Arc<(Mutex<PcmQueue>, Condvar)>,
     paused: Arc<AtomicBool>,
@@ -1426,8 +1428,10 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
             }
             paused_since = None;
 
-            // Jaga buffer PCM sesuai setelan buffer_ms (minimum 120 ms agar tidak underrun).
-            let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(120) as usize;
+            // Untuk stream HTTP gunakan buffer PCM software minimal 750 ms agar tahan jitter
+            // Hi-Res, sementara file lokal tetap 120 ms agar perubahan EQ/channel tetap responsif.
+            let min_pcm_ms = if dec.is_remote_stream { 750 } else { 120 };
+            let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(min_pcm_ms) as usize;
             let target_samples = (dec.dst_rate as usize * dec.dst_channels * buf_ms) / 1000;
             let (need_more, fill_pct, frames_now) = {
                 let (lock, _) = &*dec.pcm;
@@ -1623,6 +1627,7 @@ fn open_preloaded_decoder(
     input: AudioInput,
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<PreloadedDecoder> {
+    let is_remote_stream = matches!(input, AudioInput::HttpUrl { .. });
     let (source, ext_hint): (Box<dyn MediaSource>, String) = match input {
         AudioInput::LocalFile { path, codec_hint } => {
             let file = File::open(&path)?;
@@ -1749,6 +1754,7 @@ fn open_preloaded_decoder(
         duration_ms,
         codec_label,
         rg_info,
+        is_remote_stream,
     })
 }
 
@@ -1774,6 +1780,7 @@ fn promote_preloaded_same_rate(
     dec.track_id = pre.track_id;
     dec.src_bit_depth = pre.src_bit_depth;
     dec.duration_ms = pre.duration_ms;
+    dec.is_remote_stream = pre.is_remote_stream;
     dec.decoded_src_frames = next_src_frames_consumed;
     dec.equalizer.reset_states();
     let dst_frames = (next_src_frames_consumed * dec.dst_rate as u64) / pre.src_rate.max(1) as u64;
@@ -1840,6 +1847,7 @@ fn start_playback_from_preloaded(
         duration_ms,
         codec_label,
         rg_info,
+        is_remote_stream,
     } = pre;
 
     if let Ok(mut guard) = shared.replay_gain_info.lock() {
@@ -1906,6 +1914,7 @@ fn start_playback_from_preloaded(
         crossfade_done_frames: 0,
         crossfade_next_src_frames: 0,
         equalizer: TenBandEqualizer::new(),
+        is_remote_stream,
         shared: shared.clone(),
         pcm,
         paused,
