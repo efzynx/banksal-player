@@ -308,6 +308,7 @@ struct Shared {
     live_bytes: AtomicU64,
     reserved_bytes: AtomicU64,
     uncommitted_bytes: AtomicU64,
+    partial_chunks: Mutex<HashMap<u64, u64>>,
     status: Arc<StreamCacheStatus>,
 }
 
@@ -400,6 +401,31 @@ impl Shared {
                 meta.chunks.insert(c);
             }
         }
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            partials.retain(|c, _| !meta.chunks.contains(c));
+        }
+    }
+
+    fn record_partial_chunk(&self, chunk: u64, bytes_in_chunk: u64, completed_chunks: &BTreeSet<u64>) {
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            if bytes_in_chunk == 0 || completed_chunks.contains(&chunk) {
+                partials.remove(&chunk);
+            } else {
+                let entry = partials.entry(chunk).or_insert(0);
+                if bytes_in_chunk > *entry {
+                    *entry = bytes_in_chunk;
+                }
+            }
+            let sum: u64 = partials.values().copied().sum();
+            self.uncommitted_bytes.store(sum, Ordering::Relaxed);
+        }
+    }
+
+    fn clear_partial_chunks(&self) {
+        if let Ok(mut partials) = self.partial_chunks.lock() {
+            partials.clear();
+        }
+        self.uncommitted_bytes.store(0, Ordering::Relaxed);
     }
 
     fn update_completed(&self, meta: &mut CacheMeta) {
@@ -717,6 +743,7 @@ fn stream_range_into_cache(
     shared: &Arc<Shared>,
     resp: &mut Response,
     start_byte: u64,
+    end_inclusive: u64,
     total_hint: u64,
     is_demand: bool,
     mark_range_supported: bool,
@@ -727,6 +754,8 @@ fn stream_range_into_cache(
     let mut preempted = false;
     let mut buf = [0u8; 64 * 1024];
     let mut last_status_at = std::time::Instant::now();
+    let start_chunk = start_byte / CHUNK_SIZE;
+    let batch_end_chunk = end_inclusive / CHUNK_SIZE;
 
     if mark_range_supported {
         if let Ok(mut m) = shared.meta.lock() {
@@ -742,15 +771,47 @@ fn stream_range_into_cache(
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
-        if !is_demand && !mark_range_supported && shared.priority_chunk.load(Ordering::Relaxed) >= 0 {
-            preempted = true;
-            break;
+        // Preempt only when a priority chunk is OUTSIDE this batch [start_chunk, batch_end_chunk]
+        // and not already cached. If the reader caught up to a chunk inside this batch (or just
+        // finished it), keep streaming on the existing connection without discarding progress.
+        if !mark_range_supported {
+            let p = shared.priority_chunk.load(Ordering::Relaxed);
+            if p >= 0 {
+                let pu = p as u64;
+                if pu < start_chunk || pu > batch_end_chunk {
+                    let already_cached = shared
+                        .meta
+                        .lock()
+                        .map(|m| m.chunks.contains(&pu))
+                        .unwrap_or(false);
+                    if already_cached {
+                        let _ = shared.priority_chunk.compare_exchange(
+                            p,
+                            -1,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        );
+                    } else {
+                        preempted = true;
+                        break;
+                    }
+                } else {
+                    let current_write_chunk = start_byte.saturating_add(written) / CHUNK_SIZE;
+                    if pu < current_write_chunk {
+                        let _ = shared.priority_chunk.compare_exchange(
+                            p,
+                            -1,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        );
+                    }
+                }
+            }
         }
         let n = match resp.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
-                shared.uncommitted_bytes.store(0, Ordering::Relaxed);
                 if chunks_added > 0 {
                     // Chunk penuh yang sudah masuk tetap dipakai; loop utama akan
                     // melanjutkan dari chunk berikutnya tanpa memutus pemutaran.
@@ -779,7 +840,6 @@ fn stream_range_into_cache(
         let offset = start_byte.saturating_add(written);
         if let Err(e) = write_at(shared, offset, &buf[..allowed]) {
             drop(write_guard);
-            shared.uncommitted_bytes.store(0, Ordering::Relaxed);
             return Err(e);
         }
         written = written.saturating_add(allowed as u64);
@@ -789,7 +849,6 @@ fn stream_range_into_cache(
                 Ok(g) => g,
                 Err(_) => {
                     drop(write_guard);
-                    shared.uncommitted_bytes.store(0, Ordering::Relaxed);
                     return Err(anyhow!("lock meta cache poisoned"));
                 }
             };
@@ -804,8 +863,9 @@ fn stream_range_into_cache(
             shared.live_bytes.store(marked, Ordering::Relaxed);
             let reached_eof =
                 effective_total > 0 && start_byte.saturating_add(written) >= effective_total;
-            let uncommitted = if reached_eof { 0 } else { written % CHUNK_SIZE };
-            shared.uncommitted_bytes.store(uncommitted, Ordering::Relaxed);
+            let partial_in_cur = if reached_eof { 0 } else { written % CHUNK_SIZE };
+            let cur_chunk = start_byte.saturating_add(written) / CHUNK_SIZE;
+            shared.record_partial_chunk(cur_chunk, partial_in_cur, &m.chunks);
             shared.update_completed(&mut m);
             completed_now = m.completed;
             added
@@ -825,7 +885,6 @@ fn stream_range_into_cache(
         }
     }
 
-    shared.uncommitted_bytes.store(0, Ordering::Relaxed);
     shared.update_buffered_status();
     shared.cv.notify_all();
 
@@ -835,6 +894,73 @@ fn stream_range_into_cache(
         completed_now,
         preempted,
     })
+}
+
+/// Membuka Range dan mengalirkannya ke cache dengan retry terbatas (hingga 3 kali)
+/// bila terjadi error baca body sebelum satu pun chunk penuh selesai.
+fn fetch_and_stream_range(
+    client: &Client,
+    shared: &Arc<Shared>,
+    start_byte: u64,
+    end_inclusive: u64,
+    is_demand: bool,
+    mark_range_supported: bool,
+) -> Result<RangeFetchResult> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..3u64 {
+        if shared.stop.load(Ordering::SeqCst) {
+            return Ok(RangeFetchResult::Streamed(RangeStreamStats {
+                written: 0,
+                chunks_added: 0,
+                completed_now: false,
+                preempted: true,
+            }));
+        }
+        match open_range_response(
+            client,
+            &shared.url,
+            shared.auth_header.as_deref(),
+            start_byte,
+            end_inclusive,
+        )? {
+            FetchOutcome::Range { mut resp, total } => {
+                match stream_range_into_cache(
+                    shared,
+                    &mut resp,
+                    start_byte,
+                    end_inclusive,
+                    total,
+                    is_demand,
+                    mark_range_supported,
+                ) {
+                    Ok(stats) => return Ok(RangeFetchResult::Streamed(stats)),
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt < 2 {
+                            thread::sleep(Duration::from_millis(300 * (attempt + 1)));
+                        }
+                    }
+                }
+            }
+            FetchOutcome::Empty { total } => return Ok(RangeFetchResult::Empty { total }),
+            FetchOutcome::Full {
+                resp,
+                content_length,
+            } => {
+                return Ok(RangeFetchResult::Full {
+                    resp,
+                    content_length,
+                })
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("gagal mengalirkan range stream")))
+}
+
+enum RangeFetchResult {
+    Streamed(RangeStreamStats),
+    Empty { total: u64 },
+    Full { resp: Response, content_length: Option<u64> },
 }
 
 fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
@@ -1023,21 +1149,13 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                 let probe_bytes = INITIAL_FETCH_BYTES
                     .min(current_max_bytes(shared))
                     .max(CHUNK_SIZE);
-                match open_range_response(
-                    client,
-                    &shared.url,
-                    shared.auth_header.as_deref(),
-                    0,
-                    probe_bytes - 1,
-                )? {
-                    FetchOutcome::Range { mut resp, total } => {
-                        let _stats =
-                            stream_range_into_cache(shared, &mut resp, 0, total, true, true)?;
+                match fetch_and_stream_range(client, shared, 0, probe_bytes - 1, true, true)? {
+                    RangeFetchResult::Streamed(_stats) => {
                         shared.persist_meta();
                         last_persist_at = std::time::Instant::now();
                         chunks_since_persist = 0;
                     }
-                    FetchOutcome::Empty { total } => {
+                    RangeFetchResult::Empty { total } => {
                         if let Ok(mut m) = shared.meta.lock() {
                             m.supports_range = Some(true);
                             if total > 0 {
@@ -1050,7 +1168,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         shared.update_buffered_status();
                         shared.cv.notify_all();
                     }
-                    FetchOutcome::Full { resp, content_length } => {
+                    RangeFetchResult::Full { resp, content_length } => {
                         {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -1062,6 +1180,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             }
                             m.chunks.clear();
                             shared.live_bytes.store(0, Ordering::Relaxed);
+                            shared.clear_partial_chunks();
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -1242,22 +1361,15 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                     }
                 }
 
-                match open_range_response(
+                match fetch_and_stream_range(
                     client,
-                    &shared.url,
-                    shared.auth_header.as_deref(),
+                    shared,
                     start_byte,
                     end_inclusive,
+                    is_start_demand,
+                    false,
                 )? {
-                    FetchOutcome::Range { mut resp, total } => {
-                        let stats = stream_range_into_cache(
-                            shared,
-                            &mut resp,
-                            start_byte,
-                            total,
-                            is_start_demand,
-                            false,
-                        )?;
+                    RangeFetchResult::Streamed(stats) => {
                         chunks_since_persist += stats.chunks_added;
                         if stats.completed_now
                             || chunks_since_persist >= META_PERSIST_CHUNK_BATCH
@@ -1275,7 +1387,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             thread::sleep(Duration::from_millis(200));
                         }
                     }
-                    FetchOutcome::Empty { total } => {
+                    RangeFetchResult::Empty { total } => {
                         if let Ok(mut m) = shared.meta.lock() {
                             if total > 0 && m.total_bytes == 0 {
                                 m.total_bytes = total;
@@ -1287,7 +1399,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                         shared.cv.notify_all();
                         thread::sleep(Duration::from_millis(200));
                     }
-                    FetchOutcome::Full { resp, content_length } => {
+                    RangeFetchResult::Full { resp, content_length } => {
                         {
                             let mut m = match shared.meta.lock() {
                                 Ok(g) => g,
@@ -1299,6 +1411,7 @@ fn run_worker(shared: &Arc<Shared>, initial_seq: Option<Response>) -> Result<()>
                             }
                             m.chunks.clear();
                             shared.live_bytes.store(0, Ordering::Relaxed);
+                            shared.clear_partial_chunks();
                             shared.status.range_supported.store(false, Ordering::Relaxed);
                         }
                         if let Ok(mut w) = shared.writer.lock() {
@@ -1389,6 +1502,7 @@ fn create_shared(
         live_bytes: AtomicU64::new(init_live_bytes),
         reserved_bytes: AtomicU64::new(0),
         uncommitted_bytes: AtomicU64::new(0),
+        partial_chunks: Mutex::new(HashMap::new()),
         status,
     });
 
@@ -2378,6 +2492,7 @@ mod tests {
             live_bytes: AtomicU64::new(256 * 1024),
             reserved_bytes: AtomicU64::new(0),
             uncommitted_bytes: AtomicU64::new(192 * 1024),
+            partial_chunks: Mutex::new(HashMap::new()),
             status: Arc::new(StreamCacheStatus::default()),
         });
         {
@@ -2667,6 +2782,84 @@ mod tests {
             reqs <= 6,
             "stream Hi-Res 6 MiB tidak boleh dipecah ke banyak request 256 KiB (got {reqs} requests)"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn range_body_error_before_first_chunk_retries_and_succeeds() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let payload = test_payload(512 * 1024); // 512 KiB
+        let payload_srv = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                                break;
+                            }
+                        }
+                        let hit = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload_srv.len() - 1,
+                            payload_srv.len(),
+                            payload_srv.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        if hit == 1 {
+                            // Putuskan koneksi sebelum 256 KiB pertama lengkap (memicu body read error/EOF).
+                            let _ = stream.write_all(&payload_srv[..64 * 1024]);
+                            let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        } else {
+                            let _ = stream.write_all(&payload_srv);
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base = temp_dir("body-retry");
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: "akun-retry".into(),
+            prefetch_secs: 6,
+            max_cache_mb: 64,
+        };
+        let url = format!("http://{addr}/retry.flac");
+        let mut src =
+            open_cached_source(&url, &cfg, Some(150_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let got = read_n(&mut src, payload.len());
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+
+        assert_eq!(got, payload);
+        assert!(hits.load(Ordering::SeqCst) >= 2, "harus retry setelah body terputus awal");
         let _ = fs::remove_dir_all(&base);
     }
 }
