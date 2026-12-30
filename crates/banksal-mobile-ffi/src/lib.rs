@@ -524,24 +524,11 @@ fn unsupported_codec_reason(track: &PlayerTrack) -> Option<&'static str> {
 }
 
 /// Estimasi byte/detik track untuk jendela prefetch cache streaming.
-fn estimate_track_bytes_per_sec(track: &PlayerTrack) -> Option<u64> {
-    if track.size_bytes > 0 && track.duration_ms > 0 {
-        return Some(((track.size_bytes as u64) * 1000 / (track.duration_ms as u64)).max(1));
-    }
-    let codec = track.codec.trim().to_ascii_lowercase();
-    let lossless = codec.is_empty()
-        || matches!(
-            codec.as_str(),
-            "flac" | "alac" | "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm"
-        );
-    if !lossless {
-        return Some(32_000);
-    }
-    let rate = track.sample_rate.max(44_100) as u64;
-    let bits = track.bit_depth.max(16) as u64;
-    let ch = track.channels.max(1) as u64;
-    let uncompressed = rate.saturating_mul(bits).saturating_mul(ch) / 8;
-    Some((uncompressed * 60 / 100).max(1))
+fn estimate_track_bytes_per_sec(
+    track: &PlayerTrack,
+    stream: Option<&banksal_core::models::StreamResponse>,
+) -> Option<u64> {
+    Some(track.estimated_bytes_per_sec(stream))
 }
 
 /// Key stabil untuk progres per track (id track, atau judul|artis untuk track tanpa id).
@@ -907,13 +894,14 @@ fn preload_track_for_gapless(core: &Arc<MobileCore>, track: &PlayerTrack, expect
     };
     let tid = track.id.clone();
     let codec = track.codec.clone();
-    let expected_bps = estimate_track_bytes_per_sec(track);
+    let track_for_bps = track.clone();
     let core_c = core.clone();
     core.rt.spawn(async move {
         if let Ok(stream) = cli.track_stream(&tid).await {
             if core_c.playback.lock().unwrap().generation == expected_gen {
                 let url = cli.resolve_asset_url(&stream.url);
                 let auth_header = cli.stream_auth_header(&stream);
+                let expected_bps = estimate_track_bytes_per_sec(&track_for_bps, Some(&stream));
                 core_c.audio.preload_next(AudioInput::HttpUrl {
                     url,
                     codec_hint: codec,
@@ -1000,7 +988,7 @@ fn start_track_on_engine(
     let tid = track.id.clone();
     let codec = track.codec.clone();
     let dur = track.duration_ms;
-    let expected_bps = estimate_track_bytes_per_sec(track);
+    let track_for_bps = track.clone();
     let core_clone = core.clone();
 
     let cli_stream = cli.clone();
@@ -1015,6 +1003,7 @@ fn start_track_on_engine(
                 }
                 let url = cli_stream.resolve_asset_url(&stream.url);
                 let auth_header = cli_stream.stream_auth_header(&stream);
+                let expected_bps = estimate_track_bytes_per_sec(&track_for_bps, Some(&stream));
                 core_clone.audio.play_at(
                     AudioInput::HttpUrl {
                         url,

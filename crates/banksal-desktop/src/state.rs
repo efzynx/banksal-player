@@ -10039,11 +10039,7 @@ async fn resolve_audio_input(
             .map_err(|e| (e.user_message(true), e.is_session_expired()))?;
         let url = cli.resolve_asset_url(&stream.url);
         let auth_header = cli.stream_auth_header(&stream);
-        let bps = if trk.size_bytes > 0 && trk.duration_ms > 1000 {
-            Some(((trk.size_bytes as u64) * 1000) / (trk.duration_ms as u64))
-        } else {
-            None
-        };
+        let bps = Some(trk.estimated_bytes_per_sec(Some(&stream)));
         return Ok(AudioInput::HttpUrl {
             url,
             codec_hint,

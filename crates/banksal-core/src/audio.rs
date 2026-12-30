@@ -352,7 +352,7 @@ impl SharedState {
             preload_gen: AtomicU64::new(0),
             gapless_transitions: AtomicU64::new(0),
             temp_dir: Mutex::new(std::env::temp_dir()),
-            stream_cache_prefetch_secs: AtomicU32::new(6),
+            stream_cache_prefetch_secs: AtomicU32::new(10),
             stream_cache_max_mb: AtomicU32::new(512),
             stream_cache_enabled: AtomicBool::new(true),
             stream_cache_account: Mutex::new("local".to_string()),
@@ -1426,8 +1426,9 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
             }
             paused_since = None;
 
-            // Jaga buffer PCM sesuai setelan buffer_ms (minimum 120 ms agar tidak underrun).
-            let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(120) as usize;
+            // Pisahkan buffer PCM software (minimal 750 ms untuk meredam jitter jaringan Hi-Res)
+            // dari buffer hardware DAC (`buffer_ms`, default 64 ms) agar tidak mudah underrun.
+            let buf_ms = shared.buffer_ms.load(Ordering::Relaxed).max(750) as usize;
             let target_samples = (dec.dst_rate as usize * dec.dst_channels * buf_ms) / 1000;
             let (need_more, fill_pct, frames_now) = {
                 let (lock, _) = &*dec.pcm;
