@@ -808,6 +808,7 @@ impl BanksalApp {
         };
         let settings = store.load_settings().unwrap_or_default();
         banksal_core::client::set_default_client_source("desktop");
+        let _ = banksal_core::diag_log::init_default();
         crate::components::set_reduce_motion(settings.reduce_motion);
         banksal_core::client::set_default_accept_language(
             if language_is_english(&settings.language) {
@@ -2802,8 +2803,13 @@ impl BanksalApp {
         self.lyrics_source.clear();
         self.lyric_offset_ms = self.store.get_lyric_offset_ms(&track.id).unwrap_or(0);
         self.smooth_pos_ms = explicit_start_ms as f64;
-        self.audio.mark_loading();
         self.audio.clear_next();
+        self.audio.mark_loading();
+        self.snap.status = PlaybackStatus::Loading;
+        self.snap.position_ms = explicit_start_ms;
+        self.snap.duration_ms = track.duration_ms.max(0) as u64;
+        self.snap.buffer_fill_pct = 0;
+        self.snap.stream_buffered_ahead_ms = 0;
         self.persist_playback_session();
 
         let next_trk = self.resolve_upcoming_track();
