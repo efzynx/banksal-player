@@ -3270,13 +3270,7 @@ impl BanksalApp {
             return;
         }
         let dur = self.effective_duration_ms();
-        if dur == 0 {
-            return;
-        }
-        let remaining = dur.saturating_sub(self.snap.position_ms);
-        // Tunda preload gapless hingga sisa <= 30 detik (atau segera untuk track pendek <= 35 detik)
-        // agar startup lagu aktif tidak berebut bandwidth dengan lagu berikutnya.
-        if dur <= 35_000 || remaining <= 30_000 {
+        if should_trigger_gapless_preload(dur, self.snap.position_ms) {
             self.preloaded_for_gen = Some(cur_gen);
             self.spawn_gapless_preload(cur_gen);
         }
@@ -7356,11 +7350,14 @@ impl BanksalApp {
             dirty = true;
         }
 
-        // Transisi gapless & preload lagu berikutnya saat sisa <= 30 detik
+        // Transisi gapless & preload lagu berikutnya (hindari preload pada tick transisi
+        // sebelum snapshot baru dibaca agar posisi akhir track lama tidak memicu preload di t=0).
         if self.sync_gapless_transition() {
+            self.snap = self.audio.snapshot();
             dirty = true;
+        } else {
+            self.maybe_trigger_gapless_preload();
         }
-        self.maybe_trigger_gapless_preload();
 
         // Auto-advance saat lagu berakhir normal (+ sleep timer)
         if let Some(dl) = self.sleep_deadline {
@@ -10134,6 +10131,18 @@ pub(crate) fn is_shareable_web_track(track: &PlayerTrack) -> bool {
     true
 }
 
+/// Menentukan kapan track berikutnya layak di-preload untuk transisi gapless tanpa
+/// berebut bandwidth startup:
+/// - Durasi diketahui: saat track pendek (<= 35 dtk) atau sisa <= 30 dtk.
+/// - Durasi tidak diketahui (`0`, mis. FLAC tanpa total sample count): sekali setelah
+///   masa tenggang 5 detik pemutaran aktif agar startup stream utama tetap bersih.
+pub(crate) fn should_trigger_gapless_preload(duration_ms: u64, position_ms: u64) -> bool {
+    if duration_ms == 0 {
+        return position_ms >= 5_000;
+    }
+    duration_ms <= 35_000 || duration_ms.saturating_sub(position_ms) <= 30_000
+}
+
 #[cfg(test)]
 mod share_url_tests {
     use super::{is_shareable_web_track, web_portal_origin, web_share_track_url};
@@ -10641,5 +10650,17 @@ mod stats_chart_tests {
             classify_download("global", "", "", true, false, true),
             DownloadDenial::Allowed
         );
+    }
+
+    #[test]
+    fn deferred_gapless_preload_handles_known_and_unknown_durations() {
+        assert!(!super::should_trigger_gapless_preload(180_000, 0));
+        assert!(!super::should_trigger_gapless_preload(180_000, 149_000));
+        assert!(super::should_trigger_gapless_preload(180_000, 150_000));
+        assert!(super::should_trigger_gapless_preload(180_000, 175_000));
+        assert!(super::should_trigger_gapless_preload(28_000, 0));
+        assert!(!super::should_trigger_gapless_preload(0, 0));
+        assert!(!super::should_trigger_gapless_preload(0, 4_999));
+        assert!(super::should_trigger_gapless_preload(0, 5_000));
     }
 }
