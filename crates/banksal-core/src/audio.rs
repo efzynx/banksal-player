@@ -1343,6 +1343,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             preferred_device,
                             exclusive_bit_perfect,
                             start_pos_ms,
+                            play_gen,
                             &shared,
                         ) {
                             Ok(new_dec) => {
@@ -1357,6 +1358,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                                 if shared.cmd_gen.load(Ordering::SeqCst) == play_gen
                                     && !shared.is_active_stream_cancelled()
                                 {
+                                    shared.clear_active_controls();
                                     crate::diag_log::record(
                                         "audio",
                                         "start_err",
@@ -1622,6 +1624,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             preferred_dev.clone(),
                             excl_bp,
                             0,
+                            None,
                             &shared,
                         ) {
                             Ok(new_dec) => {
@@ -1762,6 +1765,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         preferred_dev.clone(),
                         exclusive_bit_perfect,
                         start_pos_ms,
+                        play_gen,
                         &shared,
                     ) {
                         Ok(new_dec) => {
@@ -2069,6 +2073,7 @@ fn start_playback(
     preferred_device: Option<String>,
     exclusive_bit_perfect: bool,
     start_pos_ms: u64,
+    play_gen: u64,
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<ActiveDecoder> {
     if let Ok(mut guard) = shared.preloaded_next.lock() {
@@ -2082,6 +2087,7 @@ fn start_playback(
         preferred_device,
         exclusive_bit_perfect,
         start_pos_ms,
+        Some(play_gen),
         shared,
     )
 }
@@ -2091,6 +2097,7 @@ fn start_playback_from_preloaded(
     preferred_device: Option<String>,
     exclusive_bit_perfect: bool,
     start_pos_ms: u64,
+    expected_play_gen: Option<u64>,
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<ActiveDecoder> {
     shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
@@ -2122,7 +2129,10 @@ fn start_playback_from_preloaded(
         ChannelMode::Auto => src_channels as u16,
     };
 
-    let paused = Arc::new(AtomicBool::new(false));
+    // Tahan output sink dalam keadaan jeda selama seek awal atau pre-fill PCM stream HTTP
+    // agar audio tidak mulai menyedot antrean kosong dan menimbulkan micro-underrun di detik ke-0.
+    let start_paused_for_prefill = is_remote_stream || start_pos_ms > 0;
+    let paused = Arc::new(AtomicBool::new(start_paused_for_prefill));
     let pcm = Arc::new((
         Mutex::new(PcmQueue {
             samples: VecDeque::with_capacity(
@@ -2214,6 +2224,48 @@ fn start_playback_from_preloaded(
     };
     if start_pos_ms > 0 {
         let _ = seek_decoder(&mut active_dec, start_pos_ms, shared);
+    }
+    if is_remote_stream {
+        // Pre-fill software PCM ~500 ms sebelum membuka output audio untuk stream HTTP
+        // agar batas cover-art/chunk awal (chunk 0-2) tidak memicu underrun di detik pertama.
+        let prefill_target = (dst_rate as usize * dst_channels * 500) / 1000;
+        while {
+            let (lock, _) = &*active_dec.pcm;
+            let q = lock.lock().unwrap();
+            !q.eof && q.samples.len() < prefill_target
+        } {
+            let superseded = expected_play_gen
+                .map(|g| shared.cmd_gen.load(Ordering::SeqCst) != g)
+                .unwrap_or(false);
+            let cancelled = active_dec
+                .cancel_handle
+                .as_ref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false);
+            if superseded || cancelled {
+                return Err(anyhow::anyhow!("stream dibatalkan saat pre-fill"));
+            }
+            match decode_next_packet(&mut active_dec) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let (lock, cvar) = &*active_dec.pcm;
+                    lock.lock().unwrap().eof = true;
+                    cvar.notify_all();
+                    break;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    if let Some(g) = expected_play_gen {
+        if shared.cmd_gen.load(Ordering::SeqCst) != g {
+            return Err(anyhow::anyhow!("stream tergantikan sebelum mulai"));
+        }
+    }
+    shared.underrun_frames.store(0, Ordering::Relaxed);
+    shared.underrun_events.store(0, Ordering::Relaxed);
+    if start_paused_for_prefill {
+        active_dec.paused.store(false, Ordering::SeqCst);
     }
     shared.released_by_idle.store(false, Ordering::SeqCst);
     shared.stream_active.store(true, Ordering::SeqCst);

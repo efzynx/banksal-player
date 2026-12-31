@@ -760,6 +760,7 @@ pub struct BanksalApp {
     pub playback_start_lock: Arc<Mutex<()>>,
     pub local_scan_gen: Arc<AtomicU64>,
     pub last_ended_gen: Option<u64>,
+    pub preloaded_for_gen: Option<u64>,
     pub last_gapless_transitions: u64,
     pub bg_tx: mpsc::Sender<BgEvent>,
     pub bg_rx: Arc<Mutex<mpsc::Receiver<BgEvent>>>,
@@ -1201,6 +1202,7 @@ impl BanksalApp {
             playback_start_lock: Arc::new(Mutex::new(())),
             local_scan_gen: Arc::new(AtomicU64::new(0)),
             last_ended_gen: None,
+            preloaded_for_gen: None,
             last_gapless_transitions: 0,
             bg_tx,
             bg_rx: Arc::new(Mutex::new(bg_rx)),
@@ -2007,6 +2009,7 @@ impl BanksalApp {
             self.playback_gen.fetch_add(1, Ordering::SeqCst);
             self.preload_seq.fetch_add(1, Ordering::SeqCst);
             self.last_ended_gen = None;
+            self.preloaded_for_gen = None;
             self.audio.clear_next();
             self.audio.stop();
             self.audio.stop_and_release_sync();
@@ -2795,9 +2798,10 @@ impl BanksalApp {
         };
         self.pending_resume_pos_ms = None;
         let gen = self.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let pseq = self.preload_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _pseq = self.preload_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let agen = self.account_gen.load(Ordering::SeqCst);
         self.last_ended_gen = None;
+        self.preloaded_for_gen = None;
         self.lyrics.clear();
         self.plain_lyrics.clear();
         self.lyrics_source.clear();
@@ -2812,7 +2816,6 @@ impl BanksalApp {
         self.snap.stream_buffered_ahead_ms = 0;
         self.persist_playback_session();
 
-        let next_trk = self.resolve_upcoming_track();
         let pref = if self.settings.output_device.trim().is_empty() {
             None
         } else {
@@ -2821,7 +2824,6 @@ impl BanksalApp {
         let exclusive = self.settings.exclusive_bit_perfect;
         let remember_pos = self.settings.remember_track_position;
         let auto_lyrics = self.settings.auto_lyrics_enabled;
-        let gapless = self.settings.gapless_playback;
         let account_id = self.account_id.clone();
 
         let start_pos_ms = if explicit_start_ms > 0 {
@@ -2848,7 +2850,6 @@ impl BanksalApp {
         let audio = self.audio.clone();
         let client = self.client.clone();
         let pgen = self.playback_gen.clone();
-        let pseq_ref = self.preload_seq.clone();
         let agen_ref = self.account_gen.clone();
         let start_lock = self.playback_start_lock.clone();
         let tx = self.bg_tx.clone();
@@ -2883,23 +2884,6 @@ impl BanksalApp {
                             && agen_ref.load(Ordering::SeqCst) == agen
                         {
                             let _ = cli.record_history(&trk_play.id, 0).await;
-                        }
-                    }
-                    if gapless {
-                        if let Some(nt) = next_trk {
-                            if let Ok(ni) =
-                                resolve_audio_input(&nt, &store, &acct_id_play, client.as_ref())
-                                    .await
-                            {
-                                let _start_guard =
-                                    start_lock.lock().unwrap_or_else(|e| e.into_inner());
-                                if pgen.load(Ordering::SeqCst) == gen
-                                    && agen_ref.load(Ordering::SeqCst) == agen
-                                    && pseq_ref.load(Ordering::SeqCst) == pseq
-                                {
-                                    audio.preload_next(ni);
-                                }
-                            }
                         }
                     }
                 }
@@ -3263,13 +3247,39 @@ impl BanksalApp {
         self.persist_playback_session();
     }
 
-    fn invalidate_gapless_preload(&self) {
+    fn invalidate_gapless_preload(&mut self) {
         let _start_guard = self
             .playback_start_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         self.preload_seq.fetch_add(1, Ordering::SeqCst);
+        self.preloaded_for_gen = None;
         self.audio.clear_next();
+    }
+
+    fn maybe_trigger_gapless_preload(&mut self) {
+        if !self.settings.gapless_playback || self.sleep_end_of_track || self.current_track().is_none()
+        {
+            return;
+        }
+        if self.snap.status != PlaybackStatus::Playing {
+            return;
+        }
+        let cur_gen = self.playback_gen.load(Ordering::SeqCst);
+        if self.preloaded_for_gen == Some(cur_gen) {
+            return;
+        }
+        let dur = self.effective_duration_ms();
+        if dur == 0 {
+            return;
+        }
+        let remaining = dur.saturating_sub(self.snap.position_ms);
+        // Tunda preload gapless hingga sisa <= 30 detik (atau segera untuk track pendek <= 35 detik)
+        // agar startup lagu aktif tidak berebut bandwidth dengan lagu berikutnya.
+        if dur <= 35_000 || remaining <= 30_000 {
+            self.preloaded_for_gen = Some(cur_gen);
+            self.spawn_gapless_preload(cur_gen);
+        }
     }
 
     fn sync_gapless_transition(&mut self) -> bool {
@@ -3300,6 +3310,7 @@ impl BanksalApp {
         if switched {
             let new_gen = self.playback_gen.fetch_add(1, Ordering::SeqCst) + 1;
             self.last_ended_gen = None;
+            self.preloaded_for_gen = None;
             self.lyrics.clear();
             self.plain_lyrics.clear();
             self.lyrics_source.clear();
@@ -3308,7 +3319,6 @@ impl BanksalApp {
                 self.lyric_offset_ms = self.store.get_lyric_offset_ms(&new_trk.id).unwrap_or(0);
                 self.persist_playback_session();
                 self.spawn_lyrics_fetch(new_trk, new_gen, self.settings.auto_lyrics_enabled);
-                self.spawn_gapless_preload(new_gen);
             }
         }
         true
@@ -3359,8 +3369,7 @@ impl BanksalApp {
             return;
         }
         self.invalidate_gapless_preload();
-        let gen = self.playback_gen.load(Ordering::SeqCst);
-        self.spawn_gapless_preload(gen);
+        self.maybe_trigger_gapless_preload();
     }
 
     pub fn queue_move(&mut self, from: usize, to: usize) {
@@ -7347,10 +7356,11 @@ impl BanksalApp {
             dirty = true;
         }
 
-        // Transisi gapless
+        // Transisi gapless & preload lagu berikutnya saat sisa <= 30 detik
         if self.sync_gapless_transition() {
             dirty = true;
         }
+        self.maybe_trigger_gapless_preload();
 
         // Auto-advance saat lagu berakhir normal (+ sleep timer)
         if let Some(dl) = self.sleep_deadline {
