@@ -704,6 +704,9 @@ impl AudioEngine {
         start_pos_ms: u64,
     ) {
         let play_gen = self.shared.cmd_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        // Segera batalkan stream/pre-fill lama yang mungkin sedang memblokir worker
+        // agar penggantian track via play_at() langsung diproses tanpa menunggu timeout.
+        self.shared.silence_and_cancel_active();
         self.shared.set_error(None);
         self.shared.set_status(PlaybackStatus::Loading);
         let _ = self.tx.send(EngineCmd::Play {
@@ -1343,6 +1346,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             preferred_device,
                             exclusive_bit_perfect,
                             start_pos_ms,
+                            play_gen,
                             &shared,
                         ) {
                             Ok(new_dec) => {
@@ -1357,6 +1361,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                                 if shared.cmd_gen.load(Ordering::SeqCst) == play_gen
                                     && !shared.is_active_stream_cancelled()
                                 {
+                                    shared.clear_active_controls();
                                     crate::diag_log::record(
                                         "audio",
                                         "start_err",
@@ -1617,20 +1622,31 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                             sink.set_android_usb_reset_on_drop(!staying_usb_direct);
                         }
                         active = None;
+                        let gapless_gen = shared.cmd_gen.load(Ordering::SeqCst);
                         match start_playback_from_preloaded(
                             *next_pre,
                             preferred_dev.clone(),
                             excl_bp,
                             0,
+                            Some(gapless_gen),
+                            true,
                             &shared,
                         ) {
                             Ok(new_dec) => {
-                                active = Some(new_dec);
-                                shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
+                                if shared.cmd_gen.load(Ordering::SeqCst) == gapless_gen {
+                                    active = Some(new_dec);
+                                    shared.gapless_transitions.fetch_add(1, Ordering::SeqCst);
+                                } else {
+                                    drop(new_dec);
+                                }
                             }
                             Err(err) => {
-                                shared.set_error(Some(err.to_string()));
-                                shared.set_status(PlaybackStatus::Error);
+                                if shared.cmd_gen.load(Ordering::SeqCst) == gapless_gen
+                                    && !shared.is_active_stream_cancelled()
+                                {
+                                    shared.set_error(Some(err.to_string()));
+                                    shared.set_status(PlaybackStatus::Error);
+                                }
                             }
                         }
                     } else {
@@ -1762,6 +1778,7 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
                         preferred_dev.clone(),
                         exclusive_bit_perfect,
                         start_pos_ms,
+                        play_gen,
                         &shared,
                     ) {
                         Ok(new_dec) => {
@@ -2069,6 +2086,7 @@ fn start_playback(
     preferred_device: Option<String>,
     exclusive_bit_perfect: bool,
     start_pos_ms: u64,
+    play_gen: u64,
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<ActiveDecoder> {
     if let Ok(mut guard) = shared.preloaded_next.lock() {
@@ -2082,8 +2100,43 @@ fn start_playback(
         preferred_device,
         exclusive_bit_perfect,
         start_pos_ms,
+        Some(play_gen),
+        false,
         shared,
     )
+}
+
+struct StartupControlsGuard<'a> {
+    shared: &'a SharedState,
+    paused: Option<Arc<AtomicBool>>,
+    cancel: Option<crate::stream_cache::StreamCancelHandle>,
+    armed: bool,
+}
+
+impl Drop for StartupControlsGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(ref own_paused) = self.paused {
+            if let Ok(mut guard) = self.shared.active_paused.lock() {
+                if guard.as_ref().map(|p| Arc::ptr_eq(p, own_paused)).unwrap_or(false) {
+                    *guard = None;
+                }
+            }
+        }
+        if let Some(ref own_cancel) = self.cancel {
+            if let Ok(mut guard) = self.shared.active_stream_cancel.lock() {
+                if guard
+                    .as_ref()
+                    .map(|c| c.same_token(own_cancel))
+                    .unwrap_or(false)
+                {
+                    *guard = None;
+                }
+            }
+        }
+    }
 }
 
 fn start_playback_from_preloaded(
@@ -2091,6 +2144,8 @@ fn start_playback_from_preloaded(
     preferred_device: Option<String>,
     exclusive_bit_perfect: bool,
     start_pos_ms: u64,
+    expected_play_gen: Option<u64>,
+    from_gapless: bool,
     shared: &Arc<SharedState>,
 ) -> anyhow::Result<ActiveDecoder> {
     shared.uac_hw_volume_active.store(false, Ordering::Relaxed);
@@ -2122,7 +2177,31 @@ fn start_playback_from_preloaded(
         ChannelMode::Auto => src_channels as u16,
     };
 
-    let paused = Arc::new(AtomicBool::new(false));
+    // Tahan output sink dalam keadaan jeda selama seek awal atau cold-start pre-fill PCM
+    // (promosi cross-rate gapless langsung jalan tanpa jeda pre-fill blokir).
+    let do_remote_prefill = is_remote_stream && !from_gapless;
+    let start_paused_for_prefill = do_remote_prefill || start_pos_ms > 0;
+    let paused = Arc::new(AtomicBool::new(start_paused_for_prefill));
+
+    // Daftarkan kontrol pause & cancel sebelum operasi blocking (open_output_sink / pre-fill)
+    // dan bersihkan otomatis bila startup gagal atau dibatalkan sebelum diserahkan ke worker.
+    if let Ok(mut guard) = shared.active_paused.lock() {
+        *guard = Some(paused.clone());
+    }
+    if let Ok(mut guard) = shared.active_stream_cancel.lock() {
+        *guard = cancel_handle.clone();
+    }
+    let mut controls_guard = StartupControlsGuard {
+        shared,
+        paused: Some(paused.clone()),
+        cancel: cancel_handle.clone(),
+        armed: true,
+    };
+    if let Some(g) = expected_play_gen {
+        if shared.cmd_gen.load(Ordering::SeqCst) != g {
+            return Err(anyhow::anyhow!("stream tergantikan sebelum mulai"));
+        }
+    }
     let pcm = Arc::new((
         Mutex::new(PcmQueue {
             samples: VecDeque::with_capacity(
@@ -2157,12 +2236,6 @@ fn start_playback_from_preloaded(
         shared,
     )?;
 
-    if let Ok(mut guard) = shared.active_paused.lock() {
-        *guard = Some(paused.clone());
-    }
-    if let Ok(mut guard) = shared.active_stream_cancel.lock() {
-        *guard = cancel_handle.clone();
-    }
     shared.underrun_frames.store(0, Ordering::Relaxed);
     shared.underrun_events.store(0, Ordering::Relaxed);
 
@@ -2215,9 +2288,51 @@ fn start_playback_from_preloaded(
     if start_pos_ms > 0 {
         let _ = seek_decoder(&mut active_dec, start_pos_ms, shared);
     }
+    if do_remote_prefill {
+        // Pre-fill software PCM ~500 ms sebelum membuka output audio untuk stream HTTP
+        // agar batas cover-art/chunk awal (chunk 0-2) tidak memicu underrun di detik pertama.
+        let prefill_target = (dst_rate as usize * dst_channels * 500) / 1000;
+        while {
+            let (lock, _) = &*active_dec.pcm;
+            let q = lock.lock().unwrap();
+            !q.eof && q.samples.len() < prefill_target
+        } {
+            let superseded = expected_play_gen
+                .map(|g| shared.cmd_gen.load(Ordering::SeqCst) != g)
+                .unwrap_or(false);
+            let cancelled = active_dec
+                .cancel_handle
+                .as_ref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false);
+            if superseded || cancelled {
+                return Err(anyhow::anyhow!("stream dibatalkan saat pre-fill"));
+            }
+            match decode_next_packet(&mut active_dec) {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Jangan tandai q.eof langsung di sini; biarkan worker utama memproses
+                    // EOF melalui jalur normal agar promosi gapless tetap berjalan pada ekor pendek.
+                    break;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    if let Some(g) = expected_play_gen {
+        if shared.cmd_gen.load(Ordering::SeqCst) != g {
+            return Err(anyhow::anyhow!("stream tergantikan sebelum mulai"));
+        }
+    }
+    shared.underrun_frames.store(0, Ordering::Relaxed);
+    shared.underrun_events.store(0, Ordering::Relaxed);
+    if start_paused_for_prefill {
+        active_dec.paused.store(false, Ordering::SeqCst);
+    }
     shared.released_by_idle.store(false, Ordering::SeqCst);
     shared.stream_active.store(true, Ordering::SeqCst);
     shared.set_status(PlaybackStatus::Playing);
+    controls_guard.armed = false;
 
     Ok(active_dec)
 }
