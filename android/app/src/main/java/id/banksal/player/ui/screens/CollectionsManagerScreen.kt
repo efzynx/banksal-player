@@ -147,11 +147,6 @@ fun CollectionsManagerScreen(
     LaunchedEffect(managedPl?.id) {
         selectedPositions = emptySet()
     }
-    LaunchedEffect(state.favoriteTracks) {
-        val validIds = state.favoriteTracks.mapTo(HashSet()) { it.id }
-        selectedFavIds = selectedFavIds.filterTo(HashSet()) { it in validIds }
-    }
-
     val q = searchQuery.trim()
     val filteredPlaylists = remember(state.playlists, q) {
         if (q.isEmpty()) state.playlists
@@ -161,6 +156,17 @@ fun CollectionsManagerScreen(
         if (q.isEmpty()) state.favoriteTracks
         else state.favoriteTracks.filter {
             it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
+        }
+    }
+    val filteredFavIdSet = remember(filteredFavs) { filteredFavs.mapTo(HashSet()) { it.id } }
+
+    // Keep favorite selections strictly scoped to the currently visible filtered list and active tab
+    LaunchedEffect(filteredFavIdSet) {
+        selectedFavIds = selectedFavIds.filterTo(HashSet()) { it in filteredFavIdSet }
+    }
+    LaunchedEffect(activeTab) {
+        if (activeTab != CollectionsSubtab.FAVORITES) {
+            selectedFavIds = emptySet()
         }
     }
 
@@ -488,13 +494,13 @@ fun CollectionsManagerScreen(
 
                     // Multi-select toolbar for Favorites tab
                     if (activeTab == CollectionsSubtab.FAVORITES && filteredFavs.isNotEmpty()) {
-                        val filteredFavIdSet = remember(filteredFavs) { filteredFavs.mapTo(HashSet()) { it.id } }
-                        val allFavsSelected = filteredFavIdSet.isNotEmpty() && filteredFavIdSet.all { it in selectedFavIds }
+                        val visibleSelectedFavIds = selectedFavIds.intersect(filteredFavIdSet)
+                        val allFavsSelected = filteredFavIdSet.isNotEmpty() && visibleSelectedFavIds.size == filteredFavIdSet.size
                         SelectionActionBar(
-                            selectedCount = selectedFavIds.size,
+                            selectedCount = visibleSelectedFavIds.size,
                             allSelected = allFavsSelected,
                             busy = state.collectionsBulkBusy,
-                            onSelectAll = { selectedFavIds = selectedFavIds + filteredFavIdSet },
+                            onSelectAll = { selectedFavIds = filteredFavIdSet },
                             onClearSelection = { selectedFavIds = emptySet() },
                             onRemoveSelected = { confirmRemoveFavorites = true },
                         )
@@ -991,8 +997,9 @@ fun CollectionsManagerScreen(
         )
     }
 
-    if (confirmRemoveFavorites && selectedFavIds.isNotEmpty()) {
-        val count = selectedFavIds.size
+    val visibleFavsToRemove = selectedFavIds.intersect(filteredFavIdSet)
+    if (confirmRemoveFavorites && visibleFavsToRemove.isNotEmpty()) {
+        val count = visibleFavsToRemove.size
         AlertDialog(
             onDismissRequest = { confirmRemoveFavorites = false },
             containerColor = c.surface,
@@ -1014,9 +1021,9 @@ fun CollectionsManagerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val toRemove = selectedFavIds
+                        val toRemove = visibleFavsToRemove
                         confirmRemoveFavorites = false
-                        selectedFavIds = emptySet()
+                        selectedFavIds = selectedFavIds - toRemove
                         onRemoveFavorites(toRemove)
                     },
                 ) {

@@ -494,6 +494,32 @@ pub fn render_collections(
                             .child(icon("refresh", px(16.0), p.accent))
                             .child(tr("loading_tracks", en)),
                     );
+                } else if !app.playlist_error.is_empty() && trks.is_empty() {
+                    let err_txt = app.playlist_error.clone();
+                    let retry_id = selected_id.clone();
+                    let retry_name = app.selected_playlist_name.clone();
+                    left = left.child(
+                        recessed_box(p, neu)
+                            .p(px(20.0))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(10.0))
+                            .child(div().text_color(p.error).child(err_txt))
+                            .child(
+                                secondary_btn(
+                                    "col-pl-retry",
+                                    if en { "Retry" } else { "Coba lagi" },
+                                    false,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_playlist(retry_id.clone(), retry_name.clone());
+                                    cx.notify();
+                                })),
+                            ),
+                    );
                 } else if trks.is_empty() {
                     left = left.child(
                         recessed_box(p, neu).p(px(20.0)).text_color(p.soft).child(
@@ -747,11 +773,13 @@ pub fn render_collections(
             .collect();
         let all_fav_ids: Vec<String> = favs.iter().map(|t| t.id.clone()).collect();
         let total = favs.len();
-        let sel_count = app.collections_selected_favs.len();
-        let all_sel = !all_fav_ids.is_empty()
-            && all_fav_ids
-                .iter()
-                .all(|id| app.collections_selected_favs.contains(id));
+        let visible_selected_ids: Vec<String> = all_fav_ids
+            .iter()
+            .filter(|id| app.collections_selected_favs.contains(*id))
+            .cloned()
+            .collect();
+        let sel_count = visible_selected_ids.len();
+        let all_sel = !all_fav_ids.is_empty() && sel_count == all_fav_ids.len();
         let busy = app.collections_mutating;
 
         let total_pages = (total + PER_PAGE - 1) / PER_PAGE.max(1);
@@ -830,6 +858,7 @@ pub fn render_collections(
                                 )
                             })
                             .when(sel_count > 0, |el| {
+                                let clear_ids = visible_selected_ids.clone();
                                 el.child(
                                     secondary_btn(
                                         "fav-clear-sel",
@@ -838,13 +867,16 @@ pub fn render_collections(
                                         p,
                                         neu,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.collections_selected_favs.clear();
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        for id in &clear_ids {
+                                            this.collections_selected_favs.remove(id);
+                                        }
                                         cx.notify();
                                     })),
                                 )
                             })
                             .when(total > 0, |el| {
+                                let del_ids = visible_selected_ids.clone();
                                 let del_lbl = if busy {
                                     if en {
                                         "Removing…".to_string()
@@ -863,8 +895,8 @@ pub fn render_collections(
                                 el.child(
                                     danger_btn("fav-del-sel", del_lbl, p, neu)
                                         .when(sel_count == 0 || busy, |b| b.opacity(0.5))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.remove_selected_favorites();
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_selected_favorites(del_ids.clone());
                                             cx.notify();
                                         })),
                                 )

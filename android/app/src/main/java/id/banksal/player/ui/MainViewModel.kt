@@ -58,6 +58,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchDebounceJob: Job? = null
     private var usernameCheckJob: Job? = null
     private val accountGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val collectionsRefreshGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val managedPlaylistReqGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -475,6 +477,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCollectionsOpen(open: Boolean) {
+        if (!open) {
+            managedPlaylistReqGen.incrementAndGet()
+        }
         _ui.update {
             it.copy(
                 collectionsOpen = open,
@@ -1152,11 +1157,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshCollections() {
         if (_ui.value.account == null) return
         val gen = accountGen.get()
+        val reqGen = collectionsRefreshGen.incrementAndGet()
         _ui.update { it.copy(collectionsLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val favs = bridge.listFavorites().getOrNull()
             val pls = bridge.listPlaylists().getOrNull()
-            if (accountGen.get() != gen) return@launch
+            if (accountGen.get() != gen || collectionsRefreshGen.get() != reqGen) return@launch
             _ui.update { s ->
                 val nextPlaylists = pls ?: s.playlists
                 val nextManaged = s.managedPlaylist?.let { cur ->
@@ -1182,6 +1188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openManagedPlaylist(playlist: PlaylistSummary) {
         val gen = accountGen.get()
+        val reqGen = managedPlaylistReqGen.incrementAndGet()
         _ui.update {
             it.copy(
                 managedPlaylist = playlist,
@@ -1192,7 +1199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             bridge.getPlaylist(playlist.id)
                 .onSuccess { detail ->
-                    if (accountGen.get() != gen) return@onSuccess
+                    if (accountGen.get() != gen || managedPlaylistReqGen.get() != reqGen) return@onSuccess
                     _ui.update { s ->
                         if (s.managedPlaylist?.id != playlist.id) return@update s
                         s.copy(
@@ -1204,7 +1211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefetchCovers(detail.tracks.map { it.coverHash }.distinct().take(60))
                 }
                 .onFailure { err ->
-                    if (accountGen.get() != gen) return@onFailure
+                    if (accountGen.get() != gen || managedPlaylistReqGen.get() != reqGen) return@onFailure
                     _ui.update { s ->
                         if (s.managedPlaylist?.id != playlist.id) return@update s
                         s.copy(
@@ -1217,6 +1224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeManagedPlaylist() {
+        managedPlaylistReqGen.incrementAndGet()
         _ui.update {
             it.copy(
                 managedPlaylist = null,
@@ -1229,9 +1237,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeTracksFromPlaylist(playlistId: String, positions: Set<Int>) {
         if (_ui.value.collectionsBulkBusy || positions.isEmpty()) return
         val gen = accountGen.get()
-        // Delete from highest index to lowest so server position compaction does not shift earlier indices.
-        val sortedDesc = positions.filter { it >= 0 }.sortedDescending()
+        val currentTracks = _ui.value.managedPlaylistTracks
+        // Resolve each displayed index to the server's persisted playlist_position (fallback to index on older servers),
+        // then delete descending so server compaction never shifts earlier positions.
+        val sortedDesc = positions
+            .mapNotNull { idx -> currentTracks.getOrNull(idx)?.let { it.playlistPosition ?: idx } }
+            .filter { it >= 0 }
+            .distinct()
+            .sortedDescending()
         if (sortedDesc.isEmpty()) return
+        collectionsRefreshGen.incrementAndGet()
+        managedPlaylistReqGen.incrementAndGet()
         _ui.update { it.copy(collectionsBulkBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             var removed = 0
@@ -1269,6 +1285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_ui.value.collectionsBulkBusy || trackIds.isEmpty()) return
         val gen = accountGen.get()
         val ids = trackIds.toList()
+        collectionsRefreshGen.incrementAndGet()
         _ui.update { it.copy(collectionsBulkBusy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val removedIds = HashSet<String>()
@@ -1304,9 +1321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             rebuildVisibleLibrary()
-            if (failed > 0) {
-                refreshCollections()
-            }
+            refreshCollections()
         }
     }
 
@@ -3753,11 +3768,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadServerLibrary() {
         val sc = _ui.value.scope
-        if (sc == "local" || sc == "collections") return
-        val q = _ui.value.searchQuery
+        if (sc == "local") return
+        val effectiveScope = if (sc == "collections") "all" else sc
+        val q = if (sc == "collections") "" else _ui.value.searchQuery
         _ui.update { it.copy(libraryLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.loadLibrary(sc, q)
+            bridge.loadLibrary(effectiveScope, q)
                 .onSuccess { lib ->
                     _ui.update {
                         it.copy(

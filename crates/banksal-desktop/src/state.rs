@@ -326,6 +326,7 @@ pub enum BgEvent {
         id: String,
         name: String,
         tracks: Vec<PlayerTrack>,
+        error: Option<String>,
     },
     BrowsePlaylistDetailLoaded {
         gen: u64,
@@ -334,6 +335,7 @@ pub enum BgEvent {
         name: String,
         description: String,
         tracks: Vec<PlayerTrack>,
+        error: Option<String>,
     },
     PlaylistUpdated {
         gen: u64,
@@ -341,6 +343,7 @@ pub enum BgEvent {
     },
     CollectionsRefreshed {
         gen: u64,
+        req_gen: u64,
         playlists: Vec<PlaylistSummary>,
         favorites: Vec<PlayerTrack>,
     },
@@ -555,6 +558,7 @@ pub struct BanksalApp {
     pub browse_playlist_desc: String,
     pub browse_playlist_tracks: Vec<PlayerTrack>,
     pub browse_playlist_loading: bool,
+    pub browse_playlist_error: String,
     pub browse_playlist_req_gen: u64,
     pub browse_tab: String,
     pub browse_search: String,
@@ -577,6 +581,8 @@ pub struct BanksalApp {
     pub collections_page: usize,
     pub collections_search: String,
     pub playlist_loading: bool,
+    pub playlist_error: String,
+    pub collections_refresh_gen: u64,
     pub collections_selected_positions: HashSet<usize>,
     pub collections_selected_favs: HashSet<String>,
     pub collections_mutating: bool,
@@ -1025,6 +1031,7 @@ impl BanksalApp {
             browse_playlist_desc: String::new(),
             browse_playlist_tracks: Vec::new(),
             browse_playlist_loading: false,
+            browse_playlist_error: String::new(),
             browse_playlist_req_gen: 0,
             browse_tab: "albums".to_string(),
             browse_search: String::new(),
@@ -1045,6 +1052,8 @@ impl BanksalApp {
             collections_page: 0,
             collections_search: String::new(),
             playlist_loading: false,
+            playlist_error: String::new(),
+            collections_refresh_gen: 0,
             collections_selected_positions: HashSet::new(),
             collections_selected_favs: HashSet::new(),
             collections_mutating: false,
@@ -2151,11 +2160,14 @@ impl BanksalApp {
         self.browse_playlist_desc.clear();
         self.browse_playlist_tracks.clear();
         self.browse_playlist_loading = false;
+        self.browse_playlist_error.clear();
         self.browse_playlist_req_gen = self.browse_playlist_req_gen.wrapping_add(1);
         self.selected_playlist_id.clear();
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
         self.playlist_loading = false;
+        self.playlist_error.clear();
+        self.collections_refresh_gen = self.collections_refresh_gen.wrapping_add(1);
         self.collections_selected_positions.clear();
         self.collections_selected_favs.clear();
         self.collections_mutating = false;
@@ -3685,6 +3697,7 @@ impl BanksalApp {
             self.favorite_ids.remove(&track.id);
             self.favorite_tracks.retain(|t| t.id != track.id);
         }
+        self.collections_refresh_gen = self.collections_refresh_gen.wrapping_add(1);
         let tx = self.bg_tx.clone();
         let tid = track.id.clone();
         self.rt.spawn(async move {
@@ -3695,9 +3708,14 @@ impl BanksalApp {
     }
 
     pub fn refresh_collections(&mut self) {
+        if self.collections_mutating {
+            return;
+        }
         let Some(cli) = self.client.clone() else {
             return;
         };
+        self.collections_refresh_gen = self.collections_refresh_gen.wrapping_add(1);
+        let req_gen = self.collections_refresh_gen;
         let tx = self.bg_tx.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
@@ -3709,6 +3727,7 @@ impl BanksalApp {
             if let (Ok(pls), Ok(favs)) = (pl_res, fav_res) {
                 let _ = tx.send(BgEvent::CollectionsRefreshed {
                     gen,
+                    req_gen,
                     playlists: pls.playlists,
                     favorites: favs.tracks,
                 });
@@ -3727,11 +3746,13 @@ impl BanksalApp {
         self.browse_playlist_desc = desc.clone();
         self.browse_playlist_tracks.clear();
         self.browse_playlist_loading = true;
+        self.browse_playlist_error.clear();
         self.browse_page = 0;
         let Some(cli) = self.client.clone() else {
             self.browse_playlist_loading = false;
             return;
         };
+        let en = self.is_english();
         let tx = self.bg_tx.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
@@ -3748,12 +3769,18 @@ impl BanksalApp {
                         name: detail.playlist.name,
                         description: detail.playlist.description,
                         tracks: detail.tracks,
+                        error: None,
                     });
                 }
-                Err(_) => {
+                Err(e) => {
                     if agen_ref.load(Ordering::SeqCst) != gen {
                         return;
                     }
+                    let msg = if en {
+                        format!("Failed to load playlist tracks: {e}")
+                    } else {
+                        format!("Gagal memuat daftar lagu playlist: {e}")
+                    };
                     let _ = tx.send(BgEvent::BrowsePlaylistDetailLoaded {
                         gen,
                         req_gen,
@@ -3761,6 +3788,7 @@ impl BanksalApp {
                         name,
                         description: desc,
                         tracks: Vec::new(),
+                        error: Some(msg),
                     });
                 }
             }
@@ -3774,6 +3802,7 @@ impl BanksalApp {
         self.browse_playlist_desc.clear();
         self.browse_playlist_tracks.clear();
         self.browse_playlist_loading = false;
+        self.browse_playlist_error.clear();
         self.browse_page = 0;
     }
 
@@ -3784,18 +3813,27 @@ impl BanksalApp {
         self.selected_playlist_name = name.clone();
         self.playlist_tracks.clear();
         self.playlist_loading = true;
+        self.playlist_error.clear();
         self.collections_selected_positions.clear();
         let Some(cli) = self.client.clone() else {
             self.playlist_loading = false;
             return;
         };
+        let en = self.is_english();
         let tx = self.bg_tx.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
         self.rt.spawn(async move {
-            let tracks = match cli.get_playlist(&id).await {
-                Ok(detail) => detail.tracks,
-                Err(_) => Vec::new(),
+            let (tracks, error) = match cli.get_playlist(&id).await {
+                Ok(detail) => (detail.tracks, None),
+                Err(e) => (
+                    Vec::new(),
+                    Some(if en {
+                        format!("Failed to load playlist tracks: {e}")
+                    } else {
+                        format!("Gagal memuat daftar lagu playlist: {e}")
+                    }),
+                ),
             };
             if agen_ref.load(Ordering::SeqCst) != gen {
                 return;
@@ -3806,6 +3844,7 @@ impl BanksalApp {
                 id,
                 name,
                 tracks,
+                error,
             });
         });
     }
@@ -3838,6 +3877,7 @@ impl BanksalApp {
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
         self.playlist_loading = false;
+        self.playlist_error.clear();
         self.collections_selected_positions.clear();
         self.cancel_edit_playlist();
     }
@@ -3853,20 +3893,26 @@ impl BanksalApp {
             return;
         };
         let pid = self.selected_playlist_id.clone();
-        let len = self.playlist_tracks.len();
+        // Resolve each displayed index to the server's persisted playlist_position (fallback to index on older servers).
         let mut positions: Vec<usize> = self
             .collections_selected_positions
             .iter()
             .copied()
-            .filter(|&pos| pos < len)
+            .filter_map(|idx| {
+                self.playlist_tracks
+                    .get(idx)
+                    .map(|t| t.playlist_position.unwrap_or(idx))
+            })
             .collect();
         if positions.is_empty() {
             self.collections_selected_positions.clear();
             return;
         }
-        // Delete from highest position to lowest so server position compaction does not shift earlier indices.
+        // Delete from highest persisted position to lowest so server position compaction does not shift earlier indices.
         positions.sort_unstable_by(|a, b| b.cmp(a));
+        positions.dedup();
         self.collections_mutating = true;
+        self.collections_refresh_gen = self.collections_refresh_gen.wrapping_add(1);
         self.collections_selected_positions.clear();
         let tx = self.bg_tx.clone();
         let gen = self.account_gen.load(Ordering::SeqCst);
@@ -3895,17 +3941,17 @@ impl BanksalApp {
         });
     }
 
-    pub fn remove_selected_favorites(&mut self) {
-        if self.collections_mutating || self.collections_selected_favs.is_empty() {
+    pub fn remove_selected_favorites(&mut self, visible_ids: Vec<String>) {
+        if self.collections_mutating || visible_ids.is_empty() {
             return;
         }
         let Some(cli) = self.client.clone() else {
             return;
         };
-        let ids: Vec<String> = self.collections_selected_favs.iter().cloned().collect();
-        let id_set: HashSet<String> = ids.iter().cloned().collect();
+        let id_set: HashSet<String> = visible_ids.iter().cloned().collect();
         self.collections_mutating = true;
-        self.collections_selected_favs.clear();
+        self.collections_refresh_gen = self.collections_refresh_gen.wrapping_add(1);
+        self.collections_selected_favs.retain(|id| !id_set.contains(id));
         self.favorite_ids.retain(|id| !id_set.contains(id));
         self.favorite_tracks.retain(|t| !id_set.contains(&t.id));
         let tx = self.bg_tx.clone();
@@ -3914,7 +3960,7 @@ impl BanksalApp {
         self.rt.spawn(async move {
             let mut removed_count = 0usize;
             let mut failed_count = 0usize;
-            for tid in ids {
+            for tid in visible_ids {
                 if agen_ref.load(Ordering::SeqCst) != gen {
                     return;
                 }
@@ -8311,6 +8357,7 @@ impl BanksalApp {
                 id,
                 name,
                 tracks,
+                error,
             } => {
                 if self.account_gen.load(Ordering::SeqCst) != gen {
                     return;
@@ -8320,6 +8367,7 @@ impl BanksalApp {
                     let len = tracks.len();
                     self.playlist_tracks = tracks;
                     self.playlist_loading = false;
+                    self.playlist_error = error.unwrap_or_default();
                     self.collections_selected_positions.retain(|&pos| pos < len);
                 }
             }
@@ -8330,6 +8378,7 @@ impl BanksalApp {
                 name,
                 description,
                 tracks,
+                error,
             } => {
                 if self.account_gen.load(Ordering::SeqCst) != gen {
                     return;
@@ -8339,6 +8388,7 @@ impl BanksalApp {
                     self.browse_playlist_desc = description;
                     self.browse_playlist_tracks = tracks;
                     self.browse_playlist_loading = false;
+                    self.browse_playlist_error = error.unwrap_or_default();
                 }
             }
             BgEvent::PlaylistUpdated { gen, playlist } => {
@@ -8370,10 +8420,14 @@ impl BanksalApp {
             }
             BgEvent::CollectionsRefreshed {
                 gen,
+                req_gen,
                 playlists,
                 favorites,
             } => {
-                if self.account_gen.load(Ordering::SeqCst) != gen {
+                if self.account_gen.load(Ordering::SeqCst) != gen
+                    || req_gen != self.collections_refresh_gen
+                    || self.collections_mutating
+                {
                     return;
                 }
                 self.playlists = playlists;
@@ -8434,9 +8488,7 @@ impl BanksalApp {
                     };
                     self.show_toast(msg);
                 } else {
-                    if failed_count > 0 {
-                        self.refresh_collections();
-                    }
+                    self.refresh_collections();
                     let msg = if failed_count > 0 {
                         if en {
                             format!("Removed {removed_count} favorite(s) ({failed_count} failed).")

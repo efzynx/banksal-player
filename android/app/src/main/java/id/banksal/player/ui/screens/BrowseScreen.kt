@@ -1615,7 +1615,7 @@ private fun DetailTrackListCard(
                             onToggleOffline = { onToggleCache(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             onRemoveFromPlaylist = if (detail.playlistId != null) {
-                                { onRemoveFromPlaylist(idx) }
+                                { onRemoveFromPlaylist(track.playlistPosition ?: idx) }
                             } else {
                                 null
                             },

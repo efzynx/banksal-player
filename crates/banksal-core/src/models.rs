@@ -289,6 +289,8 @@ pub struct PlayerTrack {
     pub replay_gain_track_db: Option<f32>,
     #[serde(default)]
     pub replay_gain_album_db: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_position: Option<usize>,
 }
 
 /// Snapshot sesi pemutaran yang disimpan agar antrean & posisi bertahan lintas restart proses.

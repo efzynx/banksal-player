@@ -935,6 +935,43 @@ pub fn render_browse(
                     .child(icon("refresh", px(16.0), p.accent))
                     .child(tr("loading_tracks", en)),
             );
+        } else if in_open_playlist && !app.browse_playlist_error.is_empty() && total == 0 {
+            let err_txt = app.browse_playlist_error.clone();
+            let retry_pl = app
+                .playlists
+                .iter()
+                .find(|pl| pl.id == app.browse_playlist_id)
+                .cloned()
+                .unwrap_or(banksal_core::PlaylistSummary {
+                    id: app.browse_playlist_id.clone(),
+                    name: app.browse_playlist_name.clone(),
+                    description: app.browse_playlist_desc.clone(),
+                    ..Default::default()
+                });
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(32.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.0))
+                    .child(div().text_color(p.error).child(err_txt))
+                    .child(
+                        secondary_btn(
+                            "bcol-pl-retry",
+                            if en { "Retry" } else { "Coba lagi" },
+                            false,
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_browse_playlist(retry_pl.clone());
+                            cx.notify();
+                        })),
+                    ),
+            );
         } else if total == 0 {
             scroll = scroll.child(
                 surface_card(p, neu)
