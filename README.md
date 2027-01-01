@@ -1,94 +1,125 @@
 <div align="center">
 
-<img src="packaging/linux/banksal-player.png" alt="Ikon BANKSAL Player" width="88" />
+<img src="packaging/linux/banksal-player.png" alt="BANKSAL Player Icon" width="88" />
 
 # BANKSAL Player
 
-Pemutar musik lossless & Hi-Res native untuk server [BANKSAL](https://github.com/efzynx/BANKSAL).  
-Satu mesin audio Rust (`banksal-core`), dua antarmuka native: **GPUI** untuk desktop (Linux & Windows) dan **Kotlin Jetpack Compose** untuk Android (`arm64-v8a`).
+Native lossless and Hi-Res music player for [BANKSAL](https://github.com/efzynx/BANKSAL).<br/>
+One shared Rust audio engine (`banksal-core`), two native clients: **GPUI 0.3** for desktop (Linux & Windows) and **Kotlin Jetpack Compose** for Android (`arm64-v8a`).
 
-[Tampilan](#preview-aplikasi) · [Desktop vs Android](#desktop-vs-android) · [Arsitektur](#cara-kerjanya) · [Build](#menjalankan--build) · [Kontribusi](#branch--kontribusi)
+[Screenshots](#screenshots) · [Architecture](#architecture) · [Features](#features) · [Desktop vs Android](#desktop-vs-android) · [Build](#building--running) · [Contributing](#branching--contributing)
 
 </div>
 
 ---
 
-<!--
-  Slot Gambar (Preview)
-  Taruh file screenshot di folder docs/media/, lalu hapus tanda komentar HTML di bawah.
--->
+## Screenshots
 
-## Preview aplikasi
-
-> **Gambar 1 — Desktop Turntable Player & Lirik**  
-> Simpan screenshot ke `docs/media/01-desktop-turntable.png`, lalu aktifkan tag `<img>`:
-> <!-- <img src="docs/media/01-desktop-turntable.png" alt="Desktop Turntable Player" width="100%" /> -->
-
-> **Gambar 2 — Desktop Plans / Vault Storage**  
-> Simpan screenshot ke `docs/media/02-desktop-vault-plans.png`, lalu aktifkan tag `<img>`:
-> <!-- <img src="docs/media/02-desktop-vault-plans.png" alt="Desktop Vault dan Plans" width="100%" /> -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/main-player.webp" />
+    <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" alt="BANKSAL Player Desktop — Turntable and Queue" width="100%" />
+  </picture>
+</p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Gambar 3 — Android Now Playing & Lirik</strong><br/>
-      Letakkan di <code>docs/media/03-android-now-playing.png</code>.<br/>
-      <sub>Menampilkan pemutar utama, efek glow lirik, dan gestur geser.</sub>
-      <!-- <img src="docs/media/03-android-now-playing.png" alt="Android Now Playing" width="100%" /> -->
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/browse.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" alt="BANKSAL Player Desktop — Browse Library" width="100%" />
+      </picture>
+      <sub><strong>Desktop Browse</strong> — Filter by source, collections, lossless, and Hi-Res quality.</sub>
     </td>
     <td width="50%" valign="top">
-      <strong>Gambar 4 — Android Home / Vault / Pipeline</strong><br/>
-      Letakkan di <code>docs/media/04-android-overview.png</code>.<br/>
-      <sub>Menampilkan beranda, status USB DAC, atau halaman Vault mobile.</sub>
-      <!-- <img src="docs/media/04-android-overview.png" alt="Android Home dan Vault" width="100%" /> -->
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/settings.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/settings.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/settings.webp" alt="BANKSAL Player Desktop — Audio and Settings" width="100%" />
+      </picture>
+      <sub><strong>Audio &amp; Appearance</strong> — Direct output, bit-perfect mode, DSP, themes, and scaling.</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/home.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/home.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/home.webp" alt="BANKSAL Player Android — Home" width="100%" />
+      </picture>
+      <sub><strong>Android Home</strong></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/mainplayer.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/mainplayer.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/mainplayer.webp" alt="BANKSAL Player Android — Now Playing" width="100%" />
+      </picture>
+      <sub><strong>Android Now Playing</strong></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/statistik.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/statistik.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/statistik.webp" alt="BANKSAL Player Android — Listening Statistics" width="100%" />
+      </picture>
+      <sub><strong>Listening Statistics</strong></sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Cara kerjanya
+## Architecture
 
-Semua logika berat berada di `crates/banksal-core` agar perilaku desktop dan Android tetap seragam. Audio didekode langsung di perangkat (FLAC, ALAC, AAC/M4A, MP3, WAV, OGG lewat `symphonia`), lalu dikirim ke output OS (`cpal` / AAudio) atau jalur eksklusif USB-OTG UAC1/UAC2.
+Core playback, networking, USB audio, DSP, and local caching live in `crates/banksal-core` so desktop and Android stay consistent in behavior. Audio is decoded locally via `symphonia` (FLAC, ALAC, AAC/M4A, MP3, WAV, OGG) and routed to OS output (`cpal` / ALSA / AAudio) or Android USB-OTG Direct UAC1/UAC2.
 
 ```mermaid
 flowchart TB
-    Server["Server BANKSAL (/api/v1/*)"] <--> Core["banksal-core (Rust)<br/>REST client · Audio engine · USB UAC1/UAC2 · DSP · SQLite"]
+    Server["BANKSAL Server (/api/v1/*)"] <--> Core["banksal-core (Rust)<br/>REST client · Audio engine · Multi-TCP cache · USB UAC1/UAC2 · DSP · SQLite"]
     Core --> Desktop["banksal-desktop<br/>GPUI 0.3 (Linux & Windows)"]
     Core --> FFI["banksal-mobile-ffi<br/>JNI (libbanksal_mobile_ffi.so)"]
     FFI --> Android["android/<br/>Kotlin + Jetpack Compose (arm64-v8a)"]
 ```
 
-Kalau mode eksklusif bit-perfect diaktifkan ke USB DAC, semua pemrosesan DSP otomatis dilewati (bypass). Volume perangkat keras mengikuti deskriptor UAC2 Feature Unit bila DAC mendukungnya. Saat aplikasi ditutup dari Recents atau kehilangan audio focus di Android, DAC langsung dilepas dan di-reset supaya audio sistem kembali normal tanpa cabut-pasang dongle.
+When exclusive bit-perfect USB DAC mode is active, all DSP stages are bypassed automatically. Hardware volume follows UAC2 Feature Unit descriptors when supported, with perceptual dB mapping and per-DAC limits. Removing the app from Android Recents or losing audio focus immediately stops playback and releases the USB DAC so system audio recovers without replugging the dongle.
 
-### Detail yang biasanya dicari
+## Features
 
-- **Klasifikasi Hi-Res ketat:** hanya format lossless asli dengan kedalaman di atas 16-bit atau sample rate di atas 48 kHz yang dilabeli Hi-Res. File lossy seperti AAC/MP4/MP3 tidak pernah dihitung Hi-Res.
-- **Audio DSP (mode non-bit-perfect):** 10-band GEQ, Parametric EQ + impor profil AutoEQ `.txt`, ReplayGain (track/album + anti-clip), headphone crossfeed, dan balance L/R.
-- **Vault Pribadi & multi-akun:** unggah berkas chunked dengan jeda/lanjut/batal per file maupun massal, pembersihan otomatis untuk item yang sudah selesai, serta isolasi penuh saat ganti akun atau logout.
-- **Lirik sinkron:** mendukung timing per kata, slider intensitas cahaya `0–150%`, pilihan gaya glow (`per kata` / `per huruf`), dan animasi angkat (`mati` / `per kata` / `per huruf`). Teks dengan aksara sambung (Arab, Indic, Thai, dan sejenisnya) otomatis kembali ke mode kata agar bentuk huruf tidak rusak.
-- **Cache streaming & offline:** prefetch dan batas ukuran LRU disk cache bisa diatur. Di Android, unduhan offline diekspor ke `Music/banksal/` lewat MediaStore dan folder tersebut dilewati secara default oleh pemindai musik lokal agar tidak dobel.
+- **Resilient Hi-Res Streaming:** multi-TCP parallel HTTP Range fetcher with hedged straggler rescue, PCM startup pre-fill, cross-rate gapless pre-buffering, instant stream cancellation on track switch, configurable LRU disk cache, and rolling diagnostic logs (`playback.log` with URL scrubbing).
+- **Strict Lossless & Hi-Res Classification:** only lossless codecs (FLAC, ALAC, WAV, AIFF, DSD, PCM) above 16-bit or above 48 kHz display the Hi-Res badge; lossy codecs (AAC, MP4, MP3, Opus, OGG) are never counted as Hi-Res.
+- **Audiophile DSP (non-bit-perfect mode):** 10-band graphic EQ, Parametric EQ with AutoEQ `.txt` import, ReplayGain (track/album + anti-clip), headphone crossfeed, and L/R balance.
+- **Browse & Collections Manager:** filter your library by `All`, `Local`, `Global`, `Vault`, and `Collections` (`Playlists` and `Favorites`) directly in Browse, plus a dedicated Collections Manager with playlist editing and multi-select bulk track removal.
+- **Personal Vault & Multi-Account Isolation:** 16 MiB chunked uploads with pause/resume/cancel, server-backed metadata editing (including `album_artist`), track visibility controls, one-time lifetime BYO R2 unlock support, and immediate playback stop + state reset on account switch or sign-out.
+- **Synchronized Lyrics:** word-level timing with configurable glow intensity (`0–150%`), glow style (`word` / `letter`), and lift animation (`off` / `word` / `letter`), automatically falling back to word mode for complex/cursive scripts.
+- **Offline & Auto-Sync:** Android exports offline downloads to `Music/banksal/` via `MediaStore` (excluded from local library scans by default to avoid duplicates) with optional Wi-Fi-only Auto-Sync and managed cleanup.
+- **Bilingual UI:** complete English and Indonesian localization synced with backend responses via `Accept-Language`.
 
 ## Desktop vs Android
 
-| Bagian | Desktop (`banksal-desktop`) | Android (`android/`) |
+| Area | Desktop (`banksal-desktop`) | Android (`android/`) |
 | --- | --- | --- |
-| Tampilan | GPUI 0.3, turntable dengan skala `70–200%`, rail samping | Kotlin + Jetpack Compose, dock 4 tab, lanskap 2 kolom |
-| Output audio | `cpal` / ALSA direct | AAudio + USB-OTG UAC1/UAC2 + hotplug profil per DAC |
-| Integrasi sistem | System tray, tombol media OS, single-instance | MediaSession, Home Screen Widget, Quick Tile, Android Auto |
-| Offline | Cache SQLite + stream cache LRU | MediaStore `Music/banksal/`, Auto-Sync (opsional Wi-Fi saja) |
-| Tema & bahasa | Dark/Light/System, ID & EN | Dark/Light/System, skema warna, ambient glow, ID & EN |
+| Interface | GPUI 0.3, resizable turntable (`70–200%`), sidebar rail | Kotlin + Jetpack Compose, 4-tab floating dock, 2-column landscape |
+| Audio output | `cpal` shared / ALSA direct | AAudio + USB-OTG UAC1/UAC2 bit-perfect + per-DAC hotplug profiles |
+| OS integration | System tray, OS media keys, single-instance | Foreground service, MediaSession, Home Widget, Quick Tile, Android Auto |
+| Offline | Local SQLite index + LRU stream cache | `MediaStore` `Music/banksal/`, Auto-Sync (Favorites & Playlists) |
+| Themes & language | Dark / Light / System, color schemes, EN & ID | Dark / Light / System, color schemes, ambient glow, EN & ID |
 
-## Struktur workspace
+## Workspace Layout
 
-- [`crates/banksal-core`](crates/banksal-core) — klien REST `/api/v1/*`, decoder & output audio, deskriptor USB UAC1/UAC2, DSP, pencari lirik, scanner lokal, dan database SQLite.
-- [`crates/banksal-desktop`](crates/banksal-desktop) — aplikasi desktop Linux & Windows berbasis GPUI 0.3.
-- [`crates/banksal-mobile-ffi`](crates/banksal-mobile-ffi) — bridge JNI yang menghubungkan `banksal-core` ke Android.
-- [`android/`](android) — aplikasi Android native (`arm64-v8a`).
+- [`crates/banksal-core`](crates/banksal-core) — REST client (`/api/v1/*`), audio decoder/output, parallel range cache, USB UAC1/UAC2 driver, DSP, lyrics fetcher, local music scanner, and SQLite store.
+- [`crates/banksal-desktop`](crates/banksal-desktop) — native Linux & Windows desktop client built with GPUI 0.3.
+- [`crates/banksal-mobile-ffi`](crates/banksal-mobile-ffi) — JNI bridge exposing `banksal-core` to Android.
+- [`android/`](android) — native Android app (`arm64-v8a`).
 
-## Menjalankan & build
+## Building & Running
 
-### Desktop & Core
+### Desktop & Core (Linux / Windows)
 
 ```bash
 cargo test -p banksal-core -p banksal-mobile-ffi
@@ -109,15 +140,14 @@ ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.0.12077973 \
 ./gradlew -p android assembleRelease
 ```
 
-APK rilis tersimpan di `android/app/build/outputs/apk/release/app-release.apk`.  
-Untuk penandatanganan rilis, isi variabel env `BANKSAL_KEYSTORE_PATH`, `BANKSAL_KEYSTORE_PASSWORD`, `BANKSAL_KEY_ALIAS`, dan `BANKSAL_KEY_PASSWORD`. Jangan pernah menyimpan file keystore atau token di Git.
+The release APK is written to `android/app/build/outputs/apk/release/app-release.apk`. For signed releases, provide `BANKSAL_KEYSTORE_PATH`, `BANKSAL_KEYSTORE_PASSWORD`, `BANKSAL_KEY_ALIAS`, and `BANKSAL_KEY_PASSWORD` via environment variables. Never commit keystores or tokens to Git.
 
-## Branch & kontribusi
+## Branching & Contributing
 
-Pengembangan rutin dan pull request diarahkan ke branch **`beta`**. Branch **`main`** khusus untuk rilis stabil setelah build beta diuji.
+Routine development and pull requests target **`beta`**. **`main`** is reserved for stable releases promoted from `beta` after verification.
 
-Aturan arsitektur, isolasi akun, sinkronisasi JNI, serta standar pesan commit ada di [`AGENTS.md`](AGENTS.md).
+See [`AGENTS.md`](AGENTS.md) for architecture invariants, JNI sync rules, and verification commands.
 
-## Lisensi
+## License
 
-GPL-3.0-or-later.
+Licensed under the [GNU General Public License v3.0](LICENSE).

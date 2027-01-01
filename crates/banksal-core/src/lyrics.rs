@@ -364,8 +364,8 @@ fn parse_enhanced_lrc_line(raw: &str, line_start_ms: i64) -> (String, Vec<LyricW
     (clean, words, end_ms)
 }
 
-/// Menggabungkan suku kata / token bertimestamp menjadi kata utuh berdasarkan batas spasi,
-/// persis seperti pendekatan `mergeSyllables` di BitChord agar sweep per kata tetap mulus.
+/// Merges timestamped syllable/token runs into whole words on whitespace boundaries
+/// so word-level sweep animations stay smooth.
 fn merge_timed_runs(runs: &[(i64, i64, String)]) -> Vec<LyricWord> {
     let mut words: Vec<LyricWord> = Vec::new();
     let mut cur_text = String::new();

@@ -157,8 +157,8 @@ impl UsbConnectionGuard {
         // 1. Kembalikan AudioStreaming ke Alternate Setting 0 (zero-bandwidth idle)
         let _ = usb_set_interface(self.fd, self.stream_iface, 0);
 
-        // 2. Lepas seluruh interface dalam urutan terbalik lewat UsbDeviceConnection
-        // (mengikuti pola bersih libusb di BitChord — TANPA USBDEVFS_RESET yang merusak snd-usb-audio!)
+        // 2. Release all claimed interfaces in reverse order via UsbDeviceConnection
+        // without issuing USBDEVFS_RESET, which would disrupt snd-usb-audio recovery.
         if let Ok(mut env) = self.vm.attach_current_thread() {
             for iface in self.claimed_ifaces.iter().rev() {
                 let _ = env.call_method(
@@ -813,7 +813,7 @@ fn read_dac_hw_volume_cur(
     }
 }
 
-/// Menulis target Q8.8 ke setiap channel terkontrol lalu memverifikasi `GET_CUR` read-back (seperti BitChord/Mornye).
+/// Writes the Q8.8 target volume to each controlled channel and optionally verifies `GET_CUR` read-back.
 fn write_dac_hw_targets_verified(
     fd: RawFd,
     sess: &DacHwVolumeSession,

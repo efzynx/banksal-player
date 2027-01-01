@@ -133,7 +133,7 @@ pub fn format_hz_khz(hz: u32) -> String {
 }
 
 impl AudioSnapshot {
-    /// Ringkasan jalur sinyal aktif (ala Audio Pipeline di BitChord Desktop).
+    /// Summary of the active audio signal path.
     pub fn pipeline_summary(&self) -> String {
         if self.status == PlaybackStatus::Stopped {
             return format!("Siap · {}", self.output_device);
@@ -1546,9 +1546,9 @@ fn audio_worker_loop(rx: mpsc::Receiver<EngineCmd>, shared: Arc<SharedState>) {
 
             if dec.paused.load(Ordering::Relaxed) {
                 let since = paused_since.get_or_insert_with(Instant::now);
-                // Ala BitChord IDLE_RELEASE: bila USB DAC Direct dijeda >= 8 detik,
-                // kembalikan DAC secara otomatis ke OS Android agar app lain langsung berbunyi
-                // tanpa menutup BANKSAL atau mencabut kabel.
+                // Idle release: if USB DAC Direct stays paused for >= 8 seconds,
+                // hand the DAC back to Android so other apps can play immediately
+                // without closing BANKSAL or replugging the cable.
                 let is_android_usb_direct = cfg!(target_os = "android")
                     && dec
                         ._sink
@@ -2457,8 +2457,8 @@ fn open_output_sink(
         }
 
         if direct_opened.is_none() {
-            // Seperti DIRECT_HANDBACK_MS di BitChord: jika USB Direct baru saja melepas DAC,
-            // tunggu hingga Android AudioService mengikat ulang USB_HEADSET sebelum membuka AAudio.
+            // Direct handback wait: if USB Direct just released the DAC, wait until
+            // Android AudioService re-binds USB_HEADSET before opening AAudio.
             if !want_usb_direct
                 && crate::android_usb_uac::ms_since_last_release() < 3000
                 && !crate::android_usb_uac::list_usb_audio_devices().is_empty()
