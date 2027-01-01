@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
@@ -130,6 +131,7 @@ import id.banksal.player.ui.components.tierDisplayLabel
 import id.banksal.player.ui.components.tierStyleFor
 import id.banksal.player.ui.components.TrackMetadataDialog
 import id.banksal.player.ui.screens.BrowseScreen
+import id.banksal.player.ui.screens.CollectionsManagerScreen
 import id.banksal.player.ui.screens.HomeScreen
 import id.banksal.player.ui.screens.LoginScreen
 import id.banksal.player.ui.screens.NowPlayingSheet
@@ -480,6 +482,7 @@ private fun BanksalRootApp(
             !state.nowPlayingOpen &&
             !state.profileOpen &&
             !state.vaultOpen &&
+            !state.collectionsOpen &&
             state.detailSheet == null &&
             !(state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT) &&
             state.settings.backgroundPlayback &&
@@ -493,12 +496,15 @@ private fun BanksalRootApp(
             state.nowPlayingOpen ||
             state.profileOpen ||
             state.vaultOpen ||
+            state.collectionsOpen ||
             state.detailSheet != null ||
             (state.dockTab == DockTab.SETTINGS && state.settingsSubpage != SettingsSubpage.ROOT),
     ) {
         when {
             state.addAccountOpen -> vm.setAddAccountOpen(false)
             state.nowPlayingOpen -> vm.setNowPlayingOpen(false)
+            state.collectionsOpen && state.managedPlaylist != null -> vm.closeManagedPlaylist()
+            state.collectionsOpen -> vm.setCollectionsOpen(false)
             state.vaultOpen -> vm.setVaultOpen(false)
             state.profileOpen -> vm.setProfileOpen(false)
             state.detailSheet != null -> vm.closeDetailSheet()
@@ -753,6 +759,28 @@ private fun BanksalRootApp(
                                     vm.openVaultManager()
                                 },
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = str.manageCollectionsTitle,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                },
+                                onClick = {
+                                    profileMenuOpen = false
+                                    vm.openCollectionsManager()
+                                },
+                            )
                             HorizontalDivider(color = c.border)
                         }
 
@@ -982,8 +1010,8 @@ private fun BanksalRootApp(
                         onTogglePlay = vm::togglePlay,
                         onOpenFavorites = {
                             vm.openBrowseShortcut(
-                                scope = "all",
-                                tab = BrowseTab.COLLECTIONS,
+                                scope = "collections",
+                                tab = BrowseTab.TRACKS,
                                 subtab = CollectionsSubtab.FAVORITES,
                             )
                         },
@@ -1020,6 +1048,7 @@ private fun BanksalRootApp(
                         onBatchDownloadOffline = vm::downloadTracksOfflineBatch,
                         onShuffleTracks = vm::playTracksShuffled,
                         onSelectCollectionsSubtab = vm::setCollectionsSubtab,
+                        onOpenCollectionsManager = vm::openCollectionsManager,
                         onOpenPlaylist = vm::openPlaylist,
                         onCreatePlaylist = vm::createPlaylist,
                         onUpdatePlaylist = vm::updatePlaylist,
@@ -1247,6 +1276,32 @@ private fun BanksalRootApp(
                     vm.playTracks(list, idx)
                     vm.setVaultOpen(false)
                 },
+            )
+        }
+
+        // ── Standalone Full-screen Collections Manager Screen ───────────────
+        AnimatedVisibility(
+            visible = state.collectionsOpen,
+            enter = slideInVertically(tween(240)) { it / 4 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(180)),
+        ) {
+            CollectionsManagerScreen(
+                state = state,
+                onClose = { vm.setCollectionsOpen(false) },
+                onRefresh = vm::refreshCollections,
+                onOpenManagedPlaylist = vm::openManagedPlaylist,
+                onCloseManagedPlaylist = vm::closeManagedPlaylist,
+                onCreatePlaylist = vm::createPlaylist,
+                onUpdatePlaylist = vm::updatePlaylist,
+                onDeletePlaylist = vm::deletePlaylist,
+                onRemovePlaylistTracks = vm::removeTracksFromPlaylist,
+                onRemoveFavorites = vm::removeFavorites,
+                onBatchDownloadOffline = vm::downloadTracksOfflineBatch,
+                onToggleAutoSyncFavorites = vm::toggleAutoSyncFavorites,
+                onToggleAutoSyncPlaylist = vm::toggleAutoSyncPlaylist,
+                onSetAutoSyncWifiOnly = vm::setAutoSyncWifiOnly,
+                onSetAutoSyncCleanupRemoved = vm::setAutoSyncCleanupRemoved,
+                onRunAutoSyncNow = { vm.runAutoSyncIfEligible(force = true) },
             )
         }
 

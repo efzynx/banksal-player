@@ -1995,62 +1995,6 @@ fn render_sec_04_storage(
                         ),
                 ),
         )
-        .child(hairline(p))
-        // Live audio pipeline + [Detail] (1:1 Gambar 5!)
-        .child(
-            div()
-                .min_h(px(38.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(10.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .child(if en {
-                                    "Live audio pipeline"
-                                } else {
-                                    "Audio pipeline langsung"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .font_family(font_mono())
-                                .text_size(px(11.5))
-                                .text_color(p.soft)
-                                .truncate()
-                                .child(format!(
-                                    "{} · {}",
-                                    if app.snap.output_api.trim().is_empty() {
-                                        "CPAL Shared"
-                                    } else {
-                                        app.snap.output_api.as_str()
-                                    },
-                                    if app.snap.output_format.trim().is_empty() {
-                                        "F32"
-                                    } else {
-                                        app.snap.output_format.as_str()
-                                    }
-                                )),
-                        ),
-                )
-                .child(
-                    hard_key("s04-pipe-detail", "Detail", false, p, neu).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.pipeline_modal_open = true;
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
 }
 
 // ─── Section 05: Local Crash Reports (Opt-in) ──────────────────────────────────

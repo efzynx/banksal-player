@@ -48,8 +48,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class DockTab { HOME, BROWSE, OFFLINE, SETTINGS }
-enum class BrowseTab { TRACKS, ARTISTS, ALBUMS, COLLECTIONS }
-enum class CollectionsSubtab { FAVORITES, PLAYLISTS }
+enum class BrowseTab { TRACKS, ARTISTS, ALBUMS }
+enum class CollectionsSubtab { PLAYLISTS, FAVORITES }
 enum class SettingsSubpage { ROOT, AUDIO, EQUALIZER, PIPELINE, LOCAL, APPEARANCE, PLAYBACK, CRASH_REPORTS, ABOUT }
 enum class SleepTimerMode { OFF, COUNTDOWN, END_OF_TRACK }
 enum class DownloadStage { QUEUED, DOWNLOADING, EXPORTING, FAILED }
@@ -127,6 +127,7 @@ data class MainUiState(
     val nowPlayingOpen: Boolean = false,
     val profileOpen: Boolean = false,
     val vaultOpen: Boolean = false,
+    val collectionsOpen: Boolean = false,
     val addAccountOpen: Boolean = false,
     val expiredSessionInfo: ExpiredSessionInfo? = null,
     val detailSheet: DetailSheetState? = null,
@@ -188,10 +189,14 @@ data class MainUiState(
     val coverPaths: Map<String, String> = emptyMap(),
 
     // Koleksi (Favorit & Playlist)
-    val collectionsSubtab: CollectionsSubtab = CollectionsSubtab.FAVORITES,
+    val collectionsSubtab: CollectionsSubtab = CollectionsSubtab.PLAYLISTS,
     val collectionsLoading: Boolean = false,
+    val collectionsBulkBusy: Boolean = false,
     val favoriteTracks: List<PlayerTrack> = emptyList(),
     val playlists: List<PlaylistSummary> = emptyList(),
+    val managedPlaylist: PlaylistSummary? = null,
+    val managedPlaylistTracks: List<PlayerTrack> = emptyList(),
+    val managedPlaylistLoading: Boolean = false,
     val addToPlaylistTarget: PlayerTrack? = null,
 
     // Offline & DAC (Fase 12 Auto-Sync)

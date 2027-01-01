@@ -8,12 +8,12 @@ use gpui::{
 
 use crate::components::{
     badge_pill, cover_box, dropdown_button, equalizer_bars, hairline, icon_btn, neu_pill,
-    primary_btn, quality_badge, render_album_card, render_track_row, secondary_btn, surface_card,
-    text_input_box,
+    primary_btn, quality_badge, recessed_box, render_album_card, render_track_row, secondary_btn,
+    surface_card, text_input_box,
 };
 use crate::i18n::tr;
 use crate::icons::icon;
-use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp};
+use crate::state::{format_ms, track_matches_album, ActiveInput, BanksalApp, Route};
 use crate::theme::Palette;
 
 pub fn render_browse(
@@ -29,7 +29,13 @@ pub fn render_browse(
         ("local", if en { "Local" } else { "Lokal" }),
         ("global", "Global"),
         ("personal", "Vault"),
+        ("collections", if en { "Collections" } else { "Koleksi" }),
     ];
+    let in_collections = app.browse_scope == "collections";
+    let in_col_playlists_grid = in_collections
+        && app.browse_collection_tab == "playlists"
+        && app.browse_playlist_id.is_empty();
+    let show_track_filters = !in_col_playlists_grid;
     let sort_options: Vec<(String, String)> = vec![
         ("default".into(), "Default".into()),
         (
@@ -85,7 +91,7 @@ pub fn render_browse(
     let header_rest_top = if inner_w < 700.0 { 116.0 } else { 80.0 };
     let sticky_top = (header_rest_top - scroll_top).max(12.0);
     let is_pinned = scroll_top > (header_rest_top - 12.0);
-    let toolbar_spacer_h = if inner_w < 860.0 { 92.0 } else { 52.0 };
+    let toolbar_spacer_h = if inner_w < 960.0 { 92.0 } else { 52.0 };
 
     let mut scroll = div()
         .id("browse-scroll")
@@ -142,7 +148,8 @@ pub fn render_browse(
                             cx,
                         )),
                     )
-                    .child(
+                    .child({
+                        let is_empty = shuffle_trks.is_empty();
                         div()
                             .id("browse-shuffle-all")
                             .h(px(36.0))
@@ -152,6 +159,7 @@ pub fn render_browse(
                             .border_1()
                             .border_color(p.border)
                             .when(neu, |el| el.bg(p.neu_raised_bg()).shadow(p.neu_raised(px(4.5))))
+                            .when(is_empty, |el| el.opacity(0.45))
                             .flex()
                             .items_center()
                             .gap(px(7.0))
@@ -170,22 +178,24 @@ pub fn render_browse(
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.ink)
                                     .child(if en { "Shuffle" } else { "Acak" }),
-                            ),
-                    )
-                    .child(
+                            )
+                    })
+                    .child({
+                        let is_empty = play_trks.is_empty();
                         primary_btn(
                             "browse-play-all",
                             if en { "▶ Play" } else { "▶ Putar" },
                             p,
                             neu,
                         )
+                        .when(is_empty, |el| el.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !play_trks.is_empty() {
                                 this.play_queue(play_trks.clone(), 0);
                                 cx.notify();
                             }
-                        })),
-                    ),
+                        }))
+                    }),
             ),
     );
 
@@ -219,63 +229,113 @@ pub fn render_browse(
                 this.browse_scope = sc.to_string();
                 this.browse_page = 0;
                 this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                if sc == "collections" {
+                    this.refresh_collections();
+                }
                 cx.notify();
             })),
         );
     }
 
-    let right_group = div()
+    let mut right_group = div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
-        .child(
-            neu_pill(
-                "btab-albums",
-                if en { "Albums" } else { "Album" },
-                app.browse_tab == "albums",
+        .gap(px(6.0));
+
+    if in_collections {
+        right_group = right_group
+            .child(
+                neu_pill(
+                    "btab-col-playlists",
+                    if en {
+                        format!("Playlists ({})", app.playlists.len())
+                    } else {
+                        format!("Playlist ({})", app.playlists.len())
+                    },
+                    app.browse_collection_tab == "playlists",
+                    p,
+                    neu,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.browse_collection_tab = "playlists".into();
+                    this.close_browse_playlist();
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                })),
+            )
+            .child(
+                neu_pill(
+                    "btab-col-favorites",
+                    if en {
+                        format!("Favorites ({})", app.favorite_tracks.len())
+                    } else {
+                        format!("Favorit ({})", app.favorite_tracks.len())
+                    },
+                    app.browse_collection_tab == "favorites",
+                    p,
+                    neu,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.browse_collection_tab = "favorites".into();
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                })),
+            );
+    } else {
+        right_group = right_group
+            .child(
+                neu_pill(
+                    "btab-albums",
+                    if en { "Albums" } else { "Album" },
+                    app.browse_tab == "albums",
+                    p,
+                    neu,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.browse_tab = "albums".into();
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                })),
+            )
+            .child(
+                neu_pill(
+                    "btab-tracks",
+                    if en { "Tracks" } else { "Lagu" },
+                    app.browse_tab == "tracks",
+                    p,
+                    neu,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.browse_tab = "tracks".into();
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                })),
+            );
+    }
+
+    if show_track_filters {
+        right_group = right_group
+            .child(div().w(px(1.0)).h(px(20.0)).bg(p.border).mx(px(2.0)))
+            .child(dropdown_button(
+                app,
+                "browse-sort",
+                sort_label,
+                sort_options,
+                &app.browse_sort,
                 p,
                 neu,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.browse_tab = "albums".into();
-                this.browse_page = 0;
-                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
-                cx.notify();
-            })),
-        )
-        .child(
-            neu_pill(
-                "btab-tracks",
-                if en { "Tracks" } else { "Lagu" },
-                app.browse_tab == "tracks",
-                p,
-                neu,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.browse_tab = "tracks".into();
-                this.browse_page = 0;
-                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
-                cx.notify();
-            })),
-        )
-        .child(div().w(px(1.0)).h(px(20.0)).bg(p.border).mx(px(2.0)))
-        .child(dropdown_button(
-            app,
-            "browse-sort",
-            sort_label,
-            sort_options,
-            &app.browse_sort,
-            p,
-            neu,
-            |this, val| {
-                this.browse_sort = val;
-                this.browse_page = 0;
-                this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
-            },
-            cx,
-        ))
-        .child({
+                |this, val| {
+                    this.browse_sort = val;
+                    this.browse_page = 0;
+                    this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                },
+                cx,
+            ))
+            .child({
             let active_count = usize::from(app.browse_lossless_filter)
                 + usize::from(app.browse_hi_res_only);
             let q_open = app.active_dropdown == Some("browse-quality");
@@ -522,6 +582,7 @@ pub fn render_browse(
             }
             q_wrap
         });
+    }
 
     let mut filter_bar = surface_card(p, neu)
         .rounded(px(16.0))
@@ -551,7 +612,146 @@ pub fn render_browse(
 
     let mut tracks_scrollbar: Option<AnyElement> = None;
 
-    if app.browse_tab == "albums" {
+    if in_col_playlists_grid {
+        let q = app.browse_search.trim().to_ascii_lowercase();
+        let pls: Vec<_> = app
+            .playlists
+            .iter()
+            .filter(|pl| {
+                q.is_empty()
+                    || pl.name.to_ascii_lowercase().contains(&q)
+                    || pl.description.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+
+        if pls.is_empty() {
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(36.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_color(p.soft)
+                            .child(if app.playlists.is_empty() {
+                                if en {
+                                    "No playlists yet. Create and manage playlists in Collections."
+                                } else {
+                                    "Belum ada playlist. Buat dan kelola playlist di halaman Koleksi."
+                                }
+                            } else if en {
+                                "No matching playlists."
+                            } else {
+                                "Tidak ada playlist yang cocok."
+                            }),
+                    )
+                    .when(app.playlists.is_empty(), |el| {
+                        el.child(
+                            secondary_btn(
+                                "browse-open-collections-mgr",
+                                if en {
+                                    "Open Collections Manager"
+                                } else {
+                                    "Buka Kelola Koleksi"
+                                },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.collections_tab = "playlists".into();
+                                this.navigate(Route::Collections);
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            );
+        } else {
+            let cols = ((inner_w + 14.0) / 230.0).floor().clamp(2.0, 5.0) as u16;
+            let mut grid = div()
+                .flex_shrink_0()
+                .w_full()
+                .grid()
+                .grid_cols(cols)
+                .gap(px(14.0));
+            for (i, pl) in pls.into_iter().enumerate() {
+                let pl_open = pl.clone();
+                let desc = pl.description.trim().to_string();
+                grid = grid.child(
+                    surface_card(p, neu)
+                        .id(SharedString::from(format!("bcol-pl-{i}")))
+                        .p(px(16.0))
+                        .rounded(px(16.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.high).border_color(p.accent_border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_browse_playlist(pl_open.clone());
+                            this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    recessed_box(p, neu)
+                                        .size(px(44.0))
+                                        .rounded(px(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("playlist", px(22.0), p.accent)),
+                                )
+                                .child(badge_pill(
+                                    format!("{} {}", pl.track_count, tr("tracks", en)),
+                                    "default",
+                                    p,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.ink)
+                                        .truncate()
+                                        .child(pl.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(p.soft)
+                                        .truncate()
+                                        .child(if desc.is_empty() {
+                                            if en {
+                                                "Click to browse tracks".to_string()
+                                            } else {
+                                                "Klik untuk melihat daftar lagu".to_string()
+                                            }
+                                        } else {
+                                            desc
+                                        }),
+                                ),
+                        ),
+                );
+            }
+            scroll = scroll.child(grid);
+        }
+    } else if !in_collections && app.browse_tab == "albums" {
         let albums = app.filtered_albums();
         let total = albums.len();
 
@@ -622,8 +822,120 @@ pub fn render_browse(
     } else {
         let tracks = all_filtered_tracks;
         let total = tracks.len();
+        let in_open_playlist =
+            in_collections && app.browse_collection_tab == "playlists" && !app.browse_playlist_id.is_empty();
+        let in_col_favorites = in_collections && app.browse_collection_tab == "favorites";
 
-        if total == 0 {
+        if in_open_playlist {
+            let pl_total_ms: u64 = tracks.iter().map(|t| t.duration_ms.max(0) as u64).sum();
+            let trks_dl = tracks.clone();
+            let dl_count = tracks
+                .iter()
+                .filter(|t| app.is_download_permitted(t) && !app.cached_ids.contains(&t.id))
+                .count();
+            let pl_desc = app.browse_playlist_desc.trim().to_string();
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                icon_btn("bcol-pl-back", "chevron_left", 34.0, false, p, neu)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_browse_playlist();
+                                        this.browse_scroll.set_offset(point(px(0.0), px(0.0)));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.ink)
+                                            .truncate()
+                                            .child(app.browse_playlist_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.soft)
+                                            .truncate()
+                                            .child(if pl_desc.is_empty() {
+                                                format!(
+                                                    "{total} {} · {}",
+                                                    tr("tracks", en),
+                                                    format_ms(pl_total_ms)
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{pl_desc} · {total} {} · {}",
+                                                    tr("tracks", en),
+                                                    format_ms(pl_total_ms)
+                                                )
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when(dl_count > 0, |el| {
+                        el.child(
+                            secondary_btn(
+                                "bcol-pl-dl-all",
+                                format!("Offline ({dl_count})"),
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.enqueue_downloads(trks_dl.clone());
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            );
+        }
+
+        let list_title = if in_open_playlist {
+            tr("track_list", en)
+        } else if in_col_favorites {
+            if en { "Favorites" } else { "Favorit" }
+        } else if en {
+            "All Tracks"
+        } else {
+            "Semua Lagu"
+        };
+
+        if in_open_playlist && app.browse_playlist_loading && total == 0 {
+            scroll = scroll.child(
+                surface_card(p, neu)
+                    .flex_shrink_0()
+                    .p(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .text_color(p.soft)
+                    .child(icon("refresh", px(16.0), p.accent))
+                    .child(tr("loading_tracks", en)),
+            );
+        } else if total == 0 {
             scroll = scroll.child(
                 surface_card(p, neu)
                     .flex_shrink_0()
@@ -632,7 +944,17 @@ pub fn render_browse(
                     .items_center()
                     .justify_center()
                     .text_color(p.soft)
-                    .child(tr("no_matching_tracks", en)),
+                    .child(if in_col_favorites && app.favorite_tracks.is_empty() {
+                        tr("no_favorites", en)
+                    } else if in_open_playlist && app.browse_playlist_tracks.is_empty() {
+                        if en {
+                            "This playlist has no tracks yet."
+                        } else {
+                            "Playlist ini belum memiliki lagu."
+                        }
+                    } else {
+                        tr("no_matching_tracks", en)
+                    }),
             );
         } else {
             // Virtualisasi jendela baris: hanya merender baris yang terlihat + overscan,
@@ -642,7 +964,8 @@ pub fn render_browse(
             const ROW_STRIDE: f32 = ROW_H + ROW_GAP;
             const OVERSCAN: usize = 6;
 
-            let list_top_y = header_rest_top + toolbar_spacer_h + 62.0;
+            let list_top_y =
+                header_rest_top + toolbar_spacer_h + if in_open_playlist { 148.0 } else { 62.0 };
             let vp_h = (app.viewport_h - 104.0).max(360.0);
             let list_scroll = (scroll_top - list_top_y).max(0.0);
             let first_idx = ((list_scroll / ROW_STRIDE).floor() as usize)
@@ -671,7 +994,7 @@ pub fn render_browse(
                                 .text_size(px(14.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.ink)
-                                .child(if en { "All Tracks" } else { "Semua Lagu" }),
+                                .child(list_title),
                         )
                         .child(
                             div()

@@ -327,9 +327,28 @@ pub enum BgEvent {
         name: String,
         tracks: Vec<PlayerTrack>,
     },
+    BrowsePlaylistDetailLoaded {
+        gen: u64,
+        req_gen: u64,
+        id: String,
+        name: String,
+        description: String,
+        tracks: Vec<PlayerTrack>,
+    },
     PlaylistUpdated {
         gen: u64,
         playlist: PlaylistSummary,
+    },
+    CollectionsRefreshed {
+        gen: u64,
+        playlists: Vec<PlaylistSummary>,
+        favorites: Vec<PlayerTrack>,
+    },
+    CollectionsTracksRemoved {
+        gen: u64,
+        playlist_id: Option<String>,
+        removed_count: usize,
+        failed_count: usize,
     },
     CoverReady {
         hash: String,
@@ -530,6 +549,13 @@ pub struct BanksalApp {
 
     // Browse & Album Detail State
     pub browse_scope: String,
+    pub browse_collection_tab: String,
+    pub browse_playlist_id: String,
+    pub browse_playlist_name: String,
+    pub browse_playlist_desc: String,
+    pub browse_playlist_tracks: Vec<PlayerTrack>,
+    pub browse_playlist_loading: bool,
+    pub browse_playlist_req_gen: u64,
     pub browse_tab: String,
     pub browse_search: String,
     pub browse_sort: String,
@@ -550,6 +576,10 @@ pub struct BanksalApp {
     pub collections_tab: String,
     pub collections_page: usize,
     pub collections_search: String,
+    pub playlist_loading: bool,
+    pub collections_selected_positions: HashSet<usize>,
+    pub collections_selected_favs: HashSet<String>,
+    pub collections_mutating: bool,
     pub new_playlist_name: String,
     pub new_playlist_note: String,
     pub editing_playlist_id: String,
@@ -989,6 +1019,13 @@ impl BanksalApp {
             top_song_counts: Vec::new(),
             home_hires_tracks: Vec::new(),
             browse_scope: "all".to_string(),
+            browse_collection_tab: "playlists".to_string(),
+            browse_playlist_id: String::new(),
+            browse_playlist_name: String::new(),
+            browse_playlist_desc: String::new(),
+            browse_playlist_tracks: Vec::new(),
+            browse_playlist_loading: false,
+            browse_playlist_req_gen: 0,
             browse_tab: "albums".to_string(),
             browse_search: String::new(),
             browse_sort: "default".to_string(),
@@ -1007,6 +1044,10 @@ impl BanksalApp {
             collections_tab: "playlists".to_string(),
             collections_page: 0,
             collections_search: String::new(),
+            playlist_loading: false,
+            collections_selected_positions: HashSet::new(),
+            collections_selected_favs: HashSet::new(),
+            collections_mutating: false,
             new_playlist_name: String::new(),
             new_playlist_note: String::new(),
             editing_playlist_id: String::new(),
@@ -2105,9 +2146,19 @@ impl BanksalApp {
         self.favorite_ids.clear();
         self.history_items.clear();
         self.playlists.clear();
+        self.browse_playlist_id.clear();
+        self.browse_playlist_name.clear();
+        self.browse_playlist_desc.clear();
+        self.browse_playlist_tracks.clear();
+        self.browse_playlist_loading = false;
+        self.browse_playlist_req_gen = self.browse_playlist_req_gen.wrapping_add(1);
         self.selected_playlist_id.clear();
         self.selected_playlist_name.clear();
         self.playlist_tracks.clear();
+        self.playlist_loading = false;
+        self.collections_selected_positions.clear();
+        self.collections_selected_favs.clear();
+        self.collections_mutating = false;
         self.editing_playlist_id.clear();
         self.editing_playlist_name.clear();
         self.editing_playlist_note.clear();
@@ -3643,12 +3694,7 @@ impl BanksalApp {
         });
     }
 
-    pub fn open_playlist(&mut self, id: String, name: String) {
-        self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
-        let req_gen = self.playlist_req_gen;
-        self.selected_playlist_id = id.clone();
-        self.selected_playlist_name = name.clone();
-        self.playlist_tracks.clear();
+    pub fn refresh_collections(&mut self) {
         let Some(cli) = self.client.clone() else {
             return;
         };
@@ -3656,18 +3702,236 @@ impl BanksalApp {
         let gen = self.account_gen.load(Ordering::SeqCst);
         let agen_ref = self.account_gen.clone();
         self.rt.spawn(async move {
-            if let Ok(detail) = cli.get_playlist(&id).await {
+            let (pl_res, fav_res) = tokio::join!(cli.list_playlists(), cli.list_favorites());
+            if agen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let (Ok(pls), Ok(favs)) = (pl_res, fav_res) {
+                let _ = tx.send(BgEvent::CollectionsRefreshed {
+                    gen,
+                    playlists: pls.playlists,
+                    favorites: favs.tracks,
+                });
+            }
+        });
+    }
+
+    pub fn open_browse_playlist(&mut self, pl: PlaylistSummary) {
+        self.browse_playlist_req_gen = self.browse_playlist_req_gen.wrapping_add(1);
+        let req_gen = self.browse_playlist_req_gen;
+        let id = pl.id.clone();
+        let name = pl.name.clone();
+        let desc = pl.description.clone();
+        self.browse_playlist_id = id.clone();
+        self.browse_playlist_name = name.clone();
+        self.browse_playlist_desc = desc.clone();
+        self.browse_playlist_tracks.clear();
+        self.browse_playlist_loading = true;
+        self.browse_page = 0;
+        let Some(cli) = self.client.clone() else {
+            self.browse_playlist_loading = false;
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        self.rt.spawn(async move {
+            match cli.get_playlist(&id).await {
+                Ok(detail) => {
+                    if agen_ref.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let _ = tx.send(BgEvent::BrowsePlaylistDetailLoaded {
+                        gen,
+                        req_gen,
+                        id,
+                        name: detail.playlist.name,
+                        description: detail.playlist.description,
+                        tracks: detail.tracks,
+                    });
+                }
+                Err(_) => {
+                    if agen_ref.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let _ = tx.send(BgEvent::BrowsePlaylistDetailLoaded {
+                        gen,
+                        req_gen,
+                        id,
+                        name,
+                        description: desc,
+                        tracks: Vec::new(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn close_browse_playlist(&mut self) {
+        self.browse_playlist_req_gen = self.browse_playlist_req_gen.wrapping_add(1);
+        self.browse_playlist_id.clear();
+        self.browse_playlist_name.clear();
+        self.browse_playlist_desc.clear();
+        self.browse_playlist_tracks.clear();
+        self.browse_playlist_loading = false;
+        self.browse_page = 0;
+    }
+
+    pub fn open_playlist(&mut self, id: String, name: String) {
+        self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
+        let req_gen = self.playlist_req_gen;
+        self.selected_playlist_id = id.clone();
+        self.selected_playlist_name = name.clone();
+        self.playlist_tracks.clear();
+        self.playlist_loading = true;
+        self.collections_selected_positions.clear();
+        let Some(cli) = self.client.clone() else {
+            self.playlist_loading = false;
+            return;
+        };
+        let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        self.rt.spawn(async move {
+            let tracks = match cli.get_playlist(&id).await {
+                Ok(detail) => detail.tracks,
+                Err(_) => Vec::new(),
+            };
+            if agen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _ = tx.send(BgEvent::PlaylistDetailLoaded {
+                gen,
+                req_gen,
+                id,
+                name,
+                tracks,
+            });
+        });
+    }
+
+    pub fn select_playlist_for_manage(&mut self, pl: PlaylistSummary) {
+        if self.selected_playlist_id == pl.id {
+            self.deselect_playlist_manage();
+            return;
+        }
+        self.editing_playlist_id = pl.id.clone();
+        self.editing_playlist_name = pl.name.clone();
+        self.editing_playlist_note = pl.description.clone();
+        if matches!(
+            self.active_input,
+            Some(
+                ActiveInput::NewPlaylistName
+                    | ActiveInput::NewPlaylistNote
+                    | ActiveInput::PlaylistEditName
+                    | ActiveInput::PlaylistEditNote
+            )
+        ) {
+            self.active_input = None;
+        }
+        self.open_playlist(pl.id, pl.name);
+    }
+
+    pub fn deselect_playlist_manage(&mut self) {
+        self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
+        self.selected_playlist_id.clear();
+        self.selected_playlist_name.clear();
+        self.playlist_tracks.clear();
+        self.playlist_loading = false;
+        self.collections_selected_positions.clear();
+        self.cancel_edit_playlist();
+    }
+
+    pub fn remove_selected_playlist_tracks(&mut self) {
+        if self.collections_mutating
+            || self.selected_playlist_id.is_empty()
+            || self.collections_selected_positions.is_empty()
+        {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let pid = self.selected_playlist_id.clone();
+        let len = self.playlist_tracks.len();
+        let mut positions: Vec<usize> = self
+            .collections_selected_positions
+            .iter()
+            .copied()
+            .filter(|&pos| pos < len)
+            .collect();
+        if positions.is_empty() {
+            self.collections_selected_positions.clear();
+            return;
+        }
+        // Delete from highest position to lowest so server position compaction does not shift earlier indices.
+        positions.sort_unstable_by(|a, b| b.cmp(a));
+        self.collections_mutating = true;
+        self.collections_selected_positions.clear();
+        let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        self.rt.spawn(async move {
+            let mut removed_count = 0usize;
+            let mut failed_count = 0usize;
+            for pos in positions {
                 if agen_ref.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let _ = tx.send(BgEvent::PlaylistDetailLoaded {
-                    gen,
-                    req_gen,
-                    id,
-                    name,
-                    tracks: detail.tracks,
-                });
+                match cli.remove_track_from_playlist(&pid, pos).await {
+                    Ok(()) => removed_count += 1,
+                    Err(_) => failed_count += 1,
+                }
             }
+            if agen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _ = tx.send(BgEvent::CollectionsTracksRemoved {
+                gen,
+                playlist_id: Some(pid),
+                removed_count,
+                failed_count,
+            });
+        });
+    }
+
+    pub fn remove_selected_favorites(&mut self) {
+        if self.collections_mutating || self.collections_selected_favs.is_empty() {
+            return;
+        }
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let ids: Vec<String> = self.collections_selected_favs.iter().cloned().collect();
+        let id_set: HashSet<String> = ids.iter().cloned().collect();
+        self.collections_mutating = true;
+        self.collections_selected_favs.clear();
+        self.favorite_ids.retain(|id| !id_set.contains(id));
+        self.favorite_tracks.retain(|t| !id_set.contains(&t.id));
+        let tx = self.bg_tx.clone();
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let agen_ref = self.account_gen.clone();
+        self.rt.spawn(async move {
+            let mut removed_count = 0usize;
+            let mut failed_count = 0usize;
+            for tid in ids {
+                if agen_ref.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                match cli.set_favorite(&tid, false).await {
+                    Ok(()) => removed_count += 1,
+                    Err(_) => failed_count += 1,
+                }
+            }
+            if agen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _ = tx.send(BgEvent::CollectionsTracksRemoved {
+                gen,
+                playlist_id: None,
+                removed_count,
+                failed_count,
+            });
         });
     }
 
@@ -3782,7 +4046,13 @@ impl BanksalApp {
         if self.selected_playlist_id == id {
             self.playlist_req_gen = self.playlist_req_gen.wrapping_add(1);
             self.selected_playlist_id.clear();
+            self.selected_playlist_name.clear();
             self.playlist_tracks.clear();
+            self.playlist_loading = false;
+            self.collections_selected_positions.clear();
+        }
+        if self.browse_playlist_id == id {
+            self.close_browse_playlist();
         }
         let en = self.is_english();
         let tx = self.bg_tx.clone();
@@ -7526,13 +7796,18 @@ impl BanksalApp {
                         .chain(self.local_tracks.iter())
                         .any(|t| t.is_hi_res()),
                     Route::Browse => {
-                        self.browse_tab == "tracks"
-                            && self
-                                .library_tracks
-                                .iter()
-                                .chain(self.vault_tracks.iter())
-                                .chain(self.local_tracks.iter())
-                                .any(|t| t.is_hi_res())
+                        if self.browse_scope == "collections" {
+                            self.favorite_tracks.iter().any(|t| t.is_hi_res())
+                                || self.browse_playlist_tracks.iter().any(|t| t.is_hi_res())
+                        } else {
+                            self.browse_tab == "tracks"
+                                && self
+                                    .library_tracks
+                                    .iter()
+                                    .chain(self.vault_tracks.iter())
+                                    .chain(self.local_tracks.iter())
+                                    .any(|t| t.is_hi_res())
+                        }
                     }
                     Route::Offline => self
                         .offline_tracks
@@ -8042,7 +8317,28 @@ impl BanksalApp {
                 }
                 if self.playlist_req_gen == req_gen && self.selected_playlist_id == id {
                     self.selected_playlist_name = name;
+                    let len = tracks.len();
                     self.playlist_tracks = tracks;
+                    self.playlist_loading = false;
+                    self.collections_selected_positions.retain(|&pos| pos < len);
+                }
+            }
+            BgEvent::BrowsePlaylistDetailLoaded {
+                gen,
+                req_gen,
+                id,
+                name,
+                description,
+                tracks,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if self.browse_playlist_req_gen == req_gen && self.browse_playlist_id == id {
+                    self.browse_playlist_name = name;
+                    self.browse_playlist_desc = description;
+                    self.browse_playlist_tracks = tracks;
+                    self.browse_playlist_loading = false;
                 }
             }
             BgEvent::PlaylistUpdated { gen, playlist } => {
@@ -8055,9 +8351,15 @@ impl BanksalApp {
                 }
                 if self.selected_playlist_id == playlist.id {
                     self.selected_playlist_name = updated_name.clone();
-                }
-                if self.editing_playlist_id == playlist.id {
+                    self.editing_playlist_id = playlist.id.clone();
+                    self.editing_playlist_name = updated_name.clone();
+                    self.editing_playlist_note = playlist.description.clone();
+                } else if self.editing_playlist_id == playlist.id {
                     self.cancel_edit_playlist();
+                }
+                if self.browse_playlist_id == playlist.id {
+                    self.browse_playlist_name = updated_name.clone();
+                    self.browse_playlist_desc = playlist.description.clone();
                 }
                 let msg = if self.is_english() {
                     format!("Playlist \"{updated_name}\" updated.")
@@ -8065,6 +8367,89 @@ impl BanksalApp {
                     format!("Playlist \"{updated_name}\" diperbarui.")
                 };
                 self.show_toast(msg);
+            }
+            BgEvent::CollectionsRefreshed {
+                gen,
+                playlists,
+                favorites,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.playlists = playlists;
+                self.favorite_ids = favorites.iter().map(|t| t.id.clone()).collect();
+                self.favorite_tracks = favorites;
+                self.collections_selected_favs
+                    .retain(|id| self.favorite_ids.contains(id));
+                if !self.selected_playlist_id.is_empty() {
+                    if let Some(pl) = self
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == self.selected_playlist_id)
+                        .cloned()
+                    {
+                        self.selected_playlist_name = pl.name;
+                    } else {
+                        self.deselect_playlist_manage();
+                    }
+                }
+                if !self.browse_playlist_id.is_empty()
+                    && !self.playlists.iter().any(|p| p.id == self.browse_playlist_id)
+                {
+                    self.close_browse_playlist();
+                }
+            }
+            BgEvent::CollectionsTracksRemoved {
+                gen,
+                playlist_id,
+                removed_count,
+                failed_count,
+            } => {
+                if self.account_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                self.collections_mutating = false;
+                let en = self.is_english();
+                if let Some(pid) = playlist_id {
+                    if self.selected_playlist_id == pid {
+                        let name = self.selected_playlist_name.clone();
+                        self.open_playlist(pid.clone(), name);
+                    }
+                    if self.browse_playlist_id == pid {
+                        if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
+                            self.open_browse_playlist(pl);
+                        }
+                    }
+                    self.refresh_collections();
+                    let msg = if failed_count > 0 {
+                        if en {
+                            format!("Removed {removed_count} track(s) ({failed_count} failed).")
+                        } else {
+                            format!("{removed_count} lagu dihapus ({failed_count} gagal).")
+                        }
+                    } else if en {
+                        format!("Removed {removed_count} track(s) from playlist.")
+                    } else {
+                        format!("{removed_count} lagu dihapus dari playlist.")
+                    };
+                    self.show_toast(msg);
+                } else {
+                    if failed_count > 0 {
+                        self.refresh_collections();
+                    }
+                    let msg = if failed_count > 0 {
+                        if en {
+                            format!("Removed {removed_count} favorite(s) ({failed_count} failed).")
+                        } else {
+                            format!("{removed_count} favorit dihapus ({failed_count} gagal).")
+                        }
+                    } else if en {
+                        format!("Removed {removed_count} track(s) from favorites.")
+                    } else {
+                        format!("{removed_count} lagu dihapus dari favorit.")
+                    };
+                    self.show_toast(msg);
+                }
             }
             BgEvent::CoverReady { hash, path } => {
                 self.cover_inflight.remove(&hash);
@@ -9193,6 +9578,15 @@ impl BanksalApp {
     pub fn filtered_tracks(&self) -> Vec<PlayerTrack> {
         let q = self.browse_search.trim().to_lowercase();
         let mut out: Vec<PlayerTrack> = match self.browse_scope.as_str() {
+            "collections" => {
+                if self.browse_collection_tab == "favorites" {
+                    self.favorite_tracks.clone()
+                } else if !self.browse_playlist_id.is_empty() {
+                    self.browse_playlist_tracks.clone()
+                } else {
+                    Vec::new()
+                }
+            }
             "local" => self.local_tracks.clone(),
             "global" => self
                 .library_tracks
