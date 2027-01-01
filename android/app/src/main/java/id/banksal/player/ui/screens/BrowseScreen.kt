@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
@@ -110,7 +111,6 @@ import id.banksal.player.ui.MainUiState
 import id.banksal.player.ui.components.AnimatedEqualizerBars
 import id.banksal.player.ui.components.BanksalCard
 import id.banksal.player.ui.components.BanksalTrackCard
-import id.banksal.player.ui.components.CollectionsTabContent
 import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.theme.neuPrimary
@@ -140,6 +140,7 @@ fun BrowseScreen(
     onBatchDownloadOffline: (List<PlayerTrack>) -> Unit = {},
     onShuffleTracks: (List<PlayerTrack>) -> Unit = {},
     onSelectCollectionsSubtab: (CollectionsSubtab) -> Unit = {},
+    onOpenCollectionsManager: () -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit = {},
     onCreatePlaylist: (String, String) -> Unit = { _, _ -> },
     onUpdatePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
@@ -250,7 +251,7 @@ fun BrowseScreen(
                 }
             }
 
-            if (state.detailSheet == null && state.browseTab != BrowseTab.COLLECTIONS) {
+            if (state.detailSheet == null) {
                 val filterBtnMod = if (neu) {
                     val surf = if (hasActiveFilter) {
                         Modifier.neuRecessed(
@@ -418,8 +419,51 @@ fun BrowseScreen(
             return@Column
         }
 
-        // Baris Kontrol Ringkas: Segmented [Lagu · Artis · Album · Koleksi] + Dropdown Filter Cakupan
+        // Baris Sumber Pustaka Ringkas: [Semua · Lokal · Global · Vault · Koleksi]
         val isEn = !str.isIndonesian
+        val inCollections = state.scope == "collections"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "all" to str.scopeAllShort,
+                "local" to str.scopeLocalShort,
+                "global" to str.scopeGlobalShort,
+                "personal" to str.scopeVaultShort,
+                "collections" to str.scopeCollectionsShort,
+            ).forEach { (key, label) ->
+                val active = state.scope == key
+                val tint = if (key == "local" || key == "personal") c.vault else c.accent
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) tint.copy(alpha = 0.14f) else c.lowest)
+                        .border(
+                            1.dp,
+                            if (active) tint.copy(alpha = 0.65f) else c.border,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onScopeChanged(key) }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) tint else c.soft,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Baris Kontrol Ringkas: [Lagu · Artis · Album] atau [Playlist · Favorit] saat Source = Collections
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -427,7 +471,7 @@ fun BrowseScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Segmented Tab Switcher
+            // Segmented Switcher
             val trayMod = if (neu) {
                 Modifier
                     .weight(1f)
@@ -451,80 +495,158 @@ fun BrowseScreen(
                     .border(1.dp, c.border, RoundedCornerShape(12.dp))
                     .padding(3.dp)
             }
-            Row(
-                modifier = trayMod,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf(
-                    BrowseTab.TRACKS to str.tabTracks,
-                    BrowseTab.ARTISTS to str.tabArtists,
-                    BrowseTab.ALBUMS to str.tabAlbums,
-                    BrowseTab.COLLECTIONS to (if (isEn) "Library" else "Koleksi"),
-                ).forEach { (tab, label) ->
-                    val selected = state.browseTab == tab
-                    val tabMod = if (neu && selected) {
-                        Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .neuRaised(
-                                cornerRadius = 9.dp,
-                                elevation = 3.5.dp,
-                                topColor = if (c.isDark) c.high else c.highest,
-                                bottomColor = if (c.isDark) c.base else c.surface,
-                                shadowColor = c.neuRaiseShadow,
-                                highlightColor = c.neuRaiseHighlight,
-                                rimColor = c.neuRim,
-                                borderColor = c.accentBorder,
-                                borderWidth = 1.dp,
+            if (inCollections) {
+                Row(
+                    modifier = trayMod,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        CollectionsSubtab.PLAYLISTS to "${str.playlistsLabel} (${state.playlists.size})",
+                        CollectionsSubtab.FAVORITES to "${str.favoritesLabel} (${state.favoriteTracks.size})",
+                    ).forEach { (sub, label) ->
+                        val selected = state.collectionsSubtab == sub
+                        val tabMod = if (neu && selected) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .neuRaised(
+                                    cornerRadius = 9.dp,
+                                    elevation = 3.5.dp,
+                                    topColor = if (c.isDark) c.high else c.highest,
+                                    bottomColor = if (c.isDark) c.base else c.surface,
+                                    shadowColor = c.neuRaiseShadow,
+                                    highlightColor = c.neuRaiseHighlight,
+                                    rimColor = c.neuRim,
+                                    borderColor = c.accentBorder,
+                                    borderWidth = 1.dp,
+                                )
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onSelectCollectionsSubtab(sub) }
+                        } else if (selected) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
+                                .clickable { onSelectCollectionsSubtab(sub) }
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onSelectCollectionsSubtab(sub) }
+                        }
+                        Box(modifier = tabMod, contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                color = if (selected) c.accent else c.soft,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            .clip(RoundedCornerShape(9.dp))
-                            .clickable { onBrowseTabChanged(tab) }
-                    } else if (selected) {
-                        Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(c.surface)
-                            .border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
-                            .clickable { onBrowseTabChanged(tab) }
-                    } else {
-                        Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(9.dp))
-                            .clickable { onBrowseTabChanged(tab) }
-                    }
-                    Box(
-                        modifier = tabMod,
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) c.accent else c.soft,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        }
                     }
                 }
-            }
 
-            if (state.browseTab != BrowseTab.COLLECTIONS && state.visibleTracks.isNotEmpty()) {
+                if (state.collectionsSubtab == CollectionsSubtab.FAVORITES && state.visibleTracks.isNotEmpty()) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = str.shuffleAllDesc,
+                        onClick = { onShuffleTracks(state.visibleTracks) },
+                        size = 36.dp,
+                    )
+                    RoundIconButton(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = str.playAllDesc,
+                        onClick = onPlayAll,
+                        size = 36.dp,
+                        primary = true,
+                    )
+                }
                 RoundIconButton(
-                    icon = Icons.Rounded.Shuffle,
-                    contentDescription = str.shuffleAllDesc,
-                    onClick = { onShuffleTracks(state.visibleTracks) },
+                    icon = Icons.Rounded.Edit,
+                    contentDescription = str.manageCollectionsTitle,
+                    onClick = onOpenCollectionsManager,
                     size = 36.dp,
                 )
-                RoundIconButton(
-                    icon = Icons.Rounded.PlayArrow,
-                    contentDescription = str.playAllDesc,
-                    onClick = onPlayAll,
-                    size = 36.dp,
-                    primary = true,
-                )
+            } else {
+                Row(
+                    modifier = trayMod,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        BrowseTab.TRACKS to str.tabTracks,
+                        BrowseTab.ARTISTS to str.tabArtists,
+                        BrowseTab.ALBUMS to str.tabAlbums,
+                    ).forEach { (tab, label) ->
+                        val selected = state.browseTab == tab
+                        val tabMod = if (neu && selected) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .neuRaised(
+                                    cornerRadius = 9.dp,
+                                    elevation = 3.5.dp,
+                                    topColor = if (c.isDark) c.high else c.highest,
+                                    bottomColor = if (c.isDark) c.base else c.surface,
+                                    shadowColor = c.neuRaiseShadow,
+                                    highlightColor = c.neuRaiseHighlight,
+                                    rimColor = c.neuRim,
+                                    borderColor = c.accentBorder,
+                                    borderWidth = 1.dp,
+                                )
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onBrowseTabChanged(tab) }
+                        } else if (selected) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.accentBorder, RoundedCornerShape(9.dp))
+                                .clickable { onBrowseTabChanged(tab) }
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onBrowseTabChanged(tab) }
+                        }
+                        Box(
+                            modifier = tabMod,
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) c.accent else c.soft,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                if (state.visibleTracks.isNotEmpty()) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = str.shuffleAllDesc,
+                        onClick = { onShuffleTracks(state.visibleTracks) },
+                        size = 36.dp,
+                    )
+                    RoundIconButton(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = str.playAllDesc,
+                        onClick = onPlayAll,
+                        size = 36.dp,
+                        primary = true,
+                    )
+                }
             }
         }
 
@@ -544,6 +666,183 @@ fun BrowseScreen(
                     if (state.hiResOnly) onToggleHiResOnly()
                 },
             )
+        }
+
+        if (inCollections) {
+            val q = state.searchQuery.trim()
+            val filteredPlaylists = remember(state.playlists, q) {
+                if (q.isEmpty()) state.playlists
+                else state.playlists.filter { it.name.contains(q, true) || it.description.contains(q, true) }
+            }
+            if (state.collectionsLoading && state.playlists.isEmpty() && state.favoriteTracks.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = c.accent, strokeWidth = 2.5.dp)
+                }
+            } else if (state.collectionsSubtab == CollectionsSubtab.PLAYLISTS) {
+                if (filteredPlaylists.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = null,
+                                tint = c.placeholder,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = if (state.playlists.isEmpty()) {
+                                    if (isEn) "No playlists yet. Create one in Manage Collections."
+                                    else "Belum ada playlist. Buat di halaman Kelola Koleksi."
+                                } else {
+                                    if (isEn) "No matching playlists." else "Tidak ada playlist yang cocok."
+                                },
+                                color = c.soft,
+                                fontSize = 13.sp,
+                            )
+                            if (state.playlists.isEmpty()) {
+                                TextButton(onClick = onOpenCollectionsManager) {
+                                    Text(
+                                        text = str.manageCollectionsTitle,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(filteredPlaylists, key = { it.id }) { pl ->
+                            BanksalCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenPlaylist(pl) },
+                                radius = 15.dp,
+                                backgroundColor = c.surface,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(c.accentSoft)
+                                            .border(1.dp, c.accentBorder, RoundedCornerShape(11.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.name,
+                                            color = c.ink,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(str.songsCount(pl.trackCount.toInt()))
+                                                if (pl.description.isNotBlank()) {
+                                                    append(" · ")
+                                                    append(pl.description)
+                                                }
+                                            },
+                                            color = c.soft,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = c.placeholder,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (state.visibleTracks.isEmpty()) {
+                    EmptyBrowseMessage(
+                        if (state.favoriteTracks.isEmpty()) {
+                            if (isEn) "No favorite tracks yet. Swipe right on any track to mark it as favorite."
+                            else "Belum ada lagu favorit. Geser kanan pada lagu untuk menambahkan ke favorit."
+                        } else {
+                            str.emptyTracksBrowse
+                        },
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(state.visibleTracks, key = { idx, t -> "bfav_${t.id}_$idx" }) { idx, track ->
+                            val isActive = curTrack?.id == track.id
+                            val isCached = state.cachedTrackIds.contains(track.id)
+                            val isOwn = state.isOwnVaultTrack(track)
+                            val denial = track.downloadDenial(state.userCanDownload, isOwn)
+                            val canDownload = track.isDownloadPermitted(state.userCanDownload, isOwn)
+                            SwipeableTrackContainer(
+                                isLocal = false,
+                                isFavorite = true,
+                                isCached = isCached,
+                                canDownload = canDownload,
+                                downloadDenial = denial,
+                                onInspect = { onInspectTrack(track) },
+                                onEnqueueNext = { onEnqueueNext(track) },
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onToggleOffline = { onToggleCache(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                trackTitle = track.title,
+                                trackArtist = track.artist,
+                            ) {
+                                TrackRowItem(
+                                    track = track,
+                                    coverPath = state.coverPaths[track.coverHash],
+                                    isActive = isActive,
+                                    isAnimating = isActive && isActivelyPlaying,
+                                    reduceMotion = state.settings.reduceMotion,
+                                    onClick = {
+                                        if (state.searchQuery.isNotBlank()) {
+                                            onCommitSearchHistory(state.searchQuery)
+                                        }
+                                        onPlayTrack(state.visibleTracks, idx)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
         }
 
         if (state.libraryLoading && state.visibleTracks.isEmpty() && state.visibleAlbums.isEmpty()) {
@@ -668,30 +967,6 @@ fun BrowseScreen(
                     }
                 }
             }
-            BrowseTab.COLLECTIONS -> {
-                CollectionsTabContent(
-                    state = state,
-                    bottomPadding = bottomPadding,
-                    onSelectSubtab = onSelectCollectionsSubtab,
-                    onPlayTracks = onPlayTrack,
-                    onShuffleTracks = onShuffleTracks,
-                    onBatchDownloadOffline = onBatchDownloadOffline,
-                    onToggleFavorite = onToggleFavorite,
-                    onToggleCache = onToggleCache,
-                    onInspectTrack = onInspectTrack,
-                    onEnqueueNext = onEnqueueNext,
-                    onAddToPlaylist = onAddToPlaylist,
-                    onOpenPlaylist = onOpenPlaylist,
-                    onCreatePlaylist = onCreatePlaylist,
-                    onUpdatePlaylist = onUpdatePlaylist,
-                    onDeletePlaylist = onDeletePlaylist,
-                    onToggleAutoSyncFavorites = onToggleAutoSyncFavorites,
-                    onToggleAutoSyncPlaylist = onToggleAutoSyncPlaylist,
-                    onSetAutoSyncWifiOnly = onSetAutoSyncWifiOnly,
-                    onSetAutoSyncCleanupRemoved = onSetAutoSyncCleanupRemoved,
-                    onRunAutoSyncNow = onRunAutoSyncNow,
-                )
-            }
         }
     }
 }
@@ -758,9 +1033,12 @@ private fun BrowseFilterPopupDialog(
                         "local" to str.scopeLocalShort,
                         "global" to str.scopeGlobalShort,
                         "personal" to str.scopeVaultShort,
+                        "collections" to str.scopeCollectionsShort,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         scopeOptions.forEach { (key, label) ->
@@ -768,7 +1046,6 @@ private fun BrowseFilterPopupDialog(
                             val tint = if (key == "local" || key == "personal") c.vault else c.accent
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (active) tint.copy(alpha = 0.14f) else c.base)
                                     .border(
@@ -777,7 +1054,7 @@ private fun BrowseFilterPopupDialog(
                                         RoundedCornerShape(10.dp),
                                     )
                                     .clickable { onScopeChanged(key) }
-                                    .padding(vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1338,7 +1615,7 @@ private fun DetailTrackListCard(
                             onToggleOffline = { onToggleCache(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             onRemoveFromPlaylist = if (detail.playlistId != null) {
-                                { onRemoveFromPlaylist(idx) }
+                                { onRemoveFromPlaylist(track.playlistPosition ?: idx) }
                             } else {
                                 null
                             },

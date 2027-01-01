@@ -44,6 +44,14 @@ interface BanksalStrings {
     val scopeLocalShort: String
     val scopeGlobalShort: String
     val scopeVaultShort: String
+    val scopeCollectionsShort: String
+    val playlistsLabel: String
+    val favoritesLabel: String
+    val manageCollectionsTitle: String
+    val manageCollectionsSubtitle: String
+    val selectAllLabel: String
+    val clearSelectionLabel: String
+    val removeSelectedLabel: (Int) -> String
     val scopeAllFull: String
     val scopeLocalFull: String
     val scopeGlobalFull: String
@@ -506,6 +514,14 @@ val IndonesianStrings = object : BanksalStrings {
     override val scopeLocalShort: String = "Lokal"
     override val scopeGlobalShort: String = "Global"
     override val scopeVaultShort: String = "Vault"
+    override val scopeCollectionsShort: String = "Koleksi"
+    override val playlistsLabel: String = "Playlist"
+    override val favoritesLabel: String = "Favorit"
+    override val manageCollectionsTitle: String = "Kelola Koleksi"
+    override val manageCollectionsSubtitle: String = "Kelola playlist, favorit, dan hapus banyak lagu"
+    override val selectAllLabel: String = "Pilih semua"
+    override val clearSelectionLabel: String = "Batal pilih"
+    override val removeSelectedLabel: (Int) -> String = { n -> if (n > 0) "Hapus ($n)" else "Hapus terpilih" }
     override val scopeAllFull: String = "Semua Sumber"
     override val scopeLocalFull: String = "Musik Lokal"
     override val scopeGlobalFull: String = "Katalog Global"
@@ -957,6 +973,14 @@ val EnglishStrings = object : BanksalStrings {
     override val scopeLocalShort: String = "Local"
     override val scopeGlobalShort: String = "Global"
     override val scopeVaultShort: String = "Vault"
+    override val scopeCollectionsShort: String = "Collections"
+    override val playlistsLabel: String = "Playlists"
+    override val favoritesLabel: String = "Favorites"
+    override val manageCollectionsTitle: String = "Manage Collections"
+    override val manageCollectionsSubtitle: String = "Manage playlists, favorites, and bulk track removal"
+    override val selectAllLabel: String = "Select all"
+    override val clearSelectionLabel: String = "Clear selection"
+    override val removeSelectedLabel: (Int) -> String = { n -> if (n > 0) "Remove ($n)" else "Remove selected" }
     override val scopeAllFull: String = "All Sources"
     override val scopeLocalFull: String = "Local Music"
     override val scopeGlobalFull: String = "Global Catalog"

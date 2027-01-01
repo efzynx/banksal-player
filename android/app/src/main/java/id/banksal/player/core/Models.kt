@@ -281,6 +281,7 @@ data class PlayerTrack(
     @SerialName("added_at") val addedAt: Long = 0,
     @SerialName("replay_gain_track_db") val replayGainTrackDb: Float? = null,
     @SerialName("replay_gain_album_db") val replayGainAlbumDb: Float? = null,
+    @SerialName("playlist_position") val playlistPosition: Int? = null,
 ) {
     val isLossless: Boolean
         get() {

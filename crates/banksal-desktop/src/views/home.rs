@@ -321,8 +321,11 @@ pub fn render_home(
             p,
             neu,
             cx.listener(|this, _, _, cx| {
-                this.collections_tab = "favorites".into();
-                this.navigate(Route::Collections);
+                this.browse_scope = "collections".into();
+                this.browse_collection_tab = "favorites".into();
+                this.browse_page = 0;
+                this.navigate(Route::Browse);
+                this.refresh_collections();
                 cx.notify();
             }),
         ))

@@ -58,6 +58,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchDebounceJob: Job? = null
     private var usernameCheckJob: Job? = null
     private val accountGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val collectionsRefreshGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val managedPlaylistReqGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var lastLoadedLyricsTrackId: String = ""
     private var downloadWorkerJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -143,6 +145,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 ),
                                 profileOpen = false,
                                 vaultOpen = false,
+                                collectionsOpen = false,
+                                collectionsBulkBusy = false,
+                                managedPlaylist = null,
+                                managedPlaylistTracks = emptyList(),
+                                managedPlaylistLoading = false,
                                 nowPlayingOpen = false,
                                 detailSheet = null,
                                 serverTracks = emptyList(),
@@ -408,27 +415,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         rebuildVisibleLibrary()
-        if (scope == "local") {
-            if (_ui.value.localTracks.isEmpty() && _ui.value.settings.localMusicEnabled && hasAudioStoragePermission()) {
-                scanLocalMusic()
+        when (scope) {
+            "local" -> {
+                if (_ui.value.localTracks.isEmpty() && _ui.value.settings.localMusicEnabled && hasAudioStoragePermission()) {
+                    scanLocalMusic()
+                }
             }
-        } else {
-            loadServerLibrary()
-        }
-        if (tab == BrowseTab.COLLECTIONS) {
-            refreshCollections()
+            "collections" -> refreshCollections()
+            else -> loadServerLibrary()
         }
     }
 
     fun setBrowseTab(tab: BrowseTab) {
         _ui.update { it.copy(browseTab = tab, detailSheet = null) }
-        if (tab == BrowseTab.COLLECTIONS) {
-            refreshCollections()
-        }
     }
 
     fun setCollectionsSubtab(sub: CollectionsSubtab) {
-        _ui.update { it.copy(collectionsSubtab = sub) }
+        _ui.update { it.copy(collectionsSubtab = sub, detailSheet = null) }
+        rebuildVisibleLibrary()
         refreshCollections()
     }
 
@@ -443,14 +447,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setProfileOpen(open: Boolean) {
-        _ui.update { it.copy(profileOpen = open, vaultOpen = if (open) false else it.vaultOpen) }
+        _ui.update {
+            it.copy(
+                profileOpen = open,
+                vaultOpen = if (open) false else it.vaultOpen,
+                collectionsOpen = if (open) false else it.collectionsOpen,
+            )
+        }
         if (open) {
             refreshProfileData()
         }
     }
 
     fun setVaultOpen(open: Boolean) {
-        _ui.update { it.copy(vaultOpen = open, profileOpen = if (open) false else it.profileOpen) }
+        _ui.update {
+            it.copy(
+                vaultOpen = open,
+                profileOpen = if (open) false else it.profileOpen,
+                collectionsOpen = if (open) false else it.collectionsOpen,
+            )
+        }
         if (open) {
             refreshProfileData()
         }
@@ -458,6 +474,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openVaultManager() {
         setVaultOpen(true)
+    }
+
+    fun setCollectionsOpen(open: Boolean) {
+        if (!open) {
+            managedPlaylistReqGen.incrementAndGet()
+        }
+        _ui.update {
+            it.copy(
+                collectionsOpen = open,
+                profileOpen = if (open) false else it.profileOpen,
+                vaultOpen = if (open) false else it.vaultOpen,
+                managedPlaylist = if (open) it.managedPlaylist else null,
+                managedPlaylistTracks = if (open) it.managedPlaylistTracks else emptyList(),
+                managedPlaylistLoading = if (open) it.managedPlaylistLoading else false,
+            )
+        }
+        if (open) {
+            refreshCollections()
+        }
+    }
+
+    fun openCollectionsManager() {
+        setCollectionsOpen(true)
     }
 
     fun setAddAccountOpen(open: Boolean) {
@@ -573,6 +612,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             expiredSessionInfo = null,
                             profileOpen = false,
                     vaultOpen = false,
+                            collectionsOpen = false,
+                            collectionsBulkBusy = false,
+                            managedPlaylist = null,
+                            managedPlaylistTracks = emptyList(),
+                            managedPlaylistLoading = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -659,6 +703,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             expiredSessionInfo = null,
                             profileOpen = false,
                     vaultOpen = false,
+                            collectionsOpen = false,
+                            collectionsBulkBusy = false,
+                            managedPlaylist = null,
+                            managedPlaylistTracks = emptyList(),
+                            managedPlaylistLoading = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -728,6 +777,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     nowPlayingOpen = false,
                     profileOpen = false,
                     vaultOpen = false,
+                    collectionsOpen = false,
+                    collectionsBulkBusy = false,
+                    managedPlaylist = null,
+                    managedPlaylistTracks = emptyList(),
+                    managedPlaylistLoading = false,
                     addAccountOpen = false,
                     expiredSessionInfo = null,
                     detailSheet = null,
@@ -777,12 +831,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setScope(scope: String) {
         _ui.update { it.copy(scope = scope, detailSheet = null) }
         rebuildVisibleLibrary()
-        if (scope == "local") {
-            if (_ui.value.localTracks.isEmpty() && _ui.value.settings.localMusicEnabled && hasAudioStoragePermission()) {
-                scanLocalMusic()
+        when (scope) {
+            "local" -> {
+                if (_ui.value.localTracks.isEmpty() && _ui.value.settings.localMusicEnabled && hasAudioStoragePermission()) {
+                    scanLocalMusic()
+                }
             }
-        } else {
-            loadServerLibrary()
+            "collections" -> refreshCollections()
+            else -> loadServerLibrary()
         }
     }
 
@@ -792,7 +848,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchDebounceJob?.cancel()
         searchDebounceJob = viewModelScope.launch {
             delay(320)
-            if (_ui.value.scope != "local") {
+            val sc = _ui.value.scope
+            if (sc != "local" && sc != "collections") {
                 loadServerLibrary()
             }
         }
@@ -855,7 +912,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (st.scope == "local" || (st.scope == "all" && st.settings.localMusicEnabled && hasAudioStoragePermission())) {
             scanLocalMusic()
         }
-        if (st.scope != "local") {
+        if (st.scope == "collections") {
+            refreshCollections()
+        } else if (st.scope != "local") {
             loadServerLibrary()
             loadVaultQuota()
             refreshCollections()
@@ -1097,21 +1156,172 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCollections() {
         if (_ui.value.account == null) return
+        val gen = accountGen.get()
+        val reqGen = collectionsRefreshGen.incrementAndGet()
         _ui.update { it.copy(collectionsLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val favs = bridge.listFavorites().getOrNull()
             val pls = bridge.listPlaylists().getOrNull()
+            if (accountGen.get() != gen || collectionsRefreshGen.get() != reqGen) return@launch
             _ui.update { s ->
+                val nextPlaylists = pls ?: s.playlists
+                val nextManaged = s.managedPlaylist?.let { cur ->
+                    nextPlaylists.firstOrNull { it.id == cur.id }
+                }
                 s.copy(
                     collectionsLoading = false,
                     favoriteTracks = favs ?: s.favoriteTracks,
-                    playlists = pls ?: s.playlists,
+                    playlists = nextPlaylists,
+                    managedPlaylist = nextManaged,
+                    managedPlaylistTracks = if (nextManaged == null) emptyList() else s.managedPlaylistTracks,
                 )
+            }
+            if (_ui.value.scope == "collections") {
+                rebuildVisibleLibrary()
             }
             if (!favs.isNullOrEmpty()) {
                 prefetchCovers(favs.map { it.coverHash }.distinct().take(40))
             }
             runAutoSyncIfEligible(force = false)
+        }
+    }
+
+    fun openManagedPlaylist(playlist: PlaylistSummary) {
+        val gen = accountGen.get()
+        val reqGen = managedPlaylistReqGen.incrementAndGet()
+        _ui.update {
+            it.copy(
+                managedPlaylist = playlist,
+                managedPlaylistTracks = emptyList(),
+                managedPlaylistLoading = true,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            bridge.getPlaylist(playlist.id)
+                .onSuccess { detail ->
+                    if (accountGen.get() != gen || managedPlaylistReqGen.get() != reqGen) return@onSuccess
+                    _ui.update { s ->
+                        if (s.managedPlaylist?.id != playlist.id) return@update s
+                        s.copy(
+                            managedPlaylist = detail.playlist,
+                            managedPlaylistTracks = detail.tracks,
+                            managedPlaylistLoading = false,
+                        )
+                    }
+                    prefetchCovers(detail.tracks.map { it.coverHash }.distinct().take(60))
+                }
+                .onFailure { err ->
+                    if (accountGen.get() != gen || managedPlaylistReqGen.get() != reqGen) return@onFailure
+                    _ui.update { s ->
+                        if (s.managedPlaylist?.id != playlist.id) return@update s
+                        s.copy(
+                            managedPlaylistLoading = false,
+                            statusMessage = err.message,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun closeManagedPlaylist() {
+        managedPlaylistReqGen.incrementAndGet()
+        _ui.update {
+            it.copy(
+                managedPlaylist = null,
+                managedPlaylistTracks = emptyList(),
+                managedPlaylistLoading = false,
+            )
+        }
+    }
+
+    fun removeTracksFromPlaylist(playlistId: String, positions: Set<Int>) {
+        if (_ui.value.collectionsBulkBusy || positions.isEmpty()) return
+        val gen = accountGen.get()
+        val currentTracks = _ui.value.managedPlaylistTracks
+        // Resolve each displayed index to the server's persisted playlist_position (fallback to index on older servers),
+        // then delete descending so server compaction never shifts earlier positions.
+        val sortedDesc = positions
+            .mapNotNull { idx -> currentTracks.getOrNull(idx)?.let { it.playlistPosition ?: idx } }
+            .filter { it >= 0 }
+            .distinct()
+            .sortedDescending()
+        if (sortedDesc.isEmpty()) return
+        collectionsRefreshGen.incrementAndGet()
+        managedPlaylistReqGen.incrementAndGet()
+        _ui.update { it.copy(collectionsBulkBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var removed = 0
+            var failed = 0
+            for (pos in sortedDesc) {
+                if (accountGen.get() != gen) return@launch
+                val res = bridge.removeTrackFromPlaylist(playlistId, pos)
+                if (res.isSuccess) removed++ else failed++
+            }
+            if (accountGen.get() != gen) return@launch
+            _ui.update { s ->
+                val msg = if (failed > 0) {
+                    if (uiStrings().isIndonesian) "$removed lagu dihapus ($failed gagal)."
+                    else "Removed $removed track(s) ($failed failed)."
+                } else {
+                    if (uiStrings().isIndonesian) "$removed lagu dihapus dari playlist."
+                    else "Removed $removed track(s) from playlist."
+                }
+                s.copy(
+                    collectionsBulkBusy = false,
+                    statusMessage = msg,
+                )
+            }
+            _ui.value.managedPlaylist?.takeIf { it.id == playlistId }?.let { openManagedPlaylist(it) }
+            _ui.value.detailSheet?.takeIf { it.playlistId == playlistId }?.let { sheet ->
+                val pl = _ui.value.playlists.firstOrNull { it.id == playlistId }
+                    ?: PlaylistSummary(id = playlistId, name = sheet.title)
+                openPlaylist(pl)
+            }
+            refreshCollections()
+        }
+    }
+
+    fun removeFavorites(trackIds: Set<String>) {
+        if (_ui.value.collectionsBulkBusy || trackIds.isEmpty()) return
+        val gen = accountGen.get()
+        val ids = trackIds.toList()
+        collectionsRefreshGen.incrementAndGet()
+        _ui.update { it.copy(collectionsBulkBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val removedIds = HashSet<String>()
+            var failed = 0
+            for (tid in ids) {
+                if (accountGen.get() != gen) return@launch
+                val res = bridge.toggleFavorite(tid, false)
+                if (res.isSuccess) removedIds.add(tid) else failed++
+            }
+            if (accountGen.get() != gen) return@launch
+            _ui.update { s ->
+                fun upd(list: List<PlayerTrack>) =
+                    list.map { if (it.id in removedIds) it.copy(favorite = false) else it }
+                val msg = if (failed > 0) {
+                    if (uiStrings().isIndonesian) "${removedIds.size} favorit dihapus ($failed gagal)."
+                    else "Removed ${removedIds.size} favorite(s) ($failed failed)."
+                } else {
+                    if (uiStrings().isIndonesian) "${removedIds.size} lagu dihapus dari favorit."
+                    else "Removed ${removedIds.size} track(s) from favorites."
+                }
+                s.copy(
+                    collectionsBulkBusy = false,
+                    serverTracks = upd(s.serverTracks),
+                    favoriteTracks = s.favoriteTracks.filterNot { it.id in removedIds },
+                    detailSheet = s.detailSheet?.let { d -> d.copy(tracks = upd(d.tracks)) },
+                    player = s.player.copy(
+                        currentTrack = s.player.currentTrack?.let {
+                            if (it.id in removedIds) it.copy(favorite = false) else it
+                        },
+                        queue = upd(s.player.queue),
+                    ),
+                    statusMessage = msg,
+                )
+            }
+            rebuildVisibleLibrary()
+            refreshCollections()
         }
     }
 
@@ -1345,9 +1555,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 d
                             }
                         }
+                        val nextManaged = s.managedPlaylist?.let { m ->
+                            if (m.id == playlistId) updated else m
+                        }
                         s.copy(
                             playlists = nextPlaylists,
                             detailSheet = nextDetail,
+                            managedPlaylist = nextManaged,
                             statusMessage = if (uiStrings().isIndonesian) {
                                 "Playlist \"${updated.name}\" diperbarui."
                             } else {
@@ -1375,9 +1589,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bridge.deletePlaylist(playlistId)
                 .onSuccess {
                     _ui.update { s ->
+                        val closingManaged = s.managedPlaylist?.id == playlistId
                         s.copy(
                             playlists = s.playlists.filterNot { it.id == playlistId },
                             detailSheet = if (s.detailSheet?.playlistId == playlistId) null else s.detailSheet,
+                            managedPlaylist = if (closingManaged) null else s.managedPlaylist,
+                            managedPlaylistTracks = if (closingManaged) emptyList() else s.managedPlaylistTracks,
+                            managedPlaylistLoading = if (closingManaged) false else s.managedPlaylistLoading,
                             statusMessage = if (uiStrings().isIndonesian) {
                                 "Playlist dihapus."
                             } else {
@@ -2493,6 +2711,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             account = acct,
                             expiredSessionInfo = null,
+                            collectionsOpen = false,
+                            collectionsBulkBusy = false,
+                            managedPlaylist = null,
+                            managedPlaylistTracks = emptyList(),
+                            managedPlaylistLoading = false,
                             nowPlayingOpen = false,
                             detailSheet = null,
                             serverTracks = emptyList(),
@@ -2578,6 +2801,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 expiredSessionInfo = null,
                                 profileOpen = false,
                                 vaultOpen = false,
+                                collectionsOpen = false,
+                                collectionsBulkBusy = false,
+                                managedPlaylist = null,
+                                managedPlaylistTracks = emptyList(),
+                                managedPlaylistLoading = false,
                                 nowPlayingOpen = false,
                                 detailSheet = null,
                                 offlineEntries = emptyList(),
@@ -3540,10 +3768,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadServerLibrary() {
         val sc = _ui.value.scope
-        val q = _ui.value.searchQuery
+        if (sc == "local") return
+        val effectiveScope = if (sc == "collections") "all" else sc
+        val q = if (sc == "collections") "" else _ui.value.searchQuery
         _ui.update { it.copy(libraryLoading = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            bridge.loadLibrary(sc, q)
+            bridge.loadLibrary(effectiveScope, q)
                 .onSuccess { lib ->
                     _ui.update {
                         it.copy(
@@ -3661,6 +3891,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return title.lowercase().contains(q) ||
                 artist.lowercase().contains(q) ||
                 album.lowercase().contains(q)
+        }
+
+        if (scope == "collections") {
+            val filteredFavs = st.favoriteTracks.filter { match(it.title, it.artist, it.album) }
+            val tracks = filterAndSortTracks(filteredFavs, st.sortMode, st.hiResOnly, st.losslessOnly)
+            _ui.update { it.copy(visibleTracks = tracks) }
+            return
         }
 
         val filteredLocal = if (st.settings.localMusicEnabled) {
@@ -4126,7 +4363,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     s.copy(
                         serverTracks = upd(s.serverTracks),
-                        visibleTracks = upd(s.visibleTracks),
+                        visibleTracks = if (s.scope == "collections") {
+                            filterAndSortTracks(
+                                nextFavList.filter { t ->
+                                    val q = s.searchQuery.trim().lowercase()
+                                    q.isEmpty() ||
+                                        t.title.lowercase().contains(q) ||
+                                        t.artist.lowercase().contains(q) ||
+                                        t.album.lowercase().contains(q)
+                                },
+                                s.sortMode,
+                                s.hiResOnly,
+                                s.losslessOnly,
+                            )
+                        } else {
+                            upd(s.visibleTracks)
+                        },
                         favoriteTracks = nextFavList,
                         detailSheet = s.detailSheet?.let { d -> d.copy(tracks = upd(d.tracks)) },
                         player = s.player.copy(
