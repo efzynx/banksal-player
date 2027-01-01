@@ -658,10 +658,18 @@ data class BillingPlan(
 )
 
 @Serializable
+data class BillingBYOAddon(
+    val enabled: Boolean = false,
+    @SerialName("price_idr") val priceIdr: Long = 0L,
+    @SerialName("billing_period") val billingPeriod: String = "once",
+)
+
+@Serializable
 data class BillingPlansPayload(
     @SerialName("billing_enabled") val billingEnabled: Boolean = false,
     @SerialName("donation_min_idr") val donationMinIdr: Long = 10_000L,
     @SerialName("donation_max_idr") val donationMaxIdr: Long = 10_000_000L,
+    @SerialName("byo_addon") val byoAddon: BillingBYOAddon? = null,
     val plans: List<BillingPlan> = emptyList(),
 )
 
@@ -744,6 +752,11 @@ data class BillingSubscriptionPayload(
     @SerialName("tier_source") val tierSource: String = "manual",
     @SerialName("access_active") val accessActive: Boolean = false,
     @SerialName("in_grace") val inGrace: Boolean = false,
+    @SerialName("byo_active") val byoActive: Boolean = false,
+    @SerialName("byo_purchased") val byoPurchased: Boolean = false,
+    @SerialName("byo_purchased_at") val byoPurchasedAt: Long = 0L,
+    @SerialName("byo_permanent") val byoPermanent: Boolean = false,
+    @SerialName("byo_source") val byoSource: String = "none",
     val subscription: BillingSubscription? = null,
 )
 

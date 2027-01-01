@@ -323,6 +323,7 @@ fun BillingDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     var channelsError by remember { mutableStateOf<String?>(null) }
+    var subError by remember { mutableStateOf<String?>(null) }
     var plansPayload by remember { mutableStateOf(BillingPlansPayload()) }
     var channels by remember { mutableStateOf<List<BillingChannel>>(emptyList()) }
     var subPayload by remember { mutableStateOf<BillingSubscriptionPayload?>(null) }
@@ -404,6 +405,7 @@ fun BillingDialog(
         errorMsg = null
         infoMsg = null
         channelsError = null
+        subError = null
         scope.launch {
             val plansRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingPlans() }
             val chRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingChannels() }
@@ -422,7 +424,13 @@ fun BillingDialog(
                 selectedChannel = ""
                 channelsError = err.message ?: str.billingNoChannels
             }
-            subRes.onSuccess { subPayload = it }
+            subRes.onSuccess {
+                subPayload = it
+                subError = null
+            }.onFailure { err ->
+                subPayload = null
+                subError = err.message ?: str.billingByoStatusUnknown
+            }
             ordListRes.onSuccess { orders = it }
 
             // Pulihkan order pending / awaiting_verification tersimpan untuk akun ini bila ada.
@@ -467,6 +475,7 @@ fun BillingDialog(
         errorMsg = null
         infoMsg = null
         channelsError = null
+        subError = null
         loadData(opGen = opGen, opPendingKey = pendingKey)
     }
 
@@ -653,8 +662,19 @@ fun BillingDialog(
                                     color = c.soft,
                                     fontSize = 12.5.sp,
                                 )
+                            } else if (ord.kind == "byo_unlock") {
+                                Text(
+                                    str.billingByoBadge,
+                                    color = c.vault,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
-                            Text(str.billingPaidSubtitle, color = c.soft, fontSize = 12.sp)
+                            Text(
+                                if (ord.kind == "byo_unlock") str.billingByoPaidSubtitle else str.billingPaidSubtitle,
+                                color = c.soft,
+                                fontSize = 12.sp,
+                            )
                             Button(
                                 onClick = onDismiss,
                                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onPrimary),
@@ -1463,6 +1483,96 @@ fun BillingDialog(
                                                 }
                                             },
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        val byoAddon = plansPayload.byoAddon
+                        if (byoAddon != null && byoAddon.enabled && byoAddon.priceIdr > 0L) {
+                            val subLoaded = subPayload != null
+                            val byoPermanent = subPayload?.let { it.byoPermanent || it.isOwner || it.byoPurchased } == true
+                            val byoViaTier = subLoaded && !byoPermanent && subPayload?.byoSource == "tier"
+                            HorizontalDivider(color = c.border)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.vault.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(str.billingByoTitle, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = c.vault.copy(alpha = 0.16f),
+                                        ) {
+                                            Text(
+                                                str.billingByoBadge,
+                                                color = c.vault,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        formatIdr(byoAddon.priceIdr),
+                                        color = c.ink,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Text(
+                                        when {
+                                            !subLoaded -> subError ?: str.billingByoStatusUnknown
+                                            byoPermanent -> str.billingByoPermanentHint
+                                            byoViaTier -> str.billingByoTierHint
+                                            else -> str.billingByoSubtitle
+                                        },
+                                        color = c.soft,
+                                        fontSize = 12.sp,
+                                    )
+                                    if (!subLoaded) {
+                                        OutlinedButton(
+                                            enabled = !loading,
+                                            onClick = { loadData() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(str.billingByoRetryStatus)
+                                        }
+                                    } else {
+                                        Button(
+                                            enabled = plansPayload.billingEnabled && !hasActiveOrder && !byoPermanent,
+                                            onClick = {
+                                                errorMsg = null
+                                                target = MobileCheckoutTarget(
+                                                    kind = "byo_unlock",
+                                                    title = str.billingByoTitle,
+                                                    billingPeriod = "once",
+                                                    amountIdr = byoAddon.priceIdr,
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = c.accent,
+                                                contentColor = c.onPrimary,
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                when {
+                                                    byoPermanent -> str.billingByoUnlocked
+                                                    byoViaTier -> "${str.billingByoKeepForever} — ${formatIdr(byoAddon.priceIdr)}"
+                                                    else -> "${str.billingByoUnlock} — ${formatIdr(byoAddon.priceIdr)}"
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }

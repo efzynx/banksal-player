@@ -132,6 +132,7 @@ fun SettingsScreen(
     onSetCrossfeedLevel: (Float) -> Unit = {},
     isBatteryOptimizationIgnored: Boolean = true,
     onRequestBatteryOptimization: () -> Unit = {},
+    onBillingSettled: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -206,7 +207,7 @@ fun SettingsScreen(
             )
 
             SettingsSubpage.CRASH_REPORTS -> SettingsCrashReportsPage()
-            SettingsSubpage.ABOUT -> SettingsAboutPage(state = state)
+            SettingsSubpage.ABOUT -> SettingsAboutPage(state = state, onBillingSettled = onBillingSettled)
         }
     }
 }
@@ -2153,7 +2154,10 @@ private fun SettingsCrashReportsPage() {
 }
 
 @Composable
-private fun SettingsAboutPage(state: MainUiState) {
+private fun SettingsAboutPage(
+    state: MainUiState,
+    onBillingSettled: () -> Unit = {},
+) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val isId = str.isIndonesian
@@ -2269,7 +2273,7 @@ private fun SettingsAboutPage(state: MainUiState) {
             accountId = state.account.id.ifBlank { state.profileUser?.id?.toString().orEmpty() },
             initialEmail = state.profileUser?.email.orEmpty(),
             onDismiss = { showQrisDialog = false },
-            onSettled = {},
+            onSettled = onBillingSettled,
         )
     }
 }

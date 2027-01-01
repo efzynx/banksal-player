@@ -360,9 +360,9 @@ fun VaultScreen(
                             BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 16.dp) {
                                 Text(
                                     text = if (isEn) {
-                                        "BYO R2 is not enabled on this account yet. Ask an admin or upgrade to a BYO plan."
+                                        "BYO R2 is not enabled on this account yet. Check Plans & Billing for available unlock options (including one-time lifetime unlock where offered), or contact an admin."
                                     } else {
-                                        "Fitur BYO R2 belum aktif pada akun ini. Hubungi admin atau pilih paket BYO."
+                                        "Fitur BYO R2 belum aktif pada akun ini. Cek menu Paket & Billing untuk opsi aktivasi yang tersedia (termasuk pembelian sekali bayar bila diaktifkan), atau hubungi admin."
                                     },
                                     color = c.accent,
                                     fontSize = 12.sp,

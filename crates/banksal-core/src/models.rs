@@ -1014,6 +1014,16 @@ pub struct BillingPlan {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BillingBYOAddon {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub price_idr: i64,
+    #[serde(default)]
+    pub billing_period: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BillingPlansResponse {
     #[serde(default)]
     pub billing_enabled: bool,
@@ -1021,6 +1031,8 @@ pub struct BillingPlansResponse {
     pub donation_min_idr: i64,
     #[serde(default)]
     pub donation_max_idr: i64,
+    #[serde(default)]
+    pub byo_addon: Option<BillingBYOAddon>,
     #[serde(default)]
     pub plans: Vec<BillingPlan>,
 }
@@ -1195,6 +1207,16 @@ pub struct BillingSubscriptionResponse {
     pub access_active: bool,
     #[serde(default)]
     pub in_grace: bool,
+    #[serde(default)]
+    pub byo_active: bool,
+    #[serde(default)]
+    pub byo_purchased: bool,
+    #[serde(default)]
+    pub byo_purchased_at: i64,
+    #[serde(default)]
+    pub byo_permanent: bool,
+    #[serde(default)]
+    pub byo_source: String,
     #[serde(default)]
     pub subscription: Option<BillingSubscription>,
 }
