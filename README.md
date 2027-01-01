@@ -150,4 +150,6 @@ See [`AGENTS.md`](AGENTS.md) for architecture invariants, JNI sync rules, and ve
 
 ## License
 
-Licensed under the [GNU General Public License v3.0](LICENSE).
+Copyright (C) 2026–2027 Ahmad Fauzan Adiman.
+
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
