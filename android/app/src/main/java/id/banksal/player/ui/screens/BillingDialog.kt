@@ -323,6 +323,7 @@ fun BillingDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     var channelsError by remember { mutableStateOf<String?>(null) }
+    var subError by remember { mutableStateOf<String?>(null) }
     var plansPayload by remember { mutableStateOf(BillingPlansPayload()) }
     var channels by remember { mutableStateOf<List<BillingChannel>>(emptyList()) }
     var subPayload by remember { mutableStateOf<BillingSubscriptionPayload?>(null) }
@@ -404,6 +405,7 @@ fun BillingDialog(
         errorMsg = null
         infoMsg = null
         channelsError = null
+        subError = null
         scope.launch {
             val plansRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingPlans() }
             val chRes = withContext(Dispatchers.IO) { BanksalNativeBridge.getBillingChannels() }
@@ -422,7 +424,13 @@ fun BillingDialog(
                 selectedChannel = ""
                 channelsError = err.message ?: str.billingNoChannels
             }
-            subRes.onSuccess { subPayload = it }
+            subRes.onSuccess {
+                subPayload = it
+                subError = null
+            }.onFailure { err ->
+                subPayload = null
+                subError = err.message ?: str.billingByoStatusUnknown
+            }
             ordListRes.onSuccess { orders = it }
 
             // Pulihkan order pending / awaiting_verification tersimpan untuk akun ini bila ada.
@@ -467,6 +475,7 @@ fun BillingDialog(
         errorMsg = null
         infoMsg = null
         channelsError = null
+        subError = null
         loadData(opGen = opGen, opPendingKey = pendingKey)
     }
 
@@ -1481,8 +1490,9 @@ fun BillingDialog(
 
                         val byoAddon = plansPayload.byoAddon
                         if (byoAddon != null && byoAddon.enabled && byoAddon.priceIdr > 0L) {
+                            val subLoaded = subPayload != null
                             val byoPermanent = subPayload?.let { it.byoPermanent || it.isOwner || it.byoPurchased } == true
-                            val byoViaTier = !byoPermanent && subPayload?.byoSource == "tier"
+                            val byoViaTier = subLoaded && !byoPermanent && subPayload?.byoSource == "tier"
                             HorizontalDivider(color = c.border)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -1521,6 +1531,7 @@ fun BillingDialog(
                                     )
                                     Text(
                                         when {
+                                            !subLoaded -> subError ?: str.billingByoStatusUnknown
                                             byoPermanent -> str.billingByoPermanentHint
                                             byoViaTier -> str.billingByoTierHint
                                             else -> str.billingByoSubtitle
@@ -1528,30 +1539,40 @@ fun BillingDialog(
                                         color = c.soft,
                                         fontSize = 12.sp,
                                     )
-                                    Button(
-                                        enabled = plansPayload.billingEnabled && !hasActiveOrder && !byoPermanent,
-                                        onClick = {
-                                            errorMsg = null
-                                            target = MobileCheckoutTarget(
-                                                kind = "byo_unlock",
-                                                title = str.billingByoTitle,
-                                                billingPeriod = "once",
-                                                amountIdr = byoAddon.priceIdr,
-                                            )
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = c.accent,
-                                            contentColor = c.onPrimary,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            when {
-                                                byoPermanent -> str.billingByoUnlocked
-                                                byoViaTier -> "${str.billingByoKeepForever} — ${formatIdr(byoAddon.priceIdr)}"
-                                                else -> "${str.billingByoUnlock} — ${formatIdr(byoAddon.priceIdr)}"
+                                    if (!subLoaded) {
+                                        OutlinedButton(
+                                            enabled = !loading,
+                                            onClick = { loadData() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(str.billingByoRetryStatus)
+                                        }
+                                    } else {
+                                        Button(
+                                            enabled = plansPayload.billingEnabled && !hasActiveOrder && !byoPermanent,
+                                            onClick = {
+                                                errorMsg = null
+                                                target = MobileCheckoutTarget(
+                                                    kind = "byo_unlock",
+                                                    title = str.billingByoTitle,
+                                                    billingPeriod = "once",
+                                                    amountIdr = byoAddon.priceIdr,
+                                                )
                                             },
-                                        )
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = c.accent,
+                                                contentColor = c.onPrimary,
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                when {
+                                                    byoPermanent -> str.billingByoUnlocked
+                                                    byoViaTier -> "${str.billingByoKeepForever} — ${formatIdr(byoAddon.priceIdr)}"
+                                                    else -> "${str.billingByoUnlock} — ${formatIdr(byoAddon.priceIdr)}"
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }

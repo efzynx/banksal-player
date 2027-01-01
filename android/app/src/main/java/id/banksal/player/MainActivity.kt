@@ -1090,6 +1090,7 @@ private fun BanksalRootApp(
                             } catch (_: Throwable) {
                             }
                         },
+                        onBillingSettled = vm::refreshProfileData,
                     )
                 }
             }

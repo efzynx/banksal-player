@@ -200,9 +200,9 @@ pub fn render_billing(
                         div().text_size(px(12.5)).text_color(p.soft).child(
                             if ord.kind == "byo_unlock" {
                                 if en {
-                                    "BYO R2 lifetime access is now permanently active on your account. Connect your R2 bucket in Vault → BYO R2."
+                                    "BYO R2 lifetime access is now permanently active on your account. Open Vault → BYO R2 and choose Open Web Console to connect your Cloudflare R2 bucket, then return here to upload and stream."
                                 } else {
-                                    "Akses BYO R2 seumur hidup kini aktif permanen di akun Anda. Hubungkan bucket R2 Anda di Vault → BYO R2."
+                                    "Akses BYO R2 seumur hidup kini aktif permanen di akun Anda. Buka Vault → BYO R2 lalu pilih Buka Web Console untuk menghubungkan bucket Cloudflare R2 Anda, setelah itu bucket langsung bisa dipakai di sini."
                                 }
                             } else if en {
                                 "Your tier, Vault quota, and features have been refreshed."
@@ -1693,6 +1693,8 @@ pub fn render_billing(
     // Standalone One-Time BYO R2 Lifetime Unlock card (independent of subscription tier)
     if let Some(addon) = app.billing_plans.byo_addon.clone() {
         if addon.enabled && addon.price_idr > 0 {
+            let sub_loaded = app.billing_sub.is_some();
+            let sub_failed = !sub_loaded && !app.billing_sub_error.is_empty();
             let byo_permanent = app
                 .billing_sub
                 .as_ref()
@@ -1702,7 +1704,19 @@ pub fn render_billing(
                 .as_ref()
                 .is_some_and(|s| !byo_permanent && s.byo_source == "tier");
             let byo_price = addon.price_idr;
-            let byo_btn_label = if byo_permanent {
+            let byo_btn_label = if !sub_loaded {
+                if sub_failed {
+                    if en {
+                        "Retry Status".to_string()
+                    } else {
+                        "Muat Ulang Status".to_string()
+                    }
+                } else if en {
+                    "Checking Status...".to_string()
+                } else {
+                    "Memeriksa Status...".to_string()
+                }
+            } else if byo_permanent {
                 if en {
                     "BYO R2 Unlocked".to_string()
                 } else {
@@ -1719,7 +1733,13 @@ pub fn render_billing(
             } else {
                 format!("Buka BYO R2 — {}", fmt_idr(byo_price))
             };
-            let byo_note = if byo_permanent {
+            let byo_note = if !sub_loaded {
+                if en {
+                    "Unable to verify current BYO R2 ownership yet. Reload account status before purchasing."
+                } else {
+                    "Status kepemilikan BYO R2 belum dapat diverifikasi. Muat ulang status akun sebelum membeli."
+                }
+            } else if byo_permanent {
                 let src = app
                     .billing_sub
                     .as_ref()
@@ -1843,14 +1863,26 @@ pub fn render_billing(
                                         }),
                                 ),
                         )
-                        .child(if byo_permanent || has_active_order || !enabled {
+                        .child(if !sub_loaded {
+                            if sub_failed {
+                                neu_pill("billing-byo-retry-btn", byo_btn_label, false, p, neu)
+                                    .px(px(20.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.load_billing_data();
+                                        cx.notify();
+                                    }))
+                            } else {
+                                neu_pill("billing-byo-btn", byo_btn_label, false, p, neu)
+                                    .px(px(20.0))
+                            }
+                        } else if byo_permanent || has_active_order || !enabled {
                             neu_pill("billing-byo-btn", byo_btn_label, byo_permanent, p, neu)
                                 .px(px(20.0))
                         } else {
                             primary_btn("billing-byo-btn", byo_btn_label, p, neu)
                                 .px(px(24.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !enabled || this.active_billing_order().is_some() {
+                                    if !enabled || this.billing_sub.is_none() || this.active_billing_order().is_some() {
                                         return;
                                     }
                                     this.billing_error.clear();

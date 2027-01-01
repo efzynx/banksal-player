@@ -431,7 +431,7 @@ pub enum BgEvent {
         account_id: String,
         plans: Result<banksal_core::BillingPlansResponse, String>,
         channels: Result<Vec<banksal_core::BillingChannel>, String>,
-        subscription: Option<banksal_core::BillingSubscriptionResponse>,
+        subscription: Result<banksal_core::BillingSubscriptionResponse, String>,
         orders: Vec<banksal_core::BillingOrder>,
     },
     BillingOrderUpdated {
@@ -679,6 +679,7 @@ pub struct BanksalApp {
     pub billing_channels: Vec<banksal_core::BillingChannel>,
     pub billing_channels_error: String,
     pub billing_sub: Option<banksal_core::BillingSubscriptionResponse>,
+    pub billing_sub_error: String,
     pub billing_orders: Vec<banksal_core::BillingOrder>,
     pub billing_yearly: bool,
     pub billing_donation_input: String,
@@ -1127,6 +1128,7 @@ impl BanksalApp {
             billing_channels: Vec::new(),
             billing_channels_error: String::new(),
             billing_sub: None,
+            billing_sub_error: String::new(),
             billing_orders: Vec::new(),
             billing_yearly: false,
             billing_donation_input: "50000".to_string(),
@@ -2026,6 +2028,7 @@ impl BanksalApp {
         self.billing_selected_channel.clear();
         self.billing_plans = banksal_core::BillingPlansResponse::default();
         self.billing_sub = None;
+        self.billing_sub_error.clear();
         self.billing_orders.clear();
         self.billing_target = None;
         self.billing_payer_note_input.clear();
@@ -8470,7 +8473,16 @@ impl BanksalApp {
                         self.billing_channels_error = e;
                     }
                 }
-                self.billing_sub = subscription;
+                match subscription {
+                    Ok(s) => {
+                        self.billing_sub = Some(s);
+                        self.billing_sub_error.clear();
+                    }
+                    Err(e) => {
+                        self.billing_sub = None;
+                        self.billing_sub_error = e;
+                    }
+                }
                 self.billing_orders = orders;
             }
             BgEvent::BillingOrderUpdated {
@@ -8667,6 +8679,7 @@ impl BanksalApp {
         self.billing_poll_seq.fetch_add(1, Ordering::SeqCst);
         self.billing_error.clear();
         self.billing_channels_error.clear();
+        self.billing_sub_error.clear();
         if self.billing_email_input.is_empty() {
             if let Some(ref u) = self.profile {
                 self.billing_email_input = u.email.clone();
@@ -8689,6 +8702,7 @@ impl BanksalApp {
         self.billing_loading = true;
         self.billing_error.clear();
         self.billing_channels_error.clear();
+        self.billing_sub_error.clear();
         self.rt.spawn(async move {
             let plans_res = cli.billing_plans().await;
             let channels_res = cli.billing_channels().await;
@@ -8709,7 +8723,7 @@ impl BanksalApp {
             let channels = channels_res
                 .map(|r| r.channels)
                 .map_err(|e| e.user_message(en));
-            let subscription = sub_res.ok();
+            let subscription = sub_res.map_err(|e| e.user_message(en));
             let orders = orders_res.unwrap_or_default();
             let _ = tx.send(BgEvent::BillingLoaded {
                 gen,

@@ -310,6 +310,8 @@ interface BanksalStrings {
     val billingByoPaidSubtitle: String
     val billingByoTierHint: String
     val billingByoPermanentHint: String
+    val billingByoStatusUnknown: String
+    val billingByoRetryStatus: String
     val billingPaymentMethod: String
     val billingNoChannels: String
     val billingRetry: String
@@ -756,9 +758,11 @@ val IndonesianStrings = object : BanksalStrings {
     override val billingByoUnlock: String = "Buka BYO R2"
     override val billingByoKeepForever: String = "Miliki Permanen"
     override val billingByoUnlocked: String = "BYO R2 Sudah Aktif"
-    override val billingByoPaidSubtitle: String = "Akses BYO R2 seumur hidup sudah aktif di akun Anda. Hubungkan bucket R2 Anda di menu Vault."
+    override val billingByoPaidSubtitle: String = "Akses BYO R2 seumur hidup kini aktif di akun Anda. Buka Vault → BYO R2 lalu pilih Buka Web Console untuk menghubungkan bucket Cloudflare R2, setelah itu bucket langsung bisa dipakai di sini."
     override val billingByoTierHint: String = "Saat ini aktif dari tier Anda. Beli sekali agar tetap aktif permanen setelah langganan berakhir."
     override val billingByoPermanentHint: String = "Akses BYO R2 permanen sudah aktif pada akun Anda."
+    override val billingByoStatusUnknown: String = "Status kepemilikan BYO R2 belum dapat diverifikasi. Muat ulang status sebelum membeli."
+    override val billingByoRetryStatus: String = "Muat Ulang Status"
     override val billingPaymentMethod: String = "Metode Pembayaran"
     override val billingNoChannels: String = "Belum ada metode pembayaran aktif."
     override val billingRetry: String = "Coba Lagi"
@@ -1205,9 +1209,11 @@ val EnglishStrings = object : BanksalStrings {
     override val billingByoUnlock: String = "Unlock BYO R2"
     override val billingByoKeepForever: String = "Keep Forever"
     override val billingByoUnlocked: String = "BYO R2 Unlocked"
-    override val billingByoPaidSubtitle: String = "Lifetime BYO R2 access is now active on your account. Connect your R2 bucket from the Vault tab."
+    override val billingByoPaidSubtitle: String = "Lifetime BYO R2 access is now active on your account. Open Vault → BYO R2 and tap Open Web Console to connect your Cloudflare R2 bucket, then return here to use it."
     override val billingByoTierHint: String = "Currently included in your active tier. Buy once to keep BYO R2 permanently after expiry."
     override val billingByoPermanentHint: String = "Permanent BYO R2 access is already active on your account."
+    override val billingByoStatusUnknown: String = "Unable to verify current BYO R2 ownership. Reload status before purchasing."
+    override val billingByoRetryStatus: String = "Retry Status"
     override val billingPaymentMethod: String = "Payment Method"
     override val billingNoChannels: String = "No active payment channels available."
     override val billingRetry: String = "Retry"
