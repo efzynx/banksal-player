@@ -5,6 +5,7 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
 ## Public Repository Standards
 
 - **Professional communication only:** This repository is public. Branch names, commit messages, pull request titles/descriptions, code comments, and documentation must be written in a neutral, objective engineering tone. Never write conversational replies or reference private chats.
+- **Branch names:** Do not use template prefixes with slashes such as `feat/`, `fix/`, `chore/`, `docs/`, or `improve/`. Use short, natural lowercase hyphenated English names describing the change directly (e.g., `fix-cover-audio`, `update-stream-cache`).
 - **Commit messages:** Do not use template prefixes such as `feat:`, `fix:`, `improve:`, `chore:`, or `docs:`. Write short, technical, natural human English messages describing what changed (e.g., `Clear upload queue on account switch`, `Guard stale upload progress updates`).
 - **Code comments:** Keep comments minimal, brief, and limited to important or non-obvious logic (invariants, race conditions, hardware constraints). Do not add redundant comments that restate the code.
 - **No secrets or signing artifacts in Git:** Never commit keystores (`.jks`, `.keystore`), base64 keystore dumps, API tokens, or credentials. Release signing is handled via GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
@@ -45,14 +46,15 @@ Preserve these invariants when modifying the codebase:
 
 ### Vault Management
 - Vault deletion calls `POST /api/v1/me/vault/delete` and refreshes quota immediately.
-- Vault metadata editing calls `PATCH /api/v1/me/vault/tracks/{id}`; on HTTP `404`/`405` (server endpoint pending), save locally in `track_meta_overrides` and inform the user clearly that the change is device-local.
+- Vault metadata editing calls `PATCH /api/v1/me/vault/tracks/{id}` (including `album_artist`); on HTTP `404`/`405` (older servers), save locally in `track_meta_overrides` and inform the user clearly that the change is device-local.
 - Failed vault uploads retain their temporary file until dismissed or successfully retried.
 
 ### UI/UX & Localization
 - **4-tab floating bottom dock:** `Home` · `Browse` · `Offline` · `Settings`.
   - `HomeScreen` displays real data only (active audio/DAC pill, Continue Listening, 2x2 Quick Access grid, Recently Added Albums, Frequently Played, true Hi-Res Lossless picks) and hides empty sections.
-  - `BrowseScreen` uses a compact 2-row header (Search + popup **Filter & Sort** button; segmented `[Tracks | Artists | Albums | Library]` + `Play All`). In `Library`, Auto-Sync controls live inside a single **Sync** popup button.
-  - `ProfileScreen` uses a centered hero profile card + grouped menu rows leading to **Listening Statistics**, **Vault Storage** (no duplicate full Vault track list), and **Saved Accounts**.
+  - `BrowseScreen` uses a compact 2-row header (Search + popup **Filter & Sort** button containing `Source`: `All | Local | Global | Vault | Collections`, Sort, Lossless, and Hi-Res; Row 2: segmented `[Tracks | Artists | Albums]` + Shuffle/Play, or `[Playlists | Favorites]` when `Collections` is selected, with `Shuffle`/`Play` shown on `Favorites` and `Manage` shown on both subtabs).
+  - `CollectionsManagerScreen` provides dedicated management for Playlists, Auto-Sync, and Favorites (including multi-select bulk removal using persisted `playlist_position`), accessible from Profile (`Manage Collections`) and Browse Collections.
+  - `ProfileScreen` uses a centered hero profile card + grouped menu rows leading to **Listening Statistics**, **Vault Storage** (no duplicate full Vault track list), **Manage Collections**, and **Saved Accounts**.
 - **Now Playing ergonomics:** Swipe-down on header/cover closes to Mini Player; horizontal cover swipe skips tracks; double-tap cover toggles Favorite with haptic feedback; landscape/wide screens (`>= 600dp`) use a 2-column split layout.
 - **Compatibility & i18n:** Keep Apple Music-style lyrics effects working on Android 11+ (avoid OS-restricted Liquid Glass APIs). Keep all user-visible labels updated in both Indonesian and English (`ui/theme/Strings.kt`).
 - **Themes:** Maintain Dark, Light, and System themes, multiple color schemes, and toggleable ambient cover glow.
@@ -62,7 +64,7 @@ Preserve these invariants when modifying the codebase:
 1. **Base all new work on `origin/beta`.** Sync `beta` first:
    `git fetch origin beta && git checkout beta && git pull --ff-only origin beta`
    (or create the focused branch directly from `origin/beta`).
-2. Create a focused branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`).
+2. Create a focused branch with a short, natural hyphenated name and no slash prefix (e.g., `fix-cover-audio`, `update-stream-cache`). Do not use `feat/`, `fix/`, `docs/`, or `chore/`.
 3. Keep repository documentation (`README.md`, `AGENTS.md`) accurate; internal development process notes (`ROADMAP.md`, `docs/phases/`) are excluded from version control via `.gitignore`.
 4. Keep `.github/workflows/ci.yml` triggered for both `main` and `beta` pull requests and pushes.
 5. Keep Android CI and beta preview artifacts APK-only; do not add `bundleRelease`/AAB to workflows.

@@ -419,49 +419,8 @@ fun BrowseScreen(
             return@Column
         }
 
-        // Baris Sumber Pustaka Ringkas: [Semua · Lokal · Global · Vault · Koleksi]
         val isEn = !str.isIndonesian
         val inCollections = state.scope == "collections"
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(
-                "all" to str.scopeAllShort,
-                "local" to str.scopeLocalShort,
-                "global" to str.scopeGlobalShort,
-                "personal" to str.scopeVaultShort,
-                "collections" to str.scopeCollectionsShort,
-            ).forEach { (key, label) ->
-                val active = state.scope == key
-                val tint = if (key == "local" || key == "personal") c.vault else c.accent
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) tint.copy(alpha = 0.14f) else c.lowest)
-                        .border(
-                            1.dp,
-                            if (active) tint.copy(alpha = 0.65f) else c.border,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .clickable { onScopeChanged(key) }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (active) tint else c.soft,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
 
         // Baris Kontrol Ringkas: [Lagu · Artis · Album] atau [Playlist · Favorit] saat Source = Collections
         Row(

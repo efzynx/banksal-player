@@ -304,8 +304,8 @@ class BanksalPlaybackService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Saat aplikasi ditutup / dibersihkan dari Recent Apps, hentikan polling & musik
-        // lalu lepaskan USB DAC secara sinkron ala BitChord agar mode Shared langsung pulih.
+        // Stop polling and playback, then synchronously release the USB DAC so
+        // shared OS audio recovers immediately when removed from Recents.
         pollJob?.cancel()
         pollJob = null
         try {

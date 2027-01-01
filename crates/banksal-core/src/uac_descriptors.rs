@@ -792,8 +792,8 @@ pub fn snap_uac_q88_to_ranges(target_q88: i16, ranges: &[UacVolumeRange]) -> Opt
         .or_else(|| ranges.iter().map(|r| r.min_q88).min())
 }
 
-/// Memetakan slider volume linier (`0.0..=1.0`) secara linier dalam dB (seperti BitChord/Mornye:
-/// lantai `-80 dB` s/d `min(max_db, 0 dB)`) lalu membulatkan presisi ke langkah resolusi chip DAC.
+/// Maps a linear volume slider (`0.0..=1.0`) linearly in dB (`-80 dB` floor up to
+/// `min(max_db, 0 dB)`), then snaps to the DAC hardware resolution step.
 pub fn volume_linear_to_uac_q88_multi(vol: f32, ranges: &[UacVolumeRange]) -> i16 {
     let Some(min_q88) = ranges.iter().map(|r| r.min_q88).min() else {
         return 0;
