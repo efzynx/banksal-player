@@ -197,11 +197,19 @@ pub fn render_billing(
                             )),
                     )
                     .child(
-                        div().text_size(px(12.5)).text_color(p.soft).child(if en {
-                            "Your tier, Vault quota, and features have been refreshed."
-                        } else {
-                            "Tier akun, kuota Vault, dan fitur Anda sudah diperbarui otomatis."
-                        }),
+                        div().text_size(px(12.5)).text_color(p.soft).child(
+                            if ord.kind == "byo_unlock" {
+                                if en {
+                                    "BYO R2 lifetime access is now permanently active on your account. Connect your R2 bucket in Vault → BYO R2."
+                                } else {
+                                    "Akses BYO R2 seumur hidup kini aktif permanen di akun Anda. Hubungkan bucket R2 Anda di Vault → BYO R2."
+                                }
+                            } else if en {
+                                "Your tier, Vault quota, and features have been refreshed."
+                            } else {
+                                "Tier akun, kuota Vault, dan fitur Anda sudah diperbarui otomatis."
+                            },
+                        ),
                     )
                     .child(
                         primary_btn("billing-done", if en { "Done" } else { "Selesai" }, p, neu)
@@ -1680,6 +1688,190 @@ pub fn render_billing(
                         .child(cmp_table),
                 ),
         );
+    }
+
+    // Standalone One-Time BYO R2 Lifetime Unlock card (independent of subscription tier)
+    if let Some(addon) = app.billing_plans.byo_addon.clone() {
+        if addon.enabled && addon.price_idr > 0 {
+            let byo_permanent = app
+                .billing_sub
+                .as_ref()
+                .is_some_and(|s| s.byo_permanent || s.is_owner || s.byo_purchased);
+            let byo_via_tier = app
+                .billing_sub
+                .as_ref()
+                .is_some_and(|s| !byo_permanent && s.byo_source == "tier");
+            let byo_price = addon.price_idr;
+            let byo_btn_label = if byo_permanent {
+                if en {
+                    "BYO R2 Unlocked".to_string()
+                } else {
+                    "BYO R2 Sudah Aktif".to_string()
+                }
+            } else if byo_via_tier {
+                if en {
+                    format!("Keep Forever — {}", fmt_idr(byo_price))
+                } else {
+                    format!("Miliki Permanen — {}", fmt_idr(byo_price))
+                }
+            } else if en {
+                format!("Unlock BYO R2 — {}", fmt_idr(byo_price))
+            } else {
+                format!("Buka BYO R2 — {}", fmt_idr(byo_price))
+            };
+            let byo_note = if byo_permanent {
+                let src = app
+                    .billing_sub
+                    .as_ref()
+                    .map(|s| s.byo_source.as_str())
+                    .unwrap_or("");
+                match src {
+                    "owner" => if en {
+                        "Included permanently with owner account."
+                    } else {
+                        "Aktif permanen untuk akun owner."
+                    },
+                    "lifetime" => if en {
+                        "Lifetime BYO R2 access is already unlocked on your account."
+                    } else {
+                        "Akses BYO R2 seumur hidup sudah aktif pada akun Anda."
+                    },
+                    _ => if en {
+                        "BYO R2 access is permanently granted by administrator."
+                    } else {
+                        "Akses BYO R2 sudah diaktifkan permanen oleh admin."
+                    },
+                }
+            } else if byo_via_tier {
+                if en {
+                    "Currently included in your active tier. Pay once to keep BYO R2 permanently even after your plan ends."
+                } else {
+                    "Saat ini aktif dari tier Anda. Bayar sekali agar tetap aktif permanen meski langganan berakhir."
+                }
+            } else if en {
+                "Connect your own Cloudflare R2 bucket on any tier — including Free — with zero server storage quota used and no recurring renewal."
+            } else {
+                "Hubungkan bucket Cloudflare R2 milik Anda di tier apa pun — termasuk Free — tanpa memakan kuota server dan tanpa perpanjangan."
+            };
+
+            let byo_card = surface_card(p, neu)
+                .w_full()
+                .rounded(px(20.0))
+                .p(px(24.0))
+                .border_1()
+                .border_color(p.vault_border)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(18.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.ink)
+                                        .child(if en {
+                                            "BYO R2 Storage · Lifetime Unlock"
+                                        } else {
+                                            "BYO R2 Storage · Akses Seumur Hidup"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.soft)
+                                        .child(byo_note),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(p.vault.opacity(0.14))
+                                .border_1()
+                                .border_color(p.vault_border)
+                                .font_family(font_mono())
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.vault)
+                                .child(if en {
+                                    "ONE-TIME · LIFETIME"
+                                } else {
+                                    "SEKALI BAYAR · PERMANEN"
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .text_color(p.ink)
+                                        .child(fmt_idr(byo_price)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(p.soft)
+                                        .child(if en {
+                                            "pay once · no expiry"
+                                        } else {
+                                            "bayar sekali · tanpa batas waktu"
+                                        }),
+                                ),
+                        )
+                        .child(if byo_permanent || has_active_order || !enabled {
+                            neu_pill("billing-byo-btn", byo_btn_label, byo_permanent, p, neu)
+                                .px(px(20.0))
+                        } else {
+                            primary_btn("billing-byo-btn", byo_btn_label, p, neu)
+                                .px(px(24.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !enabled || this.active_billing_order().is_some() {
+                                        return;
+                                    }
+                                    this.billing_error.clear();
+                                    this.billing_target = Some(BillingCheckoutTarget {
+                                        kind: "byo_unlock".into(),
+                                        title: if en {
+                                            "BYO R2 Storage (Lifetime Unlock)".into()
+                                        } else {
+                                            "BYO R2 Storage (Akses Seumur Hidup)".into()
+                                        },
+                                        tier_slug: None,
+                                        billing_period: Some("once".into()),
+                                        amount_idr: byo_price,
+                                    });
+                                    cx.notify();
+                                }))
+                        }),
+                );
+
+            inner = inner.child(byo_card);
+        }
     }
 
     // Separate full-width horizontal Voluntary Donation section

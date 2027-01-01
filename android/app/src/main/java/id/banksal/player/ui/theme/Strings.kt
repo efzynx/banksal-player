@@ -301,6 +301,15 @@ interface BanksalStrings {
     val billingDowngradeBlocked: String
     val billingDonationTitle: String
     val billingSendDonation: String
+    val billingByoTitle: String
+    val billingByoBadge: String
+    val billingByoSubtitle: String
+    val billingByoUnlock: String
+    val billingByoKeepForever: String
+    val billingByoUnlocked: String
+    val billingByoPaidSubtitle: String
+    val billingByoTierHint: String
+    val billingByoPermanentHint: String
     val billingPaymentMethod: String
     val billingNoChannels: String
     val billingRetry: String
@@ -741,6 +750,15 @@ val IndonesianStrings = object : BanksalStrings {
     override val billingDowngradeBlocked: String = "Hanya Bisa Upgrade"
     override val billingDonationTitle: String = "Donatur Sukarela (Sekali Bayar)"
     override val billingSendDonation: String = "Kirim Donasi"
+    override val billingByoTitle: String = "BYO R2 Storage (Sekali Bayar)"
+    override val billingByoBadge: String = "SEUMUR HIDUP"
+    override val billingByoSubtitle: String = "Hubungkan bucket Cloudflare R2 milik Anda di tier apa pun (termasuk Free), aktif permanen tanpa perpanjangan."
+    override val billingByoUnlock: String = "Buka BYO R2"
+    override val billingByoKeepForever: String = "Miliki Permanen"
+    override val billingByoUnlocked: String = "BYO R2 Sudah Aktif"
+    override val billingByoPaidSubtitle: String = "Akses BYO R2 seumur hidup sudah aktif di akun Anda. Hubungkan bucket R2 Anda di menu Vault."
+    override val billingByoTierHint: String = "Saat ini aktif dari tier Anda. Beli sekali agar tetap aktif permanen setelah langganan berakhir."
+    override val billingByoPermanentHint: String = "Akses BYO R2 permanen sudah aktif pada akun Anda."
     override val billingPaymentMethod: String = "Metode Pembayaran"
     override val billingNoChannels: String = "Belum ada metode pembayaran aktif."
     override val billingRetry: String = "Coba Lagi"
@@ -1181,6 +1199,15 @@ val EnglishStrings = object : BanksalStrings {
     override val billingDowngradeBlocked: String = "Upgrade Only"
     override val billingDonationTitle: String = "Voluntary Donation (One-Time)"
     override val billingSendDonation: String = "Send Donation"
+    override val billingByoTitle: String = "BYO R2 Storage (One-Time)"
+    override val billingByoBadge: String = "LIFETIME"
+    override val billingByoSubtitle: String = "Connect your own Cloudflare R2 bucket on any tier (including Free) and keep permanent access with no renewal."
+    override val billingByoUnlock: String = "Unlock BYO R2"
+    override val billingByoKeepForever: String = "Keep Forever"
+    override val billingByoUnlocked: String = "BYO R2 Unlocked"
+    override val billingByoPaidSubtitle: String = "Lifetime BYO R2 access is now active on your account. Connect your R2 bucket from the Vault tab."
+    override val billingByoTierHint: String = "Currently included in your active tier. Buy once to keep BYO R2 permanently after expiry."
+    override val billingByoPermanentHint: String = "Permanent BYO R2 access is already active on your account."
     override val billingPaymentMethod: String = "Payment Method"
     override val billingNoChannels: String = "No active payment channels available."
     override val billingRetry: String = "Retry"
