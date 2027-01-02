@@ -65,7 +65,7 @@ Preserve these invariants when modifying the codebase:
    `git fetch origin beta && git checkout beta && git pull --ff-only origin beta`
    (or create the focused branch directly from `origin/beta`).
 2. Create a focused branch with a short, natural hyphenated name and no slash prefix (e.g., `fix-cover-audio`, `update-stream-cache`). Do not use `feat/`, `fix/`, `docs/`, or `chore/`.
-3. Keep repository documentation (`README.md`, `AGENTS.md`) accurate; internal development process notes (`ROADMAP.md`, `docs/phases/`) are excluded from version control via `.gitignore`.
+3. Keep repository documentation (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`) accurate; internal development process notes (`ROADMAP.md`, `docs/phases/`) are excluded from version control via `.gitignore`.
 4. Keep `.github/workflows/ci.yml` triggered for both `main` and `beta` pull requests and pushes.
 5. Keep Android CI and beta preview artifacts APK-only; do not add `bundleRelease`/AAB to workflows.
 6. Keep `.github/workflows/beta-preview.yml` OS/artifact selection explicit and do not re-enable macOS build targets unless requested.
@@ -82,7 +82,7 @@ cargo test -p banksal-core -p banksal-mobile-ffi
 cargo check -p banksal-desktop
 
 # Android Kotlin compilation and JVM unit tests
-./gradlew -p android testDebugUnitTest compileDebugKotlin
+cd android && ./gradlew testDebugUnitTest compileDebugKotlin
 ```
 
 When modifying Rust/JNI signatures (`crates/banksal-mobile-ffi`), keep `android/app/src/main/java/id/banksal/player/core/BanksalNativeBridge.kt` in exact sync and test on a physical `arm64-v8a` device before shipping audio/USB DAC changes.
