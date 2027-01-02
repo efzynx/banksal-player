@@ -1651,6 +1651,66 @@ impl BanksalClient {
         Ok(resp.user)
     }
 
+    /// Lists active server announcements; returns `Ok(None)` on HTTP 404/405 for older servers.
+    pub async fn list_announcements(
+        &self,
+        platform: &str,
+        since: Option<i64>,
+    ) -> Result<Option<crate::announcements::AnnouncementsResponse>, ApiError> {
+        let mut url = self.endpoint("/api/v1/announcements")?;
+        {
+            let mut qp = url.query_pairs_mut();
+            let plat = platform.trim();
+            if !plat.is_empty() {
+                qp.append_pair("platform", plat);
+            }
+            if let Some(ts) = since.filter(|v| *v > 0) {
+                qp.append_pair("since", &ts.to_string());
+            }
+        }
+        let resp = self.send_raw::<()>(Method::GET, url, None).await?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        let body: crate::announcements::AnnouncementsResponse = resp.json().await?;
+        Ok(Some(body))
+    }
+
+    pub async fn mark_announcement_read(&self, id: i64) -> Result<(), ApiError> {
+        let path = format!("/api/v1/announcements/{id}/read");
+        let url = self.endpoint(&path)?;
+        let resp = self.send_raw::<()>(Method::POST, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub async fn dismiss_announcement(&self, id: i64) -> Result<(), ApiError> {
+        let path = format!("/api/v1/announcements/{id}/dismiss");
+        let url = self.endpoint(&path)?;
+        let resp = self.send_raw::<()>(Method::POST, url, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(parse_http_error(resp, status).await);
+        }
+        Ok(())
+    }
+
+    pub fn announcement_stream_url(&self, platform: &str) -> Result<Url, ApiError> {
+        let mut url = self.endpoint("/api/v1/announcements/stream")?;
+        let plat = platform.trim();
+        if !plat.is_empty() {
+            url.query_pairs_mut().append_pair("platform", plat);
+        }
+        Ok(url)
+    }
+
     /// Mengunduh bytes avatar publik milik user (`GET /api/v1/users/{id}/avatar`).
     pub async fn fetch_user_avatar_bytes(
         &self,

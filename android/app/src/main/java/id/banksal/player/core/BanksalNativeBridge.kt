@@ -183,6 +183,20 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeBillingConfirm(orderId: String, payerNote: String): String
     @JvmStatic private external fun nativeBillingCancel(orderId: String): String
     @JvmStatic private external fun nativeQrMatrix(payload: String): String
+    @JvmStatic private external fun nativeCheckAppUpdate(
+        channel: String,
+        force: Boolean,
+        installedVersion: String,
+    ): String
+    @JvmStatic private external fun nativeDownloadAppUpdate(releaseJson: String, destDir: String): String
+    @JvmStatic private external fun nativeCancelAppUpdate(): String
+    @JvmStatic private external fun nativeGetUpdateProgress(): String
+    @JvmStatic private external fun nativeListAnnouncements(platform: String): String
+    @JvmStatic private external fun nativeMarkAnnouncementRead(id: Long): String
+    @JvmStatic private external fun nativeDismissAnnouncement(id: Long): String
+    @JvmStatic private external fun nativeHasNotifiedAnnouncement(accountId: String, id: Long, updatedAt: Long): String
+    @JvmStatic private external fun nativeMarkAnnouncementNotified(accountId: String, id: Long, updatedAt: Long): String
+    @JvmStatic private external fun nativeClearAnnouncementState(accountId: String): String
 
     private inline fun <reified T> decode(raw: String): Result<T> {
         return try {
@@ -526,4 +540,29 @@ object BanksalNativeBridge {
         decode(nativeBillingCancel(orderId))
     fun encodeQrMatrix(payload: String): Result<QrMatrixPayload> =
         decode(nativeQrMatrix(payload))
+
+    fun checkAppUpdate(
+        channel: String,
+        force: Boolean,
+        installedVersion: String = id.banksal.player.BuildConfig.VERSION_NAME,
+    ): Result<UpdateCheckResultDto> =
+        decode(nativeCheckAppUpdate(channel, force, installedVersion))
+
+    fun downloadAppUpdate(release: UpdateReleaseDto, destDir: String): Result<String> {
+        val raw = json.encodeToString(UpdateReleaseDto.serializer(), release)
+        return decode(nativeDownloadAppUpdate(raw, destDir))
+    }
+
+    fun cancelAppUpdate(): Result<Boolean> = decode(nativeCancelAppUpdate())
+    fun getUpdateProgress(): Result<UpdateProgressDto> = decode(nativeGetUpdateProgress())
+    fun listAnnouncements(platform: String = "android"): Result<AnnouncementsResponseDto> =
+        decode(nativeListAnnouncements(platform))
+    fun markAnnouncementRead(id: Long): Result<Boolean> = decode(nativeMarkAnnouncementRead(id))
+    fun dismissAnnouncement(id: Long): Result<Boolean> = decode(nativeDismissAnnouncement(id))
+    fun hasNotifiedAnnouncement(accountId: String, id: Long, updatedAt: Long): Result<Boolean> =
+        decode(nativeHasNotifiedAnnouncement(accountId, id, updatedAt))
+    fun markAnnouncementNotified(accountId: String, id: Long, updatedAt: Long): Result<Boolean> =
+        decode(nativeMarkAnnouncementNotified(accountId, id, updatedAt))
+    fun clearAnnouncementState(accountId: String): Result<Boolean> =
+        decode(nativeClearAnnouncementState(accountId))
 }

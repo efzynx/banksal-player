@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.brutalSurface
 import id.banksal.player.ui.theme.neuPrimary
 import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
@@ -89,7 +90,22 @@ fun BanksalCard(
     content: @Composable () -> Unit,
 ) {
     val c = BanksalTheme.colors
-    if (BanksalTheme.isNeumorphism) {
+    if (BanksalTheme.isBrutalism) {
+        Box(
+            modifier = modifier
+                .brutalSurface(
+                    fillColor = backgroundColor,
+                    borderColor = c.borderSolid,
+                    shadowColor = if (c.isDark) c.accent.copy(alpha = 0.88f) else c.ink,
+                    cornerRadius = 3.dp,
+                    borderWidth = 2.dp,
+                    shadowOffset = 4.dp,
+                )
+                .clip(RoundedCornerShape(3.dp)),
+        ) {
+            content()
+        }
+    } else if (BanksalTheme.isNeumorphism) {
         val topBg = if (backgroundColor == c.surface) (if (c.isDark) c.base else c.surface) else backgroundColor
         val bottomBg = if (backgroundColor == c.surface) (if (c.isDark) c.surface else c.low) else backgroundColor
         Box(

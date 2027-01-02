@@ -235,7 +235,104 @@ data class AppSettings(
     @SerialName("lyric_blur_pct") val lyricBlurPct: Int = 55,
     @SerialName("lyric_glow_mode") val lyricGlowMode: String = "word",
     @SerialName("lyric_lift_mode") val lyricLiftMode: String = "word",
+    @SerialName("app_theme") val appTheme: String = "default",
+    @SerialName("update_channel") val updateChannel: String = "stable",
+    @SerialName("auto_check_updates") val autoCheckUpdates: Boolean = true,
+    @SerialName("skipped_update_tag") val skippedUpdateTag: String = "",
+    @SerialName("onboarding_completed") val onboardingCompleted: Boolean = false,
+    @SerialName("guide_version") val guideVersion: Int = 0,
+    @SerialName("seen_page_guides") val seenPageGuides: List<String> = emptyList(),
+    @SerialName("announcement_notifications_enabled") val announcementNotificationsEnabled: Boolean = true,
 )
+
+@Serializable
+data class UpdateAssetDto(
+    val name: String = "",
+    @SerialName("download_url") val downloadUrl: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+)
+
+@Serializable
+data class UpdateReleaseDto(
+    val channel: String = "stable",
+    @SerialName("tag_name") val tagName: String = "",
+    val version: String = "",
+    val name: String = "",
+    val body: String = "",
+    @SerialName("published_at") val publishedAt: String = "",
+    @SerialName("html_url") val htmlUrl: String = "",
+    val asset: UpdateAssetDto? = null,
+    @SerialName("checksums_url") val checksumsUrl: String? = null,
+    @SerialName("checksums_sig_url") val checksumsSigUrl: String? = null,
+)
+
+@Serializable
+data class UpdateCheckResultDto(
+    val status: String = "up_to_date",
+    val channel: String = "stable",
+    @SerialName("current_version") val currentVersion: String = "1.0.0",
+    @SerialName("current_is_prerelease") val currentIsPrerelease: Boolean = false,
+    val release: UpdateReleaseDto? = null,
+    @SerialName("checked_at") val checkedAt: Long = 0L,
+    @SerialName("from_cache") val fromCache: Boolean = false,
+    @SerialName("can_install_in_place") val canInstallInPlace: Boolean = false,
+    @SerialName("signature_ready") val signatureReady: Boolean = false,
+    val message: String = "",
+)
+
+@Serializable
+data class UpdateProgressDto(
+    val stage: String = "idle",
+    @SerialName("downloaded_bytes") val downloadedBytes: Long = 0L,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    val message: String = "",
+)
+
+@Serializable
+data class AnnouncementDto(
+    val id: Long = 0L,
+    @SerialName("title_en") val titleEn: String = "",
+    @SerialName("title_id") val titleId: String = "",
+    @SerialName("body_en") val bodyEn: String = "",
+    @SerialName("body_id") val bodyId: String = "",
+    val severity: String = "info",
+    val kind: String = "general",
+    @SerialName("action_label") val actionLabel: String = "",
+    @SerialName("action_url") val actionUrl: String = "",
+    @SerialName("new_server_url") val newServerUrl: String = "",
+    val pinned: Boolean = false,
+    val dismissible: Boolean = true,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    @SerialName("is_read") val isRead: Boolean = false,
+    @SerialName("is_dismissed") val isDismissed: Boolean = false,
+) {
+    fun localizedTitle(en: Boolean): String =
+        if (en) titleEn.ifBlank { titleId } else titleId.ifBlank { titleEn }
+
+    fun localizedBody(en: Boolean): String =
+        if (en) bodyEn.ifBlank { bodyId } else bodyId.ifBlank { bodyEn }
+
+    fun safeActionUrl(): String? = safeHttpsUrl(actionUrl)
+    fun safeNewServerUrl(): String? =
+        if (kind.equals("migration", ignoreCase = true)) safeHttpsUrl(newServerUrl) else null
+}
+
+@Serializable
+data class AnnouncementsResponseDto(
+    val announcements: List<AnnouncementDto> = emptyList(),
+    @SerialName("unread_count") val unreadCount: Int = 0,
+)
+
+private fun safeHttpsUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || !trimmed.startsWith("https://", ignoreCase = true)) return null
+    val uri = android.net.Uri.parse(trimmed)
+    return if (uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo.isNullOrEmpty()) {
+        trimmed.trimEnd('/')
+    } else {
+        null
+    }
+}
 
 @Serializable
 data class InitPayload(

@@ -102,7 +102,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,8 +114,23 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
+import id.banksal.player.core.AnnouncementDto
+import id.banksal.player.core.AppUpdater
+import id.banksal.player.core.BanksalNativeBridge
 import id.banksal.player.core.OfflineMusicStorage
 import id.banksal.player.core.UsbDacHotplugManager
+import id.banksal.player.service.AnnouncementPollJobService
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Notifications
+import id.banksal.player.ui.components.AnnouncementBannerBar
+import id.banksal.player.ui.components.AnnouncementsInboxDialog
+import id.banksal.player.ui.components.CURRENT_ANDROID_GUIDE_VERSION
+import id.banksal.player.ui.components.PageGuideDialog
+import id.banksal.player.ui.components.WelcomeOnboardingDialog
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import id.banksal.player.ui.BrowseTab
 import id.banksal.player.ui.CollectionsSubtab
 import id.banksal.player.ui.DockTab
@@ -154,6 +169,7 @@ class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
     private var playbackServiceBound = false
+    private val openAnnouncementsRequest = mutableStateOf(false)
     private val taskServiceConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             playbackServiceBound = true
@@ -167,6 +183,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppUpdater.cleanupStaleFiles(applicationContext)
+        AnnouncementPollJobService.schedule(applicationContext)
         try {
             bindService(
                 Intent(this, id.banksal.player.service.BanksalPlaybackService::class.java),
@@ -178,6 +196,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
             vm.setNowPlayingOpen(true)
         }
+        if (intent?.getBooleanExtra(AnnouncementPollJobService.EXTRA_OPEN_ANNOUNCEMENTS, false) == true) {
+            openAnnouncementsRequest.value = true
+        }
         setContent {
             val state by vm.ui.collectAsState()
             BanksalPlayerTheme(
@@ -185,9 +206,15 @@ class MainActivity : ComponentActivity() {
                 colorScheme = state.settings.colorScheme,
                 languageMode = state.settings.language,
                 uiStyle = state.settings.uiStyle,
+                appTheme = state.settings.appTheme,
             ) {
                 SystemBarsSync()
-                BanksalRootApp(state = state, vm = vm)
+                BanksalRootApp(
+                    state = state,
+                    vm = vm,
+                    openAnnouncementsRequest = openAnnouncementsRequest.value,
+                    onConsumeAnnouncementsRequest = { openAnnouncementsRequest.value = false },
+                )
             }
         }
     }
@@ -225,6 +252,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) {
             vm.setNowPlayingOpen(true)
+        }
+        if (intent.getBooleanExtra(AnnouncementPollJobService.EXTRA_OPEN_ANNOUNCEMENTS, false)) {
+            openAnnouncementsRequest.value = true
         }
     }
 
@@ -304,6 +334,8 @@ private fun ProfileAvatar(
 private fun BanksalRootApp(
     state: MainUiState,
     vm: MainViewModel,
+    openAnnouncementsRequest: Boolean = false,
+    onConsumeAnnouncementsRequest: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -312,6 +344,52 @@ private fun BanksalRootApp(
     var batteryOptIgnored by remember { mutableStateOf(OfflineMusicStorage.isIgnoringBatteryOptimizations(ctx)) }
     var profileMenuOpen by remember { mutableStateOf(false) }
     var colorSchemeMenuOpen by remember { mutableStateOf(false) }
+    var announcementsOpen by remember { mutableStateOf(false) }
+    var activeGuidePage by remember { mutableStateOf<String?>(null) }
+    var announcements by remember(state.account?.id) { mutableStateOf<List<AnnouncementDto>>(emptyList()) }
+    val annScope = rememberCoroutineScope()
+    val refreshAnnouncements = {
+        if (state.account != null) {
+            annScope.launch {
+                val resp = withContext(Dispatchers.IO) {
+                    BanksalNativeBridge.listAnnouncements("android").getOrNull()
+                }
+                if (resp != null) announcements = resp.announcements
+            }
+        }
+    }
+    LaunchedEffect(state.account?.id) {
+        if (state.account != null) {
+            val resp = withContext(Dispatchers.IO) {
+                BanksalNativeBridge.listAnnouncements("android").getOrNull()
+            }
+            if (resp != null) announcements = resp.announcements
+        }
+    }
+    LaunchedEffect(openAnnouncementsRequest) {
+        if (openAnnouncementsRequest) {
+            announcementsOpen = true
+            refreshAnnouncements()
+            onConsumeAnnouncementsRequest()
+        }
+    }
+    LaunchedEffect(state.settings.autoCheckUpdates, state.settings.updateChannel) {
+        if (!state.settings.autoCheckUpdates) return@LaunchedEffect
+        val ch = state.settings.updateChannel
+        val res = withContext(Dispatchers.IO) {
+            BanksalNativeBridge.checkAppUpdate(ch, false, BuildConfig.VERSION_NAME).getOrNull()
+        }
+        if (res != null && res.status == "update_available") {
+            val tag = res.release?.tagName
+            if (!tag.isNullOrBlank() && tag != state.settings.skippedUpdateTag) {
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (str.isIndonesian) "Pembaruan tersedia: $tag" else "Update available: $tag",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
     var overlayStatus by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage
@@ -909,6 +987,101 @@ private fun BanksalRootApp(
                 }
 
                 // ── Theme Switcher (Tap: Dark → Light → Auto A | Long-Press: Skema Warna) ─
+                val unreadAnnCount = announcements.count { !it.isRead }
+                Surface(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            activeGuidePage = when (state.dockTab) {
+                                DockTab.HOME -> "home"
+                                DockTab.BROWSE -> "browse"
+                                DockTab.OFFLINE -> "offline"
+                                DockTab.SETTINGS -> "settings"
+                            }
+                        },
+                    shape = CircleShape,
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.borderSolid),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = if (str.isIndonesian) "Panduan halaman" else "Page guide",
+                            tint = c.ink,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                Box {
+                    Surface(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                announcementsOpen = true
+                                refreshAnnouncements()
+                            },
+                        shape = CircleShape,
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.borderSolid),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Notifications,
+                                contentDescription = if (str.isIndonesian) "Pengumuman server" else "Server announcements",
+                                tint = if (unreadAnnCount > 0) c.accent else c.ink,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    if (unreadAnnCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(9.dp)
+                                .background(c.error, CircleShape),
+                        )
+                    }
+                }
+                if (announcementsOpen) {
+                    AnnouncementsInboxDialog(
+                        announcements = announcements,
+                        onRefresh = { refreshAnnouncements() },
+                        onMarkRead = { id ->
+                            announcements = announcements.map { if (it.id == id) it.copy(isRead = true) else it }
+                            annScope.launch(Dispatchers.IO) { BanksalNativeBridge.markAnnouncementRead(id) }
+                        },
+                        onDismiss = { announcementsOpen = false },
+                    )
+                }
+                activeGuidePage?.let { pageKey ->
+                    PageGuideDialog(
+                        pageKey = pageKey,
+                        onDismiss = {
+                            vm.updateSettings {
+                                val nextSeen = if (it.seenPageGuides.contains(pageKey)) it.seenPageGuides else it.seenPageGuides + pageKey
+                                it.copy(seenPageGuides = nextSeen)
+                            }
+                            activeGuidePage = null
+                        },
+                    )
+                }
+                if (!state.settings.onboardingCompleted) {
+                    WelcomeOnboardingDialog(
+                        settings = state.settings,
+                        onUpdateSettings = vm::updateSettings,
+                        onComplete = { startTour ->
+                            vm.updateSettings {
+                                it.copy(
+                                    onboardingCompleted = true,
+                                    guideVersion = CURRENT_ANDROID_GUIDE_VERSION,
+                                )
+                            }
+                            if (startTour) activeGuidePage = "home"
+                        },
+                    )
+                }
                 Box {
                     val themeIcon = when (state.settings.theme) {
                         "dark" -> Icons.Rounded.DarkMode
@@ -997,6 +1170,18 @@ private fun BanksalRootApp(
             }
 
             // ── Active Tab Content dengan Gestur Tarik-untuk-Muat-Ulang ─────
+            if (state.account != null) {
+                AnnouncementBannerBar(
+                    announcements = announcements,
+                    onDismiss = { id ->
+                        announcements = announcements.map {
+                            if (it.id == id) it.copy(isRead = true, isDismissed = true) else it
+                        }
+                        annScope.launch(Dispatchers.IO) { BanksalNativeBridge.dismissAnnouncement(id) }
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            }
             PullToRefreshBox(
                 isRefreshing = state.isPullRefreshing,
                 onRefresh = { vm.pullToRefresh(state.dockTab) },
@@ -1120,28 +1305,38 @@ private fun BanksalRootApp(
                             }
                         },
                         onBillingSettled = vm::refreshProfileData,
+                        onOpenAnnouncements = {
+                            announcementsOpen = true
+                            refreshAnnouncements()
+                        },
                     )
                 }
             }
         }
 
         // ── Floating Mini Player + Floating Keycap Bottom Dock ──────────────
+        val isAirwaveShell = BanksalTheme.isAirwave
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = if (isAirwaveShell) 0.dp else 14.dp,
+                    vertical = if (isAirwaveShell) 0.dp else 10.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val curTrack = state.player.currentTrack
             if (curTrack != null) {
-                FloatingMiniPlayer(
-                    state = state,
-                    onOpenNowPlaying = { vm.setNowPlayingOpen(true) },
-                    onTogglePlay = vm::togglePlay,
-                    onNext = vm::nextTrack,
-                )
+                Box(modifier = Modifier.padding(horizontal = if (isAirwaveShell) 14.dp else 0.dp)) {
+                    FloatingMiniPlayer(
+                        state = state,
+                        onOpenNowPlaying = { vm.setNowPlayingOpen(true) },
+                        onTogglePlay = vm::togglePlay,
+                        onNext = vm::nextTrack,
+                    )
+                }
             }
             val activeOfflineDownloads = state.offlineDownloads.count { it.stage != DownloadStage.FAILED }
             FloatingBottomDock(
@@ -1476,6 +1671,55 @@ private fun FloatingMiniPlayer(
     val coverPath = state.coverPaths[track.coverHash] ?: player.currentCoverPath
 
     val neu = BanksalTheme.isNeumorphism
+    val isChroma = BanksalTheme.isChroma
+    if (isChroma) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenNowPlaying),
+            shape = RoundedCornerShape(999.dp),
+            color = c.floatingGlass,
+            border = BorderStroke(1.dp, c.borderSolid),
+            shadowElevation = 10.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RoundIconButton(
+                    icon = if (snap.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (snap.isPlaying) "Pause" else "Play",
+                    onClick = onTogglePlay,
+                    size = 38.dp,
+                    primary = true,
+                )
+                RoundIconButton(
+                    icon = Icons.Rounded.SkipNext,
+                    contentDescription = if (str.isIndonesian) "Berikutnya" else "Next",
+                    onClick = onNext,
+                    size = 34.dp,
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, c.border, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(track.title, color = c.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.artist, color = c.soft, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (buffering) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = c.accent)
+                }
+                CoverThumb(coverPath = coverPath, size = 40.dp, cornerRadius = 999.dp)
+            }
+        }
+        return
+    }
     val miniContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1595,6 +1839,119 @@ private fun FloatingBottomDock(
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val neu = BanksalTheme.isNeumorphism
+    if (BanksalTheme.isChroma) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(999.dp),
+                color = c.floatingGlass,
+                border = BorderStroke(1.dp, c.borderSolid),
+                shadowElevation = 10.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DockKeycapItem(
+                        icon = Icons.Rounded.Home,
+                        label = str.navHome,
+                        active = activeTab == DockTab.HOME,
+                        onClick = { onSelect(DockTab.HOME) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockKeycapItem(
+                        icon = Icons.Rounded.LibraryMusic,
+                        label = str.navBrowse,
+                        active = activeTab == DockTab.BROWSE,
+                        onClick = { onSelect(DockTab.BROWSE) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockKeycapItem(
+                        icon = Icons.Rounded.OfflinePin,
+                        label = if (offlineDownloadingCount > 0) "${str.navOffline} ($offlineDownloadingCount)" else str.navOffline,
+                        active = activeTab == DockTab.OFFLINE,
+                        showSpinner = offlineDownloadingCount > 0,
+                        onClick = { onSelect(DockTab.OFFLINE) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clickable { onSelect(DockTab.SETTINGS) },
+                shape = CircleShape,
+                color = if (activeTab == DockTab.SETTINGS) c.accentSoft else c.floatingGlass,
+                border = BorderStroke(1.dp, if (activeTab == DockTab.SETTINGS) c.accentBorder else c.borderSolid),
+                shadowElevation = 10.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = str.navSettings,
+                        tint = if (activeTab == DockTab.SETTINGS) c.accent else c.soft,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
+    if (BanksalTheme.isAirwave) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = c.surface,
+            border = BorderStroke(0.8.dp, c.border),
+            shadowElevation = 8.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(
+                    Triple(DockTab.HOME, Icons.Rounded.Home, str.navHome),
+                    Triple(DockTab.BROWSE, Icons.Rounded.LibraryMusic, str.navBrowse),
+                    Triple(DockTab.OFFLINE, Icons.Rounded.OfflinePin, str.navOffline),
+                    Triple(DockTab.SETTINGS, Icons.Rounded.Tune, str.navSettings),
+                ).forEach { (tab, icon, label) ->
+                    val active = activeTab == tab
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(tab) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = if (active) c.accent else c.soft,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        Text(
+                            text = label,
+                            color = if (active) c.accent else c.soft,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     val dockContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier

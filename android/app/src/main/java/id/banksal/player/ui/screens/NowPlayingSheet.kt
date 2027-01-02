@@ -165,6 +165,7 @@ import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.BanksalTheme
 import id.banksal.player.ui.theme.CoverColorExtractor
+import id.banksal.player.ui.theme.rememberChromaTokens
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.cos
@@ -302,6 +303,9 @@ fun NowPlayingSheet(
     )
 
     val showCoverGlow = state.settings.coverGlowEnabled && animatedCoverGlow.alpha > 0.01f
+    val isChroma = BanksalTheme.isChroma
+    val isAirwave = BanksalTheme.isAirwave
+    val chromaTokens = if (isChroma) rememberChromaTokens(coverPath) else id.banksal.player.ui.theme.ChromaTheme.Default
 
     Box(
         modifier = Modifier
@@ -311,8 +315,15 @@ fun NowPlayingSheet(
                 val dismissProgress = (animatedSheetOffsetY / (closeThresholdPx * 3f)).coerceIn(0f, 0.25f)
                 alpha = 1f - dismissProgress
             }
-            .background(c.canvas)
+            .background(
+                if (isChroma) {
+                    Brush.verticalGradient(listOf(chromaTokens.topGradient, chromaTokens.bottomGradient))
+                } else {
+                    Brush.verticalGradient(listOf(c.canvas, c.canvas))
+                },
+            )
             .drawBehind {
+                if (isChroma || isAirwave) return@drawBehind
                 // 1. Gradasi atas mengikuti indikator kualitas / Bit-Perfect
                 if (auraTopColor.alpha > 0.005f) {
                     drawRect(
@@ -779,9 +790,79 @@ fun NowPlayingSheet(
                     }
                 }
             } else {
-                // ── Tata Letak Potret Standar ───────────────────────────────
+                // ── Tata Letak Potret Standar / Chroma / Airwave ───────────
                 when (panel) {
                     NowPlayingPanel.WHEEL -> {
+                        if (isChroma) {
+                            ChromaNowPlayingBody(
+                                modifier = Modifier.weight(1f),
+                                chroma = chromaTokens,
+                                track = track,
+                                coverPath = coverPath,
+                                snap = snap,
+                                qualityLabel = player.qualityLabel,
+                                isBuffering = isBuffering,
+                                displayFraction = displayFraction,
+                                displayPosMs = displayPosMs,
+                                durationMs = durationMs,
+                                onSeekDragging = { frac ->
+                                    isSeeking = true
+                                    seekFraction = frac
+                                },
+                                onSeekCommitted = {
+                                    isSeeking = false
+                                    onSeekMs((seekFraction * durationMs).toLong())
+                                },
+                                onTogglePlay = onTogglePlay,
+                                onPrev = onPrev,
+                                onNext = onNext,
+                                onToggleFavorite = onToggleFavorite,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onOpenLyrics = { panel = NowPlayingPanel.LYRICS },
+                                onOpenQueue = { panel = NowPlayingPanel.QUEUE },
+                                onOpenPipeline = { showPipelineModal = true },
+                                onInspectTrack = onInspectTrack,
+                                shuffleOn = player.shuffleOn,
+                                repeatMode = player.repeatMode.ifBlank { if (player.repeatOn) "all" else "off" },
+                                muted = player.muted,
+                                volume = player.volume,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleRepeat = onToggleRepeat,
+                                onToggleMute = onToggleMute,
+                                onSetVolume = onSetVolume,
+                            )
+                        } else if (isAirwave) {
+                            AirwaveNowPlayingBody(
+                                modifier = Modifier.weight(1f),
+                                state = state,
+                                track = track,
+                                coverPath = coverPath,
+                                snap = snap,
+                                isBuffering = isBuffering,
+                                displayFraction = displayFraction,
+                                displayPosMs = displayPosMs,
+                                durationMs = durationMs,
+                                onSeekDragging = { frac ->
+                                    isSeeking = true
+                                    seekFraction = frac
+                                },
+                                onSeekCommitted = {
+                                    isSeeking = false
+                                    onSeekMs((seekFraction * durationMs).toLong())
+                                },
+                                onTogglePlay = onTogglePlay,
+                                onPrev = onPrev,
+                                onNext = onNext,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleRepeat = onToggleRepeat,
+                                onSetVolume = onSetVolume,
+                                onToggleMute = onToggleMute,
+                                onOpenLyrics = { panel = NowPlayingPanel.LYRICS },
+                                onOpenQueue = { panel = NowPlayingPanel.QUEUE },
+                                onOpenPipeline = { showPipelineModal = true },
+                                onInspectTrack = onInspectTrack,
+                            )
+                        } else {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -868,6 +949,7 @@ fun NowPlayingSheet(
                             )
 
                             Spacer(Modifier.height(6.dp))
+                        }
                         }
                     }
 

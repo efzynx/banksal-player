@@ -88,10 +88,15 @@ pub struct Palette {
     pub neu_recess_shadow: Hsla,
     pub neu_recess_hi: Hsla,
     pub neu_rim: Hsla,
+    pub brutal: bool,
 }
 
 impl Palette {
     pub fn resolve(is_dark: bool, scheme: &str) -> Self {
+        Self::resolve_styled(is_dark, scheme, "default")
+    }
+
+    pub fn resolve_styled(is_dark: bool, scheme: &str, ui_style: &str) -> Self {
         let mut p = if is_dark { Self::dark() } else { Self::light() };
         let norm = scheme.trim().to_ascii_lowercase();
         if is_dark {
@@ -158,6 +163,18 @@ impl Palette {
                 _ => {}
             }
         }
+        if ui_style.trim().eq_ignore_ascii_case("brutalism") {
+            p.brutal = true;
+            if is_dark {
+                p.border = p.ink.opacity(0.88);
+                p.border_solid = p.ink;
+                p.border_soft = p.ink.opacity(0.55);
+            } else {
+                p.border = p.ink;
+                p.border_solid = p.ink;
+                p.border_soft = p.ink.opacity(0.65);
+            }
+        }
         p
     }
 
@@ -202,6 +219,7 @@ impl Palette {
             neu_recess_shadow: hsla(0.0, 0.0, 0.0, 0.80),
             neu_recess_hi: hsla(0.10, 0.55, 0.96, 0.085),
             neu_rim: hsla(0.10, 0.65, 0.96, 0.12),
+            brutal: false,
         }
     }
 
@@ -246,7 +264,22 @@ impl Palette {
             neu_recess_shadow: hsla(0.43, 0.10, 0.36, 0.52),
             neu_recess_hi: hsla(0.0, 0.0, 1.0, 0.88),
             neu_rim: hsla(0.0, 0.0, 1.0, 0.85),
+            brutal: false,
         }
+    }
+
+    pub fn brutal_shadow(&self, offset: Pixels) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: if self.is_dark {
+                self.accent.opacity(0.88)
+            } else {
+                self.ink
+            },
+            offset: point(offset, offset),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
     }
 
     /// Gradien permukaan emboss untuk kartu Neumorphism (150° dari terang kiri-atas ke gelap kanan-bawah)

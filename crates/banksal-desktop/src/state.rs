@@ -466,6 +466,18 @@ pub enum BgEvent {
         is_action: bool,
         conflict_active_order: Option<banksal_core::BillingOrder>,
     },
+    UpdateCheckFinished {
+        gen: u64,
+        channel: banksal_core::updater::UpdateChannel,
+        result: banksal_core::updater::UpdateCheckResult,
+    },
+    UpdateDownloadProgress(banksal_core::updater::DownloadProgress),
+    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+    AnnouncementsLoaded {
+        gen: u64,
+        account_id: String,
+        result: Result<Option<banksal_core::announcements::AnnouncementsResponse>, String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -816,6 +828,23 @@ pub struct BanksalApp {
     pub quitting: Arc<AtomicBool>,
     pub tick_counter: u64,
     pub should_quit: bool,
+    pub install_kind: crate::updater_install::DesktopInstallKind,
+    pub update_checking: bool,
+    pub update_check_gen: u64,
+    pub update_check_result: Option<banksal_core::updater::UpdateCheckResult>,
+    pub update_downloading: bool,
+    pub update_progress: banksal_core::updater::DownloadProgress,
+    pub update_cancel_flag: Arc<AtomicBool>,
+    pub update_pkg_command: Option<String>,
+    pub pending_channel_switch: Option<banksal_core::updater::UpdateChannel>,
+    pub welcome_open: bool,
+    pub welcome_step: usize,
+    pub active_guide_page: Option<String>,
+    pub announcements: Vec<banksal_core::announcements::Announcement>,
+    pub announcement_unread: u32,
+    pub announcements_open: bool,
+    pub announcements_loading: bool,
+    pub announcements_account_id: String,
 }
 
 impl BanksalApp {
@@ -858,6 +887,7 @@ impl BanksalApp {
         let init_tt_scale = settings.turntable_scale_pct.clamp(70, 200);
         let init_txt_scale = settings.player_text_scale_pct.clamp(75, 150);
         let init_lglow = settings.lyric_glow_pct.clamp(0, 150);
+        let init_welcome_open = !settings.onboarding_completed;
         let init_lblur = settings.lyric_blur_pct.clamp(0, 100);
         let init_bg_playback = settings.background_playback;
         let init_stream_cache_max_mb = settings.stream_cache_max_mb;
@@ -1273,6 +1303,23 @@ impl BanksalApp {
             quitting: Arc::new(AtomicBool::new(false)),
             tick_counter: 0,
             should_quit: false,
+            install_kind: crate::updater_install::detect_install_kind(),
+            update_checking: false,
+            update_check_gen: 0,
+            update_check_result: None,
+            update_downloading: false,
+            update_progress: banksal_core::updater::DownloadProgress::default(),
+            update_cancel_flag: Arc::new(AtomicBool::new(false)),
+            update_pkg_command: None,
+            pending_channel_switch: None,
+            welcome_open: init_welcome_open,
+            welcome_step: 0,
+            active_guide_page: None,
+            announcements: Vec::new(),
+            announcement_unread: 0,
+            announcements_open: false,
+            announcements_loading: false,
+            announcements_account_id: String::new(),
         };
 
         if store_fallback_warn {
@@ -1280,9 +1327,13 @@ impl BanksalApp {
         }
         if let Some(acct) = active_acct {
             app.sync_account(acct);
+            app.refresh_announcements(cx);
         }
         if app.settings.local_music_enabled {
             app.trigger_local_scan(false);
+        }
+        if app.settings.auto_check_updates {
+            app.check_for_updates(false, cx);
         }
 
         // Loop tick ringan 33ms (~30fps saat idle, sangat hemat CPU, smooth untuk turntable/lirik/watt meter)
@@ -1305,7 +1356,11 @@ impl BanksalApp {
     }
 
     pub fn palette(&self) -> Palette {
-        Palette::resolve(self.is_dark(), &self.settings.color_scheme)
+        Palette::resolve_styled(
+            self.is_dark(),
+            &self.settings.color_scheme,
+            &self.settings.ui_style,
+        )
     }
 
     pub fn content_width(&self) -> f32 {
@@ -1410,6 +1465,10 @@ impl BanksalApp {
 
     pub fn is_neu(&self) -> bool {
         self.settings.ui_style.eq_ignore_ascii_case("neumorphism")
+    }
+
+    pub fn is_brutal(&self) -> bool {
+        self.settings.ui_style.eq_ignore_ascii_case("brutalism")
     }
 
     pub fn is_english(&self) -> bool {
@@ -1647,7 +1706,22 @@ impl BanksalApp {
     }
 
     pub fn set_ui_style(&mut self, style: &str) {
-        self.settings.ui_style = style.to_string();
+        self.settings.ui_style = banksal_core::normalize_ui_style(style);
+        self.save_settings();
+    }
+
+    pub fn set_theme(&mut self, mode: ThemeMode) {
+        self.settings.theme = mode;
+        self.save_settings();
+    }
+
+    pub fn set_language(&mut self, lang: &str) {
+        self.settings.language = lang.trim().to_ascii_lowercase();
+        banksal_core::client::set_default_accept_language(if self.is_english() {
+            "en"
+        } else {
+            "id"
+        });
         self.save_settings();
     }
 
@@ -2023,6 +2097,7 @@ impl BanksalApp {
     pub fn refresh_current_account(&mut self) {
         if let Ok(Some(acct)) = self.store.active_account() {
             self.sync_account(acct);
+            self.refresh_announcements_bg();
             self.show_toast(if self.is_english() {
                 "Refreshing library…"
             } else {
@@ -2087,6 +2162,11 @@ impl BanksalApp {
         self.billing_qr_cache = None;
         self.billing_last_poll_at = None;
         self.billing_email_input.clear();
+        self.announcements.clear();
+        self.announcement_unread = 0;
+        self.announcements_open = false;
+        self.announcements_loading = false;
+        self.announcements_account_id.clear();
         self.cancel_all_downloads();
         self.download_jobs.clear();
         self.cancel_all_uploads_silent();
@@ -2295,6 +2375,7 @@ impl BanksalApp {
                 Route::Home
             };
             self.sync_account(acct);
+            self.refresh_announcements(cx);
             self.show_toast(if self.is_english() {
                 "Switching account…"
             } else {
@@ -6899,6 +6980,13 @@ impl BanksalApp {
             self.pipeline_modal_open = false;
             self.live_pipeline_modal_open = false;
             self.inspector_track = None;
+            self.announcements_open = false;
+            self.pending_channel_switch = None;
+            self.active_guide_page = None;
+            if self.welcome_open {
+                self.complete_welcome(false, cx);
+                return;
+            }
             cx.notify();
             return;
         }
@@ -8148,6 +8236,9 @@ impl BanksalApp {
                 media.set_playback(self.snap.status, self.snap.position_ms);
             }
         }
+        if self.tick_counter % 9000 == 0 && !self.announcements_loading && self.client.is_some() {
+            self.refresh_announcements_bg();
+        }
     }
 
     fn apply_bg_event(&mut self, ev: BgEvent, cx: &mut Context<Self>) {
@@ -9006,7 +9097,367 @@ impl BanksalApp {
                     }
                 }
             }
+            BgEvent::UpdateCheckFinished {
+                gen,
+                channel,
+                result: res,
+            } => {
+                let active_channel =
+                    banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
+                if gen != self.update_check_gen || channel != active_channel {
+                    return;
+                }
+                self.update_checking = false;
+                let en = self.is_english();
+                if res.status == banksal_core::updater::UpdateCheckStatus::UpdateAvailable {
+                    if let Some(rel) = res.release.as_ref() {
+                        if rel.tag_name != self.settings.skipped_update_tag {
+                            self.show_toast(if en {
+                                format!("Update available: {}", rel.tag_name)
+                            } else {
+                                format!("Pembaruan tersedia: {}", rel.tag_name)
+                            });
+                        }
+                    }
+                }
+                self.update_check_result = Some(res);
+            }
+            BgEvent::UpdateDownloadProgress(prog) => {
+                self.update_progress = prog;
+            }
+            BgEvent::UpdateDownloadFinished(res) => {
+                self.update_downloading = false;
+                if self.update_cancel_flag.load(Ordering::SeqCst) {
+                    self.update_progress.stage = banksal_core::updater::DownloadStage::Idle;
+                    return;
+                }
+                let en = self.is_english();
+                match res {
+                    Ok(path) => {
+                        self.update_progress = banksal_core::updater::DownloadProgress {
+                            stage: banksal_core::updater::DownloadStage::ReadyToInstall,
+                            downloaded_bytes: self.update_progress.total_bytes,
+                            total_bytes: self.update_progress.total_bytes,
+                            message: String::new(),
+                        };
+                        self.audio.stop_and_release_sync();
+                        match crate::updater_install::apply_verified_update(self.install_kind, &path)
+                        {
+                            Ok(crate::updater_install::InstallOutcome::RestartRequested) => {
+                                self.should_quit = true;
+                                cx.quit();
+                            }
+                            Ok(crate::updater_install::InstallOutcome::ExternalPackageReady {
+                                command,
+                                ..
+                            }) => {
+                                self.update_pkg_command = Some(command);
+                                self.show_toast(if en {
+                                    "Package verified. Install it using the shown command."
+                                } else {
+                                    "Paket terverifikasi. Pasang menggunakan perintah yang tampil."
+                                });
+                            }
+                            Err(e) => {
+                                self.show_toast(e);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.update_progress.stage = banksal_core::updater::DownloadStage::Failed;
+                        self.update_progress.message = e.clone();
+                        self.show_toast(e);
+                    }
+                }
+            }
+            BgEvent::AnnouncementsLoaded {
+                gen,
+                account_id,
+                result,
+            } => {
+                if gen != self.account_gen.load(Ordering::SeqCst) || account_id != self.account_id {
+                    return;
+                }
+                self.announcements_loading = false;
+                if let Ok(Some(resp)) = result {
+                    let en = self.is_english();
+                    if self.settings.announcement_notifications_enabled {
+                        for ann in &resp.announcements {
+                            if ann.is_read || ann.is_dismissed {
+                                continue;
+                            }
+                            let already = self
+                                .store
+                                .has_notified_announcement(&account_id, ann.id, ann.updated_at)
+                                .unwrap_or(false);
+                            if !already {
+                                let posted = crate::updater_install::send_os_notification(
+                                    ann.localized_title(en),
+                                    ann.localized_body(en),
+                                );
+                                if posted {
+                                    let _ = self.store.mark_announcement_notified(
+                                        &account_id,
+                                        ann.id,
+                                        ann.updated_at,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    self.announcement_unread = resp.unread_count;
+                    self.announcements = resp.announcements;
+                    self.announcements_account_id = account_id;
+                }
+            }
         }
+    }
+
+    pub fn request_update_channel(
+        &mut self,
+        target: banksal_core::updater::UpdateChannel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.update_downloading {
+            self.show_toast(if self.is_english() {
+                "Cancel the active download before switching channels."
+            } else {
+                "Batalkan unduhan aktif sebelum mengganti channel."
+            });
+            return;
+        }
+        let cur = banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
+        if cur == target {
+            return;
+        }
+        self.pending_channel_switch = Some(target);
+        cx.notify();
+    }
+
+    pub fn confirm_update_channel(
+        &mut self,
+        target: banksal_core::updater::UpdateChannel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.update_downloading {
+            self.pending_channel_switch = None;
+            return;
+        }
+        self.pending_channel_switch = None;
+        self.settings.update_channel = target.as_str().to_string();
+        self.settings.skipped_update_tag.clear();
+        self.update_check_result = None;
+        self.update_pkg_command = None;
+        self.save_settings();
+        self.check_for_updates(true, cx);
+    }
+
+    pub fn check_for_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.update_check_gen = self.update_check_gen.wrapping_add(1);
+        let gen = self.update_check_gen;
+        self.update_checking = true;
+        let store = self.store.clone();
+        let tx = self.bg_tx.clone();
+        let channel = banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
+        let target = self.install_kind.to_platform_target();
+        let current_ver = option_env!("BANKSAL_PREVIEW_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_string();
+        self.rt.spawn(async move {
+            let res = banksal_core::updater::check_for_update(
+                &store,
+                channel,
+                &current_ver,
+                target,
+                force,
+            )
+            .await;
+            let _ = tx.send(BgEvent::UpdateCheckFinished {
+                gen,
+                channel,
+                result: res,
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn start_update_download_and_install(&mut self, cx: &mut Context<Self>) {
+        if self.update_downloading {
+            return;
+        }
+        let Some(rel) = self
+            .update_check_result
+            .as_ref()
+            .and_then(|r| r.release.clone())
+        else {
+            return;
+        };
+        self.update_downloading = true;
+        self.update_pkg_command = None;
+        self.update_cancel_flag.store(false, Ordering::SeqCst);
+        let cancel = self.update_cancel_flag.clone();
+        let tx = self.bg_tx.clone();
+        let dest = crate::updater_install::update_cache_dir();
+        let current_ver = env!("CARGO_PKG_VERSION").to_string();
+        self.rt.spawn(async move {
+            let mut last_sent = std::time::Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(std::time::Instant::now);
+            let tx_prog = tx.clone();
+            let res = banksal_core::updater::download_and_verify_asset(
+                &rel,
+                &dest,
+                &current_ver,
+                &cancel,
+                move |prog| {
+                    let is_stage_boundary = !matches!(
+                        prog.stage,
+                        banksal_core::updater::DownloadStage::Downloading
+                    );
+                    if is_stage_boundary || last_sent.elapsed() >= Duration::from_millis(120) {
+                        last_sent = std::time::Instant::now();
+                        let _ = tx_prog.send(BgEvent::UpdateDownloadProgress(prog));
+                    }
+                },
+            )
+            .await
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::UpdateDownloadFinished(res));
+        });
+        cx.notify();
+    }
+
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        self.update_cancel_flag.store(true, Ordering::SeqCst);
+        cx.notify();
+    }
+
+    pub fn skip_current_update_tag(&mut self, cx: &mut Context<Self>) {
+        if let Some(tag) = self
+            .update_check_result
+            .as_ref()
+            .and_then(|r| r.release.as_ref())
+            .map(|rel| rel.tag_name.clone())
+        {
+            self.settings.skipped_update_tag = tag;
+            self.save_settings();
+            self.show_toast(if self.is_english() {
+                "Skipped this release version."
+            } else {
+                "Versi rilis ini dilewati."
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn open_announcements(&mut self, cx: &mut Context<Self>) {
+        self.announcements_open = true;
+        self.refresh_announcements_bg();
+        cx.notify();
+    }
+
+    pub fn refresh_announcements(&mut self, cx: &mut Context<Self>) {
+        self.refresh_announcements_bg();
+        cx.notify();
+    }
+
+    pub fn refresh_announcements_bg(&mut self) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        let gen = self.account_gen.load(Ordering::SeqCst);
+        let account_id = self.account_id.clone();
+        if account_id.is_empty() {
+            return;
+        }
+        self.announcements_loading = true;
+        let tx = self.bg_tx.clone();
+        self.rt.spawn(async move {
+            let result = cli
+                .list_announcements(
+                    banksal_core::announcements::ANNOUNCEMENT_PLATFORM_DESKTOP,
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::AnnouncementsLoaded {
+                gen,
+                account_id,
+                result,
+            });
+        });
+    }
+
+    pub fn mark_announcement_read(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        for ann in &mut self.announcements {
+            if ann.id == id && !ann.is_read {
+                ann.is_read = true;
+                self.announcement_unread = self.announcement_unread.saturating_sub(1);
+            }
+        }
+        self.rt.spawn(async move {
+            let _ = cli.mark_announcement_read(id).await;
+        });
+        cx.notify();
+    }
+
+    pub fn dismiss_announcement(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(cli) = self.client.clone() else {
+            return;
+        };
+        for ann in &mut self.announcements {
+            if ann.id == id {
+                if !ann.is_read {
+                    ann.is_read = true;
+                    self.announcement_unread = self.announcement_unread.saturating_sub(1);
+                }
+                ann.is_dismissed = true;
+            }
+        }
+        self.rt.spawn(async move {
+            let _ = cli.dismiss_announcement(id).await;
+        });
+        cx.notify();
+    }
+
+    pub fn complete_welcome(&mut self, start_tour: bool, cx: &mut Context<Self>) {
+        self.welcome_open = false;
+        self.settings.onboarding_completed = true;
+        self.settings.guide_version = crate::views::onboarding::CURRENT_GUIDE_VERSION;
+        self.save_settings();
+        if start_tour {
+            self.open_current_page_guide(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn open_current_page_guide(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = crate::views::onboarding::route_guide_key(self.route) {
+            self.active_guide_page = Some(key.to_string());
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_page_guide(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.settings.seen_page_guides.iter().any(|k| k == key) {
+            self.settings.seen_page_guides.push(key.to_string());
+            self.save_settings();
+        }
+        self.active_guide_page = None;
+        cx.notify();
+    }
+
+    pub fn replay_welcome_and_guides(&mut self, cx: &mut Context<Self>) {
+        self.settings.onboarding_completed = false;
+        self.settings.seen_page_guides.clear();
+        self.save_settings();
+        self.welcome_step = 0;
+        self.welcome_open = true;
+        cx.notify();
     }
 
     fn upsert_billing_order(&mut self, ord: &banksal_core::BillingOrder) {

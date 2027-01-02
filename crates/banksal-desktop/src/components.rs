@@ -24,6 +24,14 @@ use crate::theme::{font_mono, font_sans, Palette, COLOR_SCHEMES};
 // ─── Figcraft v2 Tactile Surface & Control Primitives ───────────────────────────
 
 pub fn surface_card(p: &Palette, neu: bool) -> Div {
+    if p.brutal {
+        return div()
+            .bg(p.surface)
+            .border_2()
+            .border_color(p.border_solid)
+            .rounded(px(3.0))
+            .shadow(p.brutal_shadow(px(4.0)));
+    }
     let mut d = div()
         .border_1()
         .border_color(p.border)
@@ -37,6 +45,13 @@ pub fn surface_card(p: &Palette, neu: bool) -> Div {
 }
 
 pub fn recessed_box(p: &Palette, neu: bool) -> Div {
+    if p.brutal {
+        return div()
+            .bg(p.lowest)
+            .border_2()
+            .border_color(p.border_solid)
+            .rounded(px(2.0));
+    }
     let mut d = div()
         .bg(p.lowest)
         .border_1()
@@ -79,6 +94,17 @@ pub fn neu_pill(
         .gap(px(6.0))
         .child(label.into());
 
+    if p.brutal {
+        let b = d.rounded(px(3.0)).border_2().border_color(p.border_solid);
+        return if active {
+            b.bg(p.accent).text_color(p.on_primary)
+        } else {
+            b.bg(p.surface)
+                .text_color(p.ink)
+                .shadow(p.brutal_shadow(px(2.5)))
+                .hover(|s| s.bg(p.high))
+        };
+    }
     if active {
         d = d
             .bg(if neu { p.lowest } else { p.high })
@@ -123,6 +149,17 @@ pub fn secondary_btn(
         .justify_center()
         .gap(px(7.0))
         .child(label.into());
+    if p.brutal {
+        let b = d.rounded(px(3.0)).border_2().border_color(p.border_solid);
+        return if active {
+            b.bg(p.accent).text_color(p.on_primary)
+        } else {
+            b.bg(p.surface)
+                .text_color(p.ink)
+                .shadow(p.brutal_shadow(px(3.0)))
+                .hover(|s| s.bg(p.high))
+        };
+    }
     if active {
         d = d
             .bg(if neu { p.lowest } else { p.high })
@@ -170,6 +207,17 @@ pub fn hard_key(
         .gap(px(5.0))
         .flex_shrink_0()
         .child(label.into());
+    if p.brutal {
+        let b = d.rounded(px(2.0)).border_2().border_color(p.border_solid);
+        return if active {
+            b.bg(p.accent).text_color(p.on_primary)
+        } else {
+            b.bg(p.surface)
+                .text_color(p.ink)
+                .shadow(p.brutal_shadow(px(2.0)))
+                .hover(|s| s.bg(p.high))
+        };
+    }
     if active {
         d = d
             .bg(if neu { p.low } else { p.high })
@@ -248,6 +296,14 @@ pub fn primary_btn(
         .gap(px(8.0))
         .hover(|s| s.bg(p.primary))
         .child(label.into());
+    if p.brutal {
+        return d
+            .rounded(px(3.0))
+            .bg(p.accent)
+            .border_2()
+            .border_color(p.border_solid)
+            .shadow(p.brutal_shadow(px(3.0)));
+    }
     if neu {
         d = d.shadow(p.neu_primary());
     }
@@ -2380,6 +2436,48 @@ pub fn render_title_bar(
                 )
                 .when(app.route != Route::Login, |el| {
                     el.child(
+                        div()
+                            .id("titlebar-guide")
+                            .size(px(24.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_current_page_guide(cx);
+                            }))
+                            .child(icon("help", px(14.0), p.soft)),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-announcements")
+                            .relative()
+                            .size(px(24.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.high))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_announcements(cx);
+                            }))
+                            .child(icon("bell", px(14.0), if app.announcement_unread > 0 { p.accent } else { p.soft }))
+                            .when(app.announcement_unread > 0, |bell| {
+                                bell.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.0))
+                                        .right(px(2.0))
+                                        .size(px(7.0))
+                                        .rounded(px(999.0))
+                                        .bg(p.error),
+                                )
+                            }),
+                    )
+                    .child(
                         div()
                             .id("titlebar-refresh")
                             .size(px(24.0))
@@ -5969,6 +6067,7 @@ pub fn render_overlays(
         );
     }
 
+    out.extend(crate::views::onboarding::render_desktop_overlays(app, p, neu, cx));
     out
 }
 

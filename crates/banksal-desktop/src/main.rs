@@ -9,6 +9,7 @@ mod single_instance;
 mod state;
 mod theme;
 mod tray;
+mod updater_install;
 mod views;
 
 use std::borrow::Cow;
@@ -131,8 +132,13 @@ impl Render for BanksalApp {
             .h_full()
             .relative()
             .flex()
-            .flex_col()
-            .child(content);
+            .flex_col();
+        if !is_login {
+            if let Some(banner) = views::onboarding::render_announcement_banner(self, &p, neu, cx) {
+                center = center.child(banner);
+            }
+        }
+        center = center.child(content);
 
         if let Some(cap) = capsule {
             center = center.child(
@@ -265,6 +271,7 @@ fn main() {
         single_instance::AcquireResult::Secondary => return,
         single_instance::AcquireResult::Unavailable => None,
     };
+    updater_install::cleanup_stale_update_artifacts();
 
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)

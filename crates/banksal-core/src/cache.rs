@@ -58,6 +58,13 @@ impl LocalStore {
                  key TEXT PRIMARY KEY,
                  value TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS seen_announcements (
+                 account_id TEXT NOT NULL,
+                 announcement_id TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 notified_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, announcement_id)
+             );
              CREATE TABLE IF NOT EXISTS accounts (
                  id TEXT PRIMARY KEY,
                  server_url TEXT NOT NULL,
@@ -174,6 +181,77 @@ impl LocalStore {
             "INSERT INTO settings(key, value) VALUES ('app_settings', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_setting_value(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_setting_value(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_setting_value(&self, key: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn has_notified_announcement(
+        &self,
+        account_id: &str,
+        announcement_id: i64,
+        updated_at: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().expect("lock store");
+        let saved: Option<i64> = conn
+            .query_row(
+                "SELECT updated_at FROM seen_announcements WHERE account_id = ?1 AND announcement_id = ?2",
+                params![account_id, announcement_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(saved.is_some_and(|ts| ts >= updated_at))
+    }
+
+    pub fn mark_announcement_notified(
+        &self,
+        account_id: &str,
+        announcement_id: i64,
+        updated_at: i64,
+    ) -> Result<()> {
+        let now = now_epoch();
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "INSERT INTO seen_announcements(account_id, announcement_id, updated_at, notified_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, announcement_id)
+             DO UPDATE SET updated_at = excluded.updated_at, notified_at = excluded.notified_at",
+            params![account_id, announcement_id.to_string(), updated_at, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_announcement_state_for_account(&self, account_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("lock store");
+        conn.execute(
+            "DELETE FROM seen_announcements WHERE account_id = ?1",
+            params![account_id],
         )?;
         Ok(())
     }
@@ -1821,6 +1899,44 @@ mod tests {
                 .is_some(),
             "offline download must stay attached after rename + re-login"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_kv_and_announcement_dedup_are_account_scoped() {
+        let dir = std::env::temp_dir().join(format!(
+            "banksal-cache-101-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = LocalStore::open_in(&dir).unwrap();
+
+        assert_eq!(store.get_setting_value("update_etag_stable").unwrap(), None);
+        store
+            .set_setting_value("update_etag_stable", "\"abc123\"")
+            .unwrap();
+        assert_eq!(
+            store.get_setting_value("update_etag_stable").unwrap().as_deref(),
+            Some("\"abc123\"")
+        );
+        store.delete_setting_value("update_etag_stable").unwrap();
+        assert_eq!(store.get_setting_value("update_etag_stable").unwrap(), None);
+
+        assert!(!store.has_notified_announcement("acct-a", 7, 100).unwrap());
+        store.mark_announcement_notified("acct-a", 7, 100).unwrap();
+        assert!(store.has_notified_announcement("acct-a", 7, 100).unwrap());
+        // Edited announcement with newer updated_at must notify again.
+        assert!(!store.has_notified_announcement("acct-a", 7, 105).unwrap());
+        // Account isolation: acct-b must not see acct-a notification state.
+        assert!(!store.has_notified_announcement("acct-b", 7, 100).unwrap());
+        store.mark_announcement_notified("acct-b", 7, 100).unwrap();
+
+        store.clear_announcement_state_for_account("acct-a").unwrap();
+        assert!(!store.has_notified_announcement("acct-a", 7, 100).unwrap());
+        assert!(store.has_notified_announcement("acct-b", 7, 100).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

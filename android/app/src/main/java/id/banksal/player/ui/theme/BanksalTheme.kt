@@ -71,6 +71,43 @@ data class UiStyleMeta(
     val descEn: String,
 )
 
+@Immutable
+data class AppThemeMeta(
+    val id: String,
+    val labelId: String,
+    val labelEn: String,
+    val descId: String,
+    val descEn: String,
+    val lockedDarkMode: Boolean?,
+)
+
+val AvailableAppThemes = listOf(
+    AppThemeMeta(
+        id = "default",
+        labelId = "Default",
+        labelEn = "Default",
+        descId = "Tata letak klasik BANKSAL dengan pilihan Style & warna penuh",
+        descEn = "Classic BANKSAL layout with full Style & color scheme controls",
+        lockedDarkMode = null,
+    ),
+    AppThemeMeta(
+        id = "chroma",
+        labelId = "Chroma",
+        labelEn = "Chroma",
+        descId = "Mode gelap dinamis mengikuti cover lagu dengan outline tipis",
+        descEn = "Cover-synced dark theme with crisp hairline outlines",
+        lockedDarkMode = true,
+    ),
+    AppThemeMeta(
+        id = "airwave",
+        labelId = "Airwave",
+        labelEn = "Airwave",
+        descId = "Mode terang bersih dengan aksen biru & kartu lembut",
+        descEn = "Clean light theme with vivid blue accents & soft shadows",
+        lockedDarkMode = false,
+    ),
+)
+
 val AvailableUiStyles = listOf(
     UiStyleMeta(
         id = "default",
@@ -85,6 +122,13 @@ val AvailableUiStyles = listOf(
         labelEn = "Neumorphism",
         descId = "Efek timbul & cekung taktil ala konsol Hi-Fi",
         descEn = "Tactile raised & recessed Hi-Fi console surfaces",
+    ),
+    UiStyleMeta(
+        id = "brutalism",
+        labelId = "Brutalism",
+        labelEn = "Brutalism",
+        descId = "Sudut tajam, garis tebal tegas & bayangan offset keras",
+        descEn = "Sharp corners, bold borders & hard offset shadows",
     ),
 )
 
@@ -370,6 +414,7 @@ fun resolveBanksalPalette(useDark: Boolean, scheme: String): BanksalColors {
 
 val LocalBanksalColors = staticCompositionLocalOf { HiFiDarkColors }
 val LocalBanksalUiStyle = staticCompositionLocalOf { "default" }
+val LocalBanksalAppTheme = staticCompositionLocalOf { "default" }
 
 object BanksalTheme {
     val colors: BanksalColors
@@ -378,8 +423,18 @@ object BanksalTheme {
         @Composable get() = LocalBanksalStrings.current
     val uiStyle: String
         @Composable get() = LocalBanksalUiStyle.current
+    val appTheme: String
+        @Composable get() = LocalBanksalAppTheme.current
     val isNeumorphism: Boolean
-        @Composable get() = LocalBanksalUiStyle.current.equals("neumorphism", ignoreCase = true)
+        @Composable get() = LocalBanksalAppTheme.current.equals("default", true) &&
+            LocalBanksalUiStyle.current.equals("neumorphism", ignoreCase = true)
+    val isBrutalism: Boolean
+        @Composable get() = LocalBanksalAppTheme.current.equals("default", true) &&
+            LocalBanksalUiStyle.current.equals("brutalism", ignoreCase = true)
+    val isChroma: Boolean
+        @Composable get() = LocalBanksalAppTheme.current.equals("chroma", ignoreCase = true)
+    val isAirwave: Boolean
+        @Composable get() = LocalBanksalAppTheme.current.equals("airwave", ignoreCase = true)
 }
 
 @Composable
@@ -388,14 +443,79 @@ fun BanksalPlayerTheme(
     colorScheme: String = "amber",
     languageMode: String = "system",
     uiStyle: String = "default",
+    appTheme: String = "default",
     content: @Composable () -> Unit,
 ) {
-    val useDark = when (themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> isSystemInDarkTheme()
+    val resolvedAppTheme = when (appTheme.trim().lowercase()) {
+        "chroma" -> "chroma"
+        "airwave" -> "airwave"
+        else -> "default"
     }
-    val palette = resolveBanksalPalette(useDark, colorScheme)
+    val useDark = when (resolvedAppTheme) {
+        "chroma" -> true
+        "airwave" -> false
+        else -> when (themeMode) {
+            "dark" -> true
+            "light" -> false
+            else -> isSystemInDarkTheme()
+        }
+    }
+    val basePalette = when (resolvedAppTheme) {
+        "chroma" -> HiFiDarkColors.copy(
+            isDark = true,
+            canvas = Color(0xFF0E1118),
+            surface = Color(0xFF141824),
+            glassStrong = Color(0xEB131826),
+            floatingGlass = Color(0xCC121724),
+            lowest = Color(0xFF0B0E14),
+            low = Color(0xFF121620),
+            base = Color(0xFF181E2C),
+            high = Color(0xFF20283B),
+            highest = Color(0xFF2B354D),
+            ink = Color(0xFFF4F7FF),
+            soft = Color(0xFFA7B4CE),
+            accent = Color(0xFFC5D3FA),
+            primary = Color(0xFFC5D3FA),
+            onPrimary = Color(0xFF0E1118),
+            accentSoft = Color(0x28C5D3FA),
+            accentBorder = Color(0x7AB7C8F2),
+            border = Color(0x45B7C8F2),
+            borderSolid = Color(0x7AB7C8F2),
+        )
+        "airwave" -> RetroSageColors.copy(
+            isDark = false,
+            canvas = Color(0xFFF8F9FC),
+            surface = Color(0xFFFFFFFF),
+            glassStrong = Color(0xF5FFFFFF),
+            floatingGlass = Color(0xE8FFFFFF),
+            lowest = Color(0xFFEEF2F8),
+            low = Color(0xFFF3F6FB),
+            base = Color(0xFFFFFFFF),
+            high = Color(0xFFEAF0FA),
+            highest = Color(0xFFDCE6F7),
+            ink = Color(0xFF141824),
+            soft = Color(0xFF667085),
+            accent = Color(0xFF1B75EC),
+            primary = Color(0xFF1B75EC),
+            onPrimary = Color(0xFFFFFFFF),
+            accentSoft = Color(0x1E1B75EC),
+            accentBorder = Color(0x661B75EC),
+            border = Color(0x1A141824),
+            borderSolid = Color(0xFFD0D7E5),
+        )
+        else -> {
+            val raw = resolveBanksalPalette(useDark, colorScheme)
+            if (uiStyle.trim().equals("brutalism", ignoreCase = true)) {
+                raw.copy(
+                    border = raw.ink.copy(alpha = if (useDark) 0.90f else 1f),
+                    borderSolid = raw.ink,
+                )
+            } else {
+                raw
+            }
+        }
+    }
+    val palette = basePalette
     val m3Scheme = if (useDark) {
         darkColorScheme(
             primary = palette.primary,
@@ -434,6 +554,7 @@ fun BanksalPlayerTheme(
         LocalBanksalColors provides palette,
         LocalBanksalStrings provides strings,
         LocalBanksalUiStyle provides resolvedUiStyle,
+        LocalBanksalAppTheme provides resolvedAppTheme,
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,

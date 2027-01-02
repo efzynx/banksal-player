@@ -41,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +59,7 @@ import id.banksal.player.ui.components.CoverThumb
 import id.banksal.player.ui.components.HiResEmblemBadge
 import id.banksal.player.ui.components.RoundIconButton
 import id.banksal.player.ui.theme.BanksalTheme
+import id.banksal.player.ui.theme.rememberChromaTokens
 
 /**
  * Halaman Beranda (`HomeScreen`): seluruh kartu diisi data nyata dari server & penyimpanan lokal.
@@ -99,6 +102,38 @@ fun HomeScreen(
     }
     val vaultCount = remember(state.vaultTracks) {
         state.vaultTracks.size
+    }
+
+    if (BanksalTheme.isChroma) {
+        ChromaHomeBody(
+            state = state,
+            bottomPadding = bottomPadding,
+            recentAlbums = recentAlbums,
+            onOpenFavorites = onOpenFavorites,
+            onOpenOffline = onOpenOffline,
+            onOpenVault = onOpenVault,
+            onOpenLocal = onOpenLocal,
+            onOpenAlbum = onOpenAlbum,
+            onPlayTracks = onPlayTracks,
+        )
+        return
+    }
+    if (BanksalTheme.isAirwave) {
+        AirwaveHomeBody(
+            state = state,
+            bottomPadding = bottomPadding,
+            recentAlbums = recentAlbums,
+            hiResHighlights = hiResHighlights,
+            onOpenNowPlaying = onOpenNowPlaying,
+            onTogglePlay = onTogglePlay,
+            onOpenFavorites = onOpenFavorites,
+            onOpenOffline = onOpenOffline,
+            onOpenVault = onOpenVault,
+            onOpenLocal = onOpenLocal,
+            onOpenAlbum = onOpenAlbum,
+            onPlayTracks = onPlayTracks,
+        )
+        return
     }
 
     LazyColumn(
@@ -583,5 +618,409 @@ private fun QuickAccessTile(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ChromaHomeBody(
+    state: MainUiState,
+    bottomPadding: Dp,
+    recentAlbums: List<AlbumSummary>,
+    onOpenFavorites: () -> Unit,
+    onOpenOffline: () -> Unit,
+    onOpenVault: () -> Unit,
+    onOpenLocal: () -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val isEn = !BanksalTheme.strings.isIndonesian
+    val curCover = state.player.currentTrack?.let { state.coverPaths[it.coverHash] ?: state.player.currentCoverPath }
+        ?: state.player.currentCoverPath
+    val chroma = rememberChromaTokens(curCover)
+    val recentTracks = remember(state.serverTracks, state.localTracks) {
+        (state.serverTracks + state.localTracks).distinctBy { it.id }.take(6)
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(chroma.topGradient.copy(alpha = 0.44f), c.canvas, c.canvas),
+                ),
+            ),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "chroma_quick_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    Triple(if (isEn) "Favorites" else "Favorit", Icons.Rounded.Favorite, onOpenFavorites),
+                    Triple(BanksalTheme.strings.navOffline, Icons.Rounded.DownloadDone, onOpenOffline),
+                    Triple("Vault", Icons.Rounded.Cloud, onOpenVault),
+                    Triple(if (isEn) "Local" else "Lokal", Icons.Rounded.Folder, onOpenLocal),
+                ).forEach { (label, icon, action) ->
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = action),
+                        shape = RoundedCornerShape(14.dp),
+                        color = chroma.deepActionBg.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, chroma.outlineColor),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(icon, contentDescription = null, tint = chroma.pastelButton, modifier = Modifier.size(18.dp))
+                            Text(label, color = c.ink, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.favoriteTracks.isNotEmpty()) {
+            item(key = "chroma_favorites") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = chroma.deepActionBg.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, chroma.outlineColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (isEn) "Favorites" else "Favorit",
+                            color = c.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(state.favoriteTracks.take(10), key = { it.id }) { t ->
+                                val idx = state.favoriteTracks.indexOf(t).coerceAtLeast(0)
+                                Surface(
+                                    modifier = Modifier
+                                        .width(138.dp)
+                                        .clickable { onPlayTracks(state.favoriteTracks, idx) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = chroma.deepActionBg,
+                                    border = BorderStroke(1.dp, chroma.outlineColor),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        CoverThumb(
+                                            coverPath = state.coverPaths[t.coverHash],
+                                            size = 122.dp,
+                                            cornerRadius = 12.dp,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(0.92f),
+                                        )
+                                        Text(t.title, color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(t.artist, color = c.soft, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recentTracks.isNotEmpty()) {
+            item(key = "chroma_recent_grid") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = chroma.deepActionBg.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, chroma.outlineColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (isEn) "Quick Picks" else "Pilihan Cepat",
+                            color = c.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        recentTracks.chunked(3).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { t ->
+                                    val idx = recentTracks.indexOf(t).coerceAtLeast(0)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onPlayTracks(recentTracks, idx) },
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        CoverThumb(
+                                            coverPath = state.coverPaths[t.coverHash],
+                                            size = 96.dp,
+                                            cornerRadius = 10.dp,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                                        )
+                                        Text(t.title, color = c.ink, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recentAlbums.isNotEmpty()) {
+            item(key = "chroma_albums") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeSectionTitle(title = if (isEn) "Albums" else "Album")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(recentAlbums, key = { "${it.artist}|${it.album}|${it.scope}" }) { album ->
+                            Surface(
+                                modifier = Modifier
+                                    .width(126.dp)
+                                    .clickable { onOpenAlbum(album) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = chroma.deepActionBg.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, chroma.outlineColor),
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    CoverThumb(coverPath = state.coverPaths[album.coverHash], size = 112.dp, cornerRadius = 10.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                                    Text(album.album, color = c.ink, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirwaveHomeBody(
+    state: MainUiState,
+    bottomPadding: Dp,
+    recentAlbums: List<AlbumSummary>,
+    hiResHighlights: List<PlayerTrack>,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenOffline: () -> Unit,
+    onOpenVault: () -> Unit,
+    onOpenLocal: () -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onPlayTracks: (List<PlayerTrack>, Int) -> Unit,
+) {
+    val c = BanksalTheme.colors
+    val isEn = !BanksalTheme.strings.isIndonesian
+    val curTrack = state.player.currentTrack
+    val heroTrack = curTrack ?: hiResHighlights.firstOrNull() ?: state.serverTracks.firstOrNull()
+    val topSongs = state.profileStats.topSongs.take(6)
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(key = "airwave_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isEn) "Discover" else "Jelajah",
+                    color = c.ink,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AirwaveFilterChip(if (isEn) "Favorites" else "Favorit", onOpenFavorites)
+                    }
+                    item {
+                        AirwaveFilterChip(BanksalTheme.strings.navOffline, onOpenOffline)
+                    }
+                    item {
+                        AirwaveFilterChip("Vault", onOpenVault)
+                    }
+                    item {
+                        AirwaveFilterChip(if (isEn) "Local" else "Lokal", onOpenLocal)
+                    }
+                }
+            }
+        }
+
+        if (heroTrack != null) {
+            item(key = "airwave_hero") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(14.dp, RoundedCornerShape(20.dp), ambientColor = c.accent.copy(alpha = 0.22f), spotColor = Color(0x1F141824))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF1B75EC), Color(0xFF0E4FA8)),
+                            ),
+                        )
+                        .clickable {
+                            if (curTrack != null) {
+                                onOpenNowPlaying()
+                            } else {
+                                onPlayTracks(listOf(heroTrack), 0)
+                            }
+                        }
+                        .padding(16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CoverThumb(
+                            coverPath = state.coverPaths[heroTrack.coverHash] ?: state.player.currentCoverPath,
+                            size = 64.dp,
+                            cornerRadius = 14.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = if (curTrack != null) {
+                                    if (isEn) "NOW PLAYING" else "SEDANG DIPUTAR"
+                                } else if (isEn) {
+                                    "FEATURED TRACK"
+                                } else {
+                                    "PILIHAN UTAMA"
+                                },
+                                color = Color.White.copy(alpha = 0.80f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                            )
+                            Text(heroTrack.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(heroTrack.artist, color = Color.White.copy(alpha = 0.86f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .shadow(8.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.25f))
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable {
+                                    if (curTrack != null) onTogglePlay() else onPlayTracks(listOf(heroTrack), 0)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (curTrack != null && state.player.snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play",
+                                tint = c.accent,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recentAlbums.isNotEmpty()) {
+            item(key = "airwave_albums") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeSectionTitle(title = if (isEn) "Recently Added" else "Baru Ditambahkan")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(recentAlbums, key = { "${it.artist}|${it.album}|${it.scope}" }) { album ->
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .clickable { onOpenAlbum(album) },
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .shadow(10.dp, RoundedCornerShape(16.dp), spotColor = Color(0x18141824))
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(c.surface),
+                                ) {
+                                    CoverThumb(
+                                        coverPath = state.coverPaths[album.coverHash],
+                                        size = 136.dp,
+                                        cornerRadius = 16.dp,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Text(album.album, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(album.artist, color = c.soft, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (topSongs.isNotEmpty()) {
+            item(key = "airwave_top") {
+                val trackList = topSongs.map { it.track }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeSectionTitle(title = if (isEn) "Frequently Played" else "Sering Diputar")
+                    topSongs.forEachIndexed { idx, stat ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.surface)
+                                .clickable { onPlayTracks(trackList, idx) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CoverThumb(coverPath = state.coverPaths[stat.track.coverHash], size = 44.dp, cornerRadius = 12.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stat.track.title, color = c.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${stat.track.artist} · ${formatMs(stat.track.durationMs)}", color = c.soft, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("${stat.plays}x", color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirwaveFilterChip(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val c = BanksalTheme.colors
+    Surface(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = c.surface,
+        border = BorderStroke(1.dp, c.borderSolid),
+        shadowElevation = 2.dp,
+    ) {
+        Text(
+            text = label,
+            color = c.ink,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+        )
     }
 }

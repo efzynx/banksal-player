@@ -577,6 +577,7 @@ dependencies = [
  "alsa",
  "alsa-sys",
  "anyhow",
+ "base64 0.22.1",
  "cpal",
  "dbus",
  "dbus-crossroads",
@@ -588,6 +589,7 @@ dependencies = [
  "oboe",
  "qrcode",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -604,6 +606,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "banksal-core",
+ "directories",
  "gpui",
  "gpui_platform",
  "image",
