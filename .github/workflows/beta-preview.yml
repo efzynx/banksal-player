@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Application semver version (e.g. 0.8.0-beta.1 or v0.8.0)"
+        description: "Application semver version (e.g. 1.0.1-beta.1 or v1.0.1)"
         required: true
-        default: "0.8.0-beta.1"
+        default: "1.0.1-beta.1"
         type: string
       release_channel:
         description: "Preview release channel / label"
@@ -131,7 +131,7 @@ jobs:
 
           m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?", raw_ver)
           if not m:
-              print(f"::error::Invalid version format: '{raw_ver}'. Use strict semver such as 0.9.0-beta.1.", file=sys.stderr)
+              print(f"::error::Invalid version format: '{raw_ver}'. Use strict semver such as 1.0.1-beta.1.", file=sys.stderr)
               sys.exit(1)
 
           major, minor, patch, pre = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)

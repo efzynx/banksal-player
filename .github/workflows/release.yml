@@ -1,7 +1,7 @@
 name: Stable Release
 
 # Triggered only on stable semver tags (vX.Y.Z) cut from `main`.
-# Pre-release tags (e.g. v0.9.0-beta.1) are excluded and handled by beta-preview.yml.
+# Pre-release tags (e.g. v1.0.1-beta.1) are excluded and handled by beta-preview.yml.
 # Supported targets: Linux x86_64 (.AppImage, .deb, .rpm, .tar.gz),
 # Windows x86_64 (.exe, .zip), and Android arm64-v8a (.apk only).
 on:
