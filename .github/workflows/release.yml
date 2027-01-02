@@ -238,7 +238,8 @@ jobs:
           set -euo pipefail
           DEB_OUT="dist/banksal-player-${VER}-linux-amd64.deb"
           cargo deb -p banksal-desktop --no-build --deb-version "${DEB_VERSION}" -o "${DEB_OUT}"
-          dpkg-deb -c "${DEB_OUT}" | grep -q "usr/share/doc/banksal-player/LICENSE"
+          DEB_CONTENTS="$(dpkg-deb -c "${DEB_OUT}")"
+          grep -Fq "usr/share/doc/banksal-player/LICENSE" <<< "${DEB_CONTENTS}"
       - name: Package .rpm
         env:
           VER: ${{ needs.validate.outputs.version }}
@@ -247,7 +248,8 @@ jobs:
           set -euo pipefail
           RPM_OUT="dist/banksal-player-${VER}-linux-x86_64.rpm"
           cargo generate-rpm -p crates/banksal-desktop -s "release = \"${RPM_RELEASE}\"" -o "${RPM_OUT}"
-          rpm -qlp "${RPM_OUT}" | grep -q "/usr/share/licenses/banksal-player/LICENSE"
+          RPM_CONTENTS="$(rpm -qlp "${RPM_OUT}")"
+          grep -Fq "/usr/share/licenses/banksal-player/LICENSE" <<< "${RPM_CONTENTS}"
       - name: Package .AppImage
         env:
           VER: ${{ needs.validate.outputs.version }}
@@ -396,7 +398,7 @@ jobs:
           APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
           CERT_INFO="$("${APKSIGNER}" verify --print-certs "${APK_OUT}")"
           echo "${CERT_INFO}"
-          if printf '%s' "${CERT_INFO}" | grep -qi "CN=Android Debug"; then
+          if grep -Fqi "CN=Android Debug" <<< "${CERT_INFO}"; then
             echo "::error::Release APK is signed with the Android Debug certificate. Aborting stable release."
             exit 1
           fi
