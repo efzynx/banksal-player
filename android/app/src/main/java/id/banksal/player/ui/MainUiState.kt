@@ -109,7 +109,7 @@ data class ExpiredSessionInfo(
 )
 
 data class MainUiState(
-    val appVersion: String = "0.8.0",
+    val appVersion: String = "1.0.0",
     val initialized: Boolean = false,
     val busy: Boolean = false,
     val isPullRefreshing: Boolean = false,

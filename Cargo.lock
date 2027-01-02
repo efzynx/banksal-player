@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "banksal-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "alsa",
  "alsa-sys",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "banksal-desktop"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "banksal-core",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "banksal-mobile-ffi"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "banksal-core",

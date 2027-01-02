@@ -15,14 +15,17 @@ One shared Rust audio engine (`banksal-core`), two native clients: **GPUI 0.3** 
 
 ## Status
 
-BANKSAL Player is in **beta**. Development happens on the `beta` branch; stable releases are promoted to `main` after verification, so `main` may lag behind the current beta feature set. Beta builds can change behavior between previews, and there is no stable release yet.
+Active development happens on the `beta` branch, and verified stable releases (starting with `v1.0.0`) are promoted to `main` and published under [GitHub Releases](https://github.com/efzynx/banksal-player/releases).
 
 ## Install / Download
 
-There are no stable release binaries yet. Two options are available:
+Three options are available:
 
-- **Beta preview builds** from the repository's GitHub Actions **Beta Build Preview** workflow artifacts and any pre-releases published from it: Linux x86_64 (`.AppImage`, and optionally `.deb`, `.rpm`, or `.tar.gz`), Windows x86_64 (`.exe`, optionally `.zip`), and Android `arm64-v8a` (`.apk`). Preview artifacts are only available while the workflow run or pre-release that produced them is retained, and desktop preview binaries are not code-signed or notarized, so Windows may show an unknown-publisher warning. When a pre-release includes `SHA256SUMS.txt`, verify your download against it.
+- **Stable releases** on [GitHub Releases](https://github.com/efzynx/banksal-player/releases) (tagged `vX.Y.Z` from `main`): Linux x86_64 (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`), Windows x86_64 (`.exe`, `.zip`), Android `arm64-v8a` (`.apk`), and `SHA256SUMS.txt`.
+- **Beta preview builds** from the repository's **Beta Build Preview** workflow and pre-releases cut from `beta`.
 - **Build from source** — see [Building & Running](#building--running).
+
+Desktop binaries are not code-signed or notarized, so Windows may show an unknown-publisher warning on first launch. Verify downloaded release files against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt`).
 
 ### System Requirements
 
@@ -174,7 +177,7 @@ cargo check -p banksal-desktop
 cargo run -p banksal-desktop
 ```
 
-Linux packaging metadata for `.deb` (cargo-deb) and `.rpm` (cargo-generate-rpm) lives in `crates/banksal-desktop/Cargo.toml`; the desktop entry and icon are in [`packaging/linux/`](packaging/linux). The Beta Build Preview workflow uses these to produce `.AppImage`, `.deb`, `.rpm`, and `.tar.gz` packages.
+Linux packaging metadata for `.deb` (cargo-deb) and `.rpm` (cargo-generate-rpm) lives in `crates/banksal-desktop/Cargo.toml`; the desktop entry and icon are in [`packaging/linux/`](packaging/linux). The Stable Release and Beta Build Preview workflows use these to produce `.AppImage`, `.deb`, `.rpm`, and `.tar.gz` packages.
 
 ### Android (`arm64-v8a` APK)
 
@@ -195,10 +198,9 @@ The release APK is written to `android/app/build/outputs/apk/release/app-release
 
 ## Known Limitations
 
-- **Beta software:** features and behavior may change between preview builds; there is no stable release yet.
 - **Android is `arm64-v8a` only** (Android 8.0+). There is no 32-bit ARM, x86, or AAB build; distribution is APK-only.
 - **No macOS build.** Desktop targets are Linux and Windows x86_64.
-- **Unsigned desktop previews:** beta desktop binaries are not code-signed or notarized, so operating-system warnings on first launch are expected.
+- **Unsigned desktop binaries:** desktop releases and previews are not code-signed or notarized, so operating-system warnings on first launch are expected.
 - **A BANKSAL server is required** for account, library, and streaming features; the hosted server is the default, or you can point the app at a self-hosted BANKSAL server.
 - **USB DAC bit-perfect mode (Android)** depends on the DAC exposing UAC1/UAC2 interfaces the app can claim exclusively; while exclusive mode is active, all DSP (EQ, ReplayGain, crossfeed) is bypassed by design. Removing the app from Recents or losing audio focus stops playback and releases the DAC.
 

@@ -612,7 +612,7 @@ pub async fn fetch_word_synced_lyrics(
     let http = Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(6))
-        .user_agent("BANKSAL-Player/0.8.0 (https://github.com/efzynx/banksal-player)")
+        .user_agent(concat!("BANKSAL-Player/", env!("CARGO_PKG_VERSION"), " (https://github.com/efzynx/banksal-player)"))
         .build()
         .ok()?;
     let dur_secs = (duration_ms.max(0) / 1000) as i64;
@@ -651,7 +651,7 @@ pub async fn fetch_online_lyrics(
     let http = Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(6))
-        .user_agent("BANKSAL-Player/0.8.0 (https://github.com/efzynx/banksal-player)")
+        .user_agent(concat!("BANKSAL-Player/", env!("CARGO_PKG_VERSION"), " (https://github.com/efzynx/banksal-player)"))
         .build()
         .ok()?;
 
@@ -747,7 +747,7 @@ pub async fn fetch_lyrics_from_provider(
     let http = Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(7))
-        .user_agent("BANKSAL-Player/0.2.0 (https://github.com/efzynx/banksal-player)")
+        .user_agent(concat!("BANKSAL-Player/", env!("CARGO_PKG_VERSION"), " (https://github.com/efzynx/banksal-player)"))
         .build()
         .ok()?;
 

@@ -9,6 +9,9 @@ on:
     branches: [main, beta]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   core-test:
     name: Core & FFI Unit Tests (Linux)
@@ -44,12 +47,16 @@ jobs:
         run: cargo build --release -p banksal-desktop
       - name: Stage artifact
         shell: bash
+        env:
+          RUNNER_OS_NAME: ${{ runner.os }}
+          ARTIFACT_NAME: ${{ matrix.artifact }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/release/banksal-player.exe "dist/${{ matrix.artifact }}"
+          if [ "${RUNNER_OS_NAME}" = "Windows" ]; then
+            cp target/release/banksal-player.exe "dist/${ARTIFACT_NAME}"
           else
-            cp target/release/banksal-player "dist/${{ matrix.artifact }}"
+            cp target/release/banksal-player "dist/${ARTIFACT_NAME}"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -91,18 +98,20 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           export BANKSAL_KEYSTORE_PATH="/tmp/banksal-ci.jks"
+          trap 'rm -f "${BANKSAL_KEYSTORE_PATH}"' EXIT
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ]; then
             CLEAN_B64="$(printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]')"
             if ! printf '%s' "${CLEAN_B64}" | base64 -d > "${BANKSAL_KEYSTORE_PATH}" 2>/dev/null; then
-              echo "::error::Secret ANDROID_KEYSTORE_BASE64 bukan string Base64 yang valid (panjang bersih: ${#CLEAN_B64} karakter). Generate ulang dengan: base64 -w 0 banksal-release.jks"
+              echo "::error::Secret ANDROID_KEYSTORE_BASE64 is not a valid Base64 string (cleaned length: ${#CLEAN_B64} characters). Regenerate it with: base64 -w 0 banksal-release.jks"
               exit 1
             fi
             export BANKSAL_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
             export BANKSAL_KEY_ALIAS="${ANDROID_KEY_ALIAS:-banksal}"
             export BANKSAL_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-${ANDROID_KEYSTORE_PASSWORD}}"
             if ! keytool -list -keystore "${BANKSAL_KEYSTORE_PATH}" -storepass "${BANKSAL_KEYSTORE_PASSWORD}" >/dev/null 2>&1; then
-              echo "::error::File keystore hasil decode tidak valid atau ANDROID_KEYSTORE_PASSWORD salah. Pastikan isi secret adalah hasil base64 dari file .jks/.keystore."
+              echo "::error::Decoded keystore file is invalid or ANDROID_KEYSTORE_PASSWORD is incorrect. Ensure the secret contains a Base64-encoded .jks/.keystore file."
               exit 1
             fi
           else
@@ -123,7 +132,6 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease
-          rm -f "${BANKSAL_KEYSTORE_PATH}"
       - uses: actions/upload-artifact@v4
         with:
           name: banksal-android-apk
