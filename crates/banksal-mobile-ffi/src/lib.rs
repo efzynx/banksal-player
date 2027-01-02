@@ -5355,6 +5355,107 @@ mod android_jni {
         let raw = jstr(&mut env, payload);
         ret_str(&env, op_encode_qr_matrix(&raw))
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCheckAppUpdate(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        channel: JString<'_>,
+        force: jni::sys::jboolean,
+    ) -> jstring {
+        let ch = jstr(&mut env, channel);
+        ret_str(&env, op_check_app_update(&ch, force != 0))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDownloadAppUpdate(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        release_json: JString<'_>,
+        dest_dir: JString<'_>,
+    ) -> jstring {
+        let rel = jstr(&mut env, release_json);
+        let dir = jstr(&mut env, dest_dir);
+        ret_str(&env, op_download_app_update(&rel, &dir))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeCancelAppUpdate(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_cancel_app_update())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeGetUpdateProgress(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+    ) -> jstring {
+        ret_str(&env, op_get_update_progress())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeListAnnouncements(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        platform: JString<'_>,
+    ) -> jstring {
+        let plat = jstr(&mut env, platform);
+        ret_str(&env, op_list_announcements(&plat))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeMarkAnnouncementRead(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: jni::sys::jlong,
+    ) -> jstring {
+        ret_str(&env, op_mark_announcement_read(id))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeDismissAnnouncement(
+        env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        id: jni::sys::jlong,
+    ) -> jstring {
+        ret_str(&env, op_dismiss_announcement(id))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeHasNotifiedAnnouncement(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+        id: jni::sys::jlong,
+        updated_at: jni::sys::jlong,
+    ) -> jstring {
+        let acct = jstr(&mut env, account_id);
+        ret_str(&env, op_has_notified_announcement(&acct, id, updated_at))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeMarkAnnouncementNotified(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+        id: jni::sys::jlong,
+        updated_at: jni::sys::jlong,
+    ) -> jstring {
+        let acct = jstr(&mut env, account_id);
+        ret_str(&env, op_mark_announcement_notified(&acct, id, updated_at))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_id_banksal_player_core_BanksalNativeBridge_nativeClearAnnouncementState(
+        mut env: JNIEnv<'_>,
+        _cls: JClass<'_>,
+        account_id: JString<'_>,
+    ) -> jstring {
+        let acct = jstr(&mut env, account_id);
+        ret_str(&env, op_clear_announcement_state(&acct))
+    }
 }
 
 pub fn op_billing_plans() -> String {
@@ -5488,6 +5589,172 @@ pub fn op_encode_qr_matrix(payload: &str) -> String {
     match banksal_core::encode_qr_matrix(payload) {
         Ok(v) => ok_json(v),
         Err(e) => err_json(e),
+    }
+}
+
+fn update_cancel_flag() -> &'static Arc<std::sync::atomic::AtomicBool> {
+    static FLAG: OnceLock<Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
+    FLAG.get_or_init(|| Arc::new(std::sync::atomic::AtomicBool::new(false)))
+}
+
+fn update_progress_slot() -> &'static Mutex<banksal_core::updater::DownloadProgress> {
+    static SLOT: OnceLock<Mutex<banksal_core::updater::DownloadProgress>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(banksal_core::updater::DownloadProgress::default()))
+}
+
+pub fn op_check_app_update(channel_raw: &str, force: bool) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let channel = banksal_core::updater::UpdateChannel::parse(channel_raw);
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let res = core.rt.block_on(banksal_core::updater::check_for_update(
+        &core.store,
+        channel,
+        current_ver,
+        banksal_core::updater::PlatformTarget::AndroidArm64Apk,
+        force,
+    ));
+    ok_json(res)
+}
+
+pub fn op_download_app_update(release_json: &str, dest_dir: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let rel: banksal_core::updater::UpdateReleaseInfo = match serde_json::from_str(release_json) {
+        Ok(r) => r,
+        Err(e) => return err_json(format!("Invalid release payload: {e}")),
+    };
+    let flag = update_cancel_flag();
+    flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    let dest = std::path::Path::new(dest_dir.trim());
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let res = core.rt.block_on(banksal_core::updater::download_and_verify_asset(
+        &rel,
+        dest,
+        current_ver,
+        flag,
+        |prog| {
+            if let Ok(mut slot) = update_progress_slot().lock() {
+                *slot = prog;
+            }
+        },
+    ));
+    match res {
+        Ok(path) => ok_json(path.to_string_lossy().to_string()),
+        Err(e) => {
+            if let Ok(mut slot) = update_progress_slot().lock() {
+                slot.stage = banksal_core::updater::DownloadStage::Failed;
+                slot.message = e.to_string();
+            }
+            err_json(e.to_string())
+        }
+    }
+}
+
+pub fn op_cancel_app_update() -> String {
+    update_cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
+    ok_json(true)
+}
+
+pub fn op_get_update_progress() -> String {
+    let snap = update_progress_slot()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    ok_json(snap)
+}
+
+pub fn op_list_announcements(platform: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return ok_json(banksal_core::announcements::AnnouncementsResponse::default());
+    };
+    let en = core_is_english(&core);
+    let plat = if platform.trim().is_empty() {
+        banksal_core::announcements::ANNOUNCEMENT_PLATFORM_ANDROID
+    } else {
+        platform.trim()
+    };
+    match core.rt.block_on(cli.list_announcements(plat, None)) {
+        Ok(Some(v)) => ok_json(v),
+        Ok(None) => ok_json(banksal_core::announcements::AnnouncementsResponse::default()),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_mark_announcement_read(id: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.mark_announcement_read(id)) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_dismiss_announcement(id: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let Some((cli, _)) = session_snapshot(&core) else {
+        return err_json("Belum login");
+    };
+    let en = core_is_english(&core);
+    match core.rt.block_on(cli.dismiss_announcement(id)) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json_api(&e, en),
+    }
+}
+
+pub fn op_has_notified_announcement(account_id: &str, id: i64, updated_at: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core
+        .store
+        .has_notified_announcement(account_id, id, updated_at)
+    {
+        Ok(v) => ok_json(v),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_mark_announcement_notified(account_id: &str, id: i64, updated_at: i64) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core
+        .store
+        .mark_announcement_notified(account_id, id, updated_at)
+    {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn op_clear_announcement_state(account_id: &str) -> String {
+    let core = match get_core() {
+        Ok(c) => c,
+        Err(e) => return err_json(e.to_string()),
+    };
+    match core.store.clear_announcement_state_for_account(account_id) {
+        Ok(()) => ok_json(true),
+        Err(e) => err_json(e.to_string()),
     }
 }
 

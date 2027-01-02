@@ -122,8 +122,10 @@ jobs:
           INPUT_RELEASE_CHANNEL: ${{ inputs.release_channel }}
           INPUT_RUN_CORE_TESTS: ${{ inputs.run_core_tests }}
           INPUT_PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          import os, re, sys
+          import json, os, re, sys, urllib.error, urllib.request
 
           raw_ver = os.environ["INPUT_VERSION"].strip()
           if raw_ver.startswith(("v", "V")):
@@ -149,12 +151,71 @@ jobs:
 
           base_ver = f"{major}.{minor}.{patch}"
           full_ver = f"{base_ver}-{pre}" if pre else base_ver
+          full_tag = f"v{full_ver}"
           deb_ver = f"{base_ver}~{pre}-1" if pre else f"{base_ver}-1"
           rpm_rel = "0." + re.sub(r"[^0-9A-Za-z._]", ".", pre) if pre else "1"
-          run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+
+          def semver_pre_key(tag_name):
+              suffix = tag_name[len(f"v{base_ver}-"):]
+              key = []
+              for part in suffix.split("."):
+                  if part.isdigit():
+                      key.append((0, int(part), ""))
+                  else:
+                      key.append((1, 0, part.lower()))
+              return key
+
+          existing_pre_tags = set()
+          token = os.environ.get("GITHUB_TOKEN", "")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          if token and repo:
+              url = f"https://api.github.com/repos/{repo}/tags?per_page=100"
+              pages = 0
+              try:
+                  while url and pages < 10:
+                      pages += 1
+                      req = urllib.request.Request(
+                          url,
+                          headers={
+                              "Authorization": f"Bearer {token}",
+                              "Accept": "application/vnd.github+json",
+                              "X-GitHub-Api-Version": "2022-11-28",
+                              "User-Agent": "banksal-player-beta-workflow",
+                          },
+                      )
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          items = json.loads(resp.read().decode("utf-8"))
+                          for item in items:
+                              name = item.get("name", "")
+                              if name.startswith(f"v{base_ver}-"):
+                                  existing_pre_tags.add(name)
+                          link = resp.headers.get("Link", "")
+                          next_url = ""
+                          for part in link.split(","):
+                              if 'rel="next"' in part:
+                                  lm = re.search(r"<([^>]+)>", part)
+                                  if lm:
+                                      next_url = lm.group(1)
+                                      break
+                          url = next_url
+              except Exception as exc:
+                  if publish_prerelease:
+                      print(f"::error::Failed to query existing tags for monotonic versionCode allocation: {exc}", file=sys.stderr)
+                      sys.exit(1)
+                  print(f"::warning::Could not query existing tags ({exc}); falling back to slot 0 for artifact-only build.", file=sys.stderr)
+
+          ordered_tags = sorted(existing_pre_tags, key=semver_pre_key)
+          if full_tag in ordered_tags:
+              slot = ordered_tags.index(full_tag)
+          else:
+              slot = len(ordered_tags)
+          if slot >= 99:
+              print(f"::error::Exceeded 99 preview versionCode slots (0..98) for base version {base_ver}. Bump patch version before publishing more previews.", file=sys.stderr)
+              sys.exit(1)
+
           # Offset 20_000_000 stays above legacy cargo-apk2 versionCode (16_777_472).
-          # Slots 0..98 are reserved for previews; slot 99 is reserved for the stable X.Y.Z release.
-          ver_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100 + (run_num % 99)
+          # Slots 0..98 are monotonically allocated per base X.Y.Z; slot 99 is reserved for stable X.Y.Z.
+          ver_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100 + slot
 
           fmt_appimage = os.environ["INPUT_LINUX_APPIMAGE"] == "true"
           fmt_deb = os.environ["INPUT_LINUX_DEB"] == "true"
@@ -525,6 +586,41 @@ jobs:
           cd artifacts
           sha256sum -- * > SHA256SUMS.txt
           ls -lh
+      - name: Sign SHA256SUMS with minisign
+        if: ${{ inputs.publish_prerelease == true }}
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          PREVIEW_TAG: ${{ needs.plan.outputs.tag }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            echo "::error::Secret MINISIGN_SECRET_KEY is required when publish_prerelease=true."
+            exit 1
+          fi
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          MINISIGN_TGZ="${TMP_DIR}/minisign.tar.gz"
+          EXPECTED_SHA="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73"
+          curl -fsSL -o "${MINISIGN_TGZ}" "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz"
+          echo "${EXPECTED_SHA}  ${MINISIGN_TGZ}" | sha256sum -c -
+          tar -xzf "${MINISIGN_TGZ}" -C "${TMP_DIR}"
+          MINISIGN_BIN="$(find "${TMP_DIR}" -type f -name minisign -perm -u+x | head -n 1)"
+          if [ -z "${MINISIGN_BIN}" ]; then
+            echo "::error::minisign binary not found inside verified archive."
+            exit 1
+          fi
+          KEY_FILE="${TMP_DIR}/release.sec"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          printf '%s\n' "${MINISIGN_PASSWORD}" | "${MINISIGN_BIN}" -S \
+            -s "${KEY_FILE}" \
+            -m artifacts/SHA256SUMS.txt \
+            -x artifacts/SHA256SUMS.txt.minisig \
+            -t "banksal-player ${PREVIEW_TAG} ${CHANNEL}"
+          test -s artifacts/SHA256SUMS.txt.minisig
       - name: Guard against overwriting stable tag namespace
         if: ${{ inputs.publish_prerelease == true }}
         shell: bash

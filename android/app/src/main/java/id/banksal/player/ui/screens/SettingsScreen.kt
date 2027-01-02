@@ -92,11 +92,14 @@ import id.banksal.player.ui.components.PillChip
 import id.banksal.player.ui.components.PipelineSpecRow
 import id.banksal.player.ui.components.SettingSwitchRow
 import id.banksal.player.ui.components.SettingsCategoryRow
+import id.banksal.player.ui.components.BanksalUpdatesAndGuideCard
+import id.banksal.player.ui.theme.AvailableAppThemes
 import id.banksal.player.ui.theme.AvailableColorSchemes
 import id.banksal.player.ui.theme.AvailableUiStyles
 import id.banksal.player.ui.theme.BanksalTheme
 import id.banksal.player.ui.theme.neuRaised
 import id.banksal.player.ui.theme.neuRecessed
+import androidx.compose.ui.draw.alpha
 
 @Composable
 fun SettingsScreen(
@@ -133,6 +136,7 @@ fun SettingsScreen(
     isBatteryOptimizationIgnored: Boolean = true,
     onRequestBatteryOptimization: () -> Unit = {},
     onBillingSettled: () -> Unit = {},
+    onOpenAnnouncements: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -207,7 +211,13 @@ fun SettingsScreen(
             )
 
             SettingsSubpage.CRASH_REPORTS -> SettingsCrashReportsPage()
-            SettingsSubpage.ABOUT -> SettingsAboutPage(state = state, onBillingSettled = onBillingSettled)
+            SettingsSubpage.ABOUT -> SettingsAboutPage(
+                state = state,
+                onUpdateSettings = onUpdateSettings,
+                onStopPlayback = onStopPlayback,
+                onBillingSettled = onBillingSettled,
+                onOpenAnnouncements = onOpenAnnouncements,
+            )
         }
     }
 }
@@ -1411,6 +1421,7 @@ private fun SettingsAppearancePage(
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val s = state.settings
+    val isDefaultAppTheme = s.appTheme.isBlank() || s.appTheme.equals("default", ignoreCase = true)
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(
@@ -1419,19 +1430,70 @@ private fun SettingsAppearancePage(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            ChipSettingGroup(
-                label = str.appThemeLabel,
-                options = listOf("system" to str.themeAuto, "dark" to str.themeDark, "light" to str.themeLight),
-                selected = s.theme,
-                onSelect = { v -> onUpdateSettings { it.copy(theme = v) } },
-            )
-            Text(
-                text = str.themeAutoHint,
-                color = c.soft,
-                fontSize = 11.5.sp,
-            )
-            HorizontalDivider(color = c.border)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (str.isIndonesian) "Tema Aplikasi" else "App Theme",
+                    color = c.soft,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AvailableAppThemes.forEach { t ->
+                        val active = s.appTheme.equals(t.id, ignoreCase = true) ||
+                            (s.appTheme.isBlank() && t.id == "default")
+                        PillChip(
+                            label = if (str.isIndonesian) t.labelId else t.labelEn,
+                            active = active,
+                            onClick = { onUpdateSettings { it.copy(appTheme = t.id) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                val activeThemeMeta = AvailableAppThemes.firstOrNull {
+                    it.id.equals(s.appTheme, ignoreCase = true)
+                } ?: AvailableAppThemes.first()
+                Text(
+                    text = if (str.isIndonesian) activeThemeMeta.descId else activeThemeMeta.descEn,
+                    color = c.soft,
+                    fontSize = 11.5.sp,
+                )
+            }
+            HorizontalDivider(color = c.border)
+            Column(
+                modifier = Modifier.alpha(if (isDefaultAppTheme) 1f else 0.45f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!isDefaultAppTheme) {
+                    Text(
+                        text = if (str.isIndonesian) {
+                            "Mode, Style, dan Skema Warna hanya berlaku pada Tema Default. Pilihan Anda tetap tersimpan."
+                        } else {
+                            "Mode, Style, and Color Scheme only apply to the Default theme. Your saved selections are preserved."
+                        },
+                        color = c.accent,
+                        fontSize = 11.5.sp,
+                    )
+                }
+                ChipSettingGroup(
+                    label = str.appThemeLabel,
+                    options = listOf("system" to str.themeAuto, "dark" to str.themeDark, "light" to str.themeLight),
+                    selected = s.theme,
+                    onSelect = { v -> if (isDefaultAppTheme) onUpdateSettings { it.copy(theme = v) } },
+                )
+                Text(
+                    text = str.themeAutoHint,
+                    color = c.soft,
+                    fontSize = 11.5.sp,
+                )
+            }
+            HorizontalDivider(color = c.border)
+            Column(
+                modifier = Modifier.alpha(if (isDefaultAppTheme) 1f else 0.45f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(str.uiStyleLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 var styleMenuOpen by remember { mutableStateOf(false) }
                 val activeStyleMeta = AvailableUiStyles.firstOrNull {
@@ -1452,14 +1514,14 @@ private fun SettingsAppearancePage(
                             borderWidth = 1.2.dp,
                         )
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { styleMenuOpen = true }
+                        .clickable(enabled = isDefaultAppTheme) { styleMenuOpen = true }
                 } else {
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(13.dp))
                         .background(c.lowest)
                         .border(1.dp, c.borderSolid, RoundedCornerShape(13.dp))
-                        .clickable { styleMenuOpen = true }
+                        .clickable(enabled = isDefaultAppTheme) { styleMenuOpen = true }
                 }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -1540,7 +1602,10 @@ private fun SettingsAppearancePage(
                 )
             }
             HorizontalDivider(color = c.border)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.alpha(if (isDefaultAppTheme) 1f else 0.45f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(str.colorSchemeLabel, color = c.soft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1578,7 +1643,7 @@ private fun SettingsAppearancePage(
                                 .weight(1f)
                                 .then(surface)
                                 .clip(RoundedCornerShape(13.dp))
-                                .clickable { onUpdateSettings { it.copy(colorScheme = scheme.id) } }
+                                .clickable { if (isDefaultAppTheme) onUpdateSettings { it.copy(colorScheme = scheme.id) } }
                                 .padding(vertical = 9.dp, horizontal = 4.dp)
                         } else {
                             Modifier
@@ -1590,7 +1655,7 @@ private fun SettingsAppearancePage(
                                     color = if (active) c.accent else c.border,
                                     shape = RoundedCornerShape(12.dp),
                                 )
-                                .clickable { onUpdateSettings { it.copy(colorScheme = scheme.id) } }
+                                .clickable { if (isDefaultAppTheme) onUpdateSettings { it.copy(colorScheme = scheme.id) } }
                                 .padding(vertical = 8.dp, horizontal = 4.dp)
                         }
                         Column(
@@ -2156,13 +2221,28 @@ private fun SettingsCrashReportsPage() {
 @Composable
 private fun SettingsAboutPage(
     state: MainUiState,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit = {},
+    onStopPlayback: () -> Unit = {},
     onBillingSettled: () -> Unit = {},
+    onOpenAnnouncements: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
     val isId = str.isIndonesian
     val uriHandler = LocalUriHandler.current
     var showQrisDialog by remember { mutableStateOf(false) }
+
+    BanksalUpdatesAndGuideCard(
+        settings = state.settings,
+        onUpdateSettings = onUpdateSettings,
+        onOpenAnnouncements = onOpenAnnouncements,
+        onReplayGuide = {
+            onUpdateSettings {
+                it.copy(onboardingCompleted = false, seenPageGuides = emptyList())
+            }
+        },
+        onStopBeforeInstall = onStopPlayback,
+    )
 
     BanksalCard(modifier = Modifier.fillMaxWidth(), radius = 20.dp) {
         Column(

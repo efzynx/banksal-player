@@ -4,6 +4,7 @@ pub mod collections;
 pub mod home;
 pub mod login;
 pub mod offline;
+pub mod onboarding;
 pub mod player;
 pub mod profile;
 pub mod settings;

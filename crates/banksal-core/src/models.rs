@@ -843,6 +843,62 @@ pub struct AppSettings {
     /// Mode animasi angkat (popup) lirik aktif: "off", "word", atau "char".
     #[serde(default = "default_lyric_lift_mode")]
     pub lyric_lift_mode: String,
+    /// Layout & visual theme: "default", "chroma", or "airwave".
+    #[serde(default = "default_app_theme")]
+    pub app_theme: String,
+    /// Strictly isolated release channel: "stable" or "beta".
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    /// Automatically check GitHub Releases for updates in the active channel.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Release tag skipped by the user for update prompts.
+    #[serde(default)]
+    pub skipped_update_tag: String,
+    /// Whether initial welcome onboarding has been completed on this device.
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    /// Latest interactive guide version seen on this device.
+    #[serde(default)]
+    pub guide_version: u32,
+    /// Page identifiers whose first-visit guide has already been dismissed.
+    #[serde(default)]
+    pub seen_page_guides: Vec<String>,
+    /// Whether admin broadcast announcements show OS notifications.
+    #[serde(default = "default_true")]
+    pub announcement_notifications_enabled: bool,
+}
+
+fn default_app_theme() -> String {
+    "default".to_string()
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
+pub fn normalize_app_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "chroma" => "chroma".to_string(),
+        "airwave" => "airwave".to_string(),
+        _ => "default".to_string(),
+    }
+}
+
+pub fn normalize_ui_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "neumorphism" => "neumorphism".to_string(),
+        "brutalism" => "brutalism".to_string(),
+        _ => "default".to_string(),
+    }
+}
+
+pub fn normalize_update_channel(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("beta") {
+        "beta".to_string()
+    } else {
+        "stable".to_string()
+    }
 }
 
 fn default_turntable_scale_pct() -> u32 {
@@ -931,6 +987,14 @@ impl Default for AppSettings {
             lyric_blur_pct: default_lyric_blur_pct(),
             lyric_glow_mode: default_lyric_glow_mode(),
             lyric_lift_mode: default_lyric_lift_mode(),
+            app_theme: default_app_theme(),
+            update_channel: default_update_channel(),
+            auto_check_updates: true,
+            skipped_update_tag: String::new(),
+            onboarding_completed: false,
+            guide_version: 0,
+            seen_page_guides: Vec::new(),
+            announcement_notifications_enabled: true,
         }
     }
 }
@@ -1602,5 +1666,30 @@ mod tests {
             plan_vault_album_artist_update("Artist A", "Various Artists", "Artist A", Some("")),
             (Some(String::new()), String::new())
         );
+    }
+
+    #[test]
+    fn app_settings_defaults_backward_compat_and_normalizers() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"language":"id"}"#).unwrap();
+        assert_eq!(parsed.language, "id");
+        assert_eq!(parsed.app_theme, "default");
+        assert_eq!(parsed.update_channel, "stable");
+        assert!(parsed.auto_check_updates);
+        assert!(parsed.skipped_update_tag.is_empty());
+        assert!(!parsed.onboarding_completed);
+        assert_eq!(parsed.guide_version, 0);
+        assert!(parsed.seen_page_guides.is_empty());
+        assert!(parsed.announcement_notifications_enabled);
+
+        assert_eq!(normalize_app_theme("Chroma"), "chroma");
+        assert_eq!(normalize_app_theme("AIRWAVE"), "airwave");
+        assert_eq!(normalize_app_theme("unknown"), "default");
+
+        assert_eq!(normalize_ui_style("brutalism"), "brutalism");
+        assert_eq!(normalize_ui_style("Neumorphism"), "neumorphism");
+        assert_eq!(normalize_ui_style("other"), "default");
+
+        assert_eq!(normalize_update_channel("BETA"), "beta");
+        assert_eq!(normalize_update_channel("nightly"), "stable");
     }
 }

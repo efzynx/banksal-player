@@ -165,4 +165,16 @@ open class BanksalBridge {
         updateAlbumArtist,
         trackNo,
     )
+    open fun checkAppUpdate(channel: String, force: Boolean): Result<UpdateCheckResultDto> =
+        BanksalNativeBridge.checkAppUpdate(channel, force)
+    open fun downloadAppUpdate(release: UpdateReleaseDto, destDir: String): Result<String> =
+        BanksalNativeBridge.downloadAppUpdate(release, destDir)
+    open fun cancelAppUpdate(): Result<Boolean> = BanksalNativeBridge.cancelAppUpdate()
+    open fun getUpdateProgress(): Result<UpdateProgressDto> = BanksalNativeBridge.getUpdateProgress()
+    open fun listAnnouncements(platform: String = "android"): Result<AnnouncementsResponseDto> =
+        BanksalNativeBridge.listAnnouncements(platform)
+    open fun markAnnouncementRead(id: Long): Result<Boolean> = BanksalNativeBridge.markAnnouncementRead(id)
+    open fun dismissAnnouncement(id: Long): Result<Boolean> = BanksalNativeBridge.dismissAnnouncement(id)
+    open fun clearAnnouncementState(accountId: String): Result<Boolean> =
+        BanksalNativeBridge.clearAnnouncementState(accountId)
 }

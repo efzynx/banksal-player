@@ -690,9 +690,12 @@ fn render_sec_02_display(
     let style_opts: Vec<(String, String)> = vec![
         ("default".into(), tr("style_default", en).into()),
         ("neumorphism".into(), tr("style_neu", en).into()),
+        ("brutalism".into(), tr("style_brutal", en).into()),
     ];
     let cur_style_lbl = if app.is_neu() {
         "Neumorphism".into()
+    } else if app.is_brutal() {
+        "Brutalism".into()
     } else {
         "Default".into()
     };
@@ -2281,6 +2284,399 @@ fn render_sec_06_about(
                                     cx.open_url("https://trakteer.id/efzyn");
                                 }),
                             ),
+                        ),
+                ),
+        )
+        .child(render_sec_06_updates_and_guide(app, p, neu, cx))
+}
+
+fn render_sec_06_updates_and_guide(
+    app: &BanksalApp,
+    p: &Palette,
+    neu: bool,
+    cx: &mut Context<BanksalApp>,
+) -> Div {
+    let en = app.is_english();
+    let cur_ch = banksal_core::updater::UpdateChannel::parse(&app.settings.update_channel);
+    let is_beta = cur_ch == banksal_core::updater::UpdateChannel::Beta;
+    let status_text = match app.update_check_result.as_ref() {
+        None => if en {
+            "Not checked yet."
+        } else {
+            "Belum pernah dicek."
+        }
+        .to_string(),
+        Some(res) => match res.status {
+            banksal_core::updater::UpdateCheckStatus::UpToDate => if en {
+                format!("Up to date ({})", res.channel.as_str())
+            } else {
+                format!("Sudah versi terbaru ({})", res.channel.as_str())
+            },
+            banksal_core::updater::UpdateCheckStatus::UpdateAvailable => {
+                let tag = res
+                    .release
+                    .as_ref()
+                    .map(|r| r.tag_name.as_str())
+                    .unwrap_or("");
+                if en {
+                    format!("Update available: {tag}")
+                } else {
+                    format!("Pembaruan tersedia: {tag}")
+                }
+            }
+            banksal_core::updater::UpdateCheckStatus::InstalledNewerThanChannel => if en {
+                "Installed build is newer than the latest release in this channel.".into()
+            } else {
+                "Versi terpasang lebih baru dari rilis terbaru di channel ini.".into()
+            },
+            banksal_core::updater::UpdateCheckStatus::AssetUnavailable => if en {
+                "Release found, but matching installer or minisign signature is missing.".into()
+            } else {
+                "Rilis ditemukan, namun paket installer atau tanda tangan minisign belum lengkap.".into()
+            },
+            banksal_core::updater::UpdateCheckStatus::RateLimited => if en {
+                "GitHub API rate limit reached. Showing cached info.".into()
+            } else {
+                "Batas API GitHub tercapai. Menampilkan data cache.".into()
+            },
+            banksal_core::updater::UpdateCheckStatus::Error => {
+                format!("Error: {}", res.message)
+            }
+        },
+    };
+    let can_download = app.update_check_result.as_ref().is_some_and(|r| {
+        r.status == banksal_core::updater::UpdateCheckStatus::UpdateAvailable
+            && r.release.as_ref().is_some_and(|rel| {
+                rel.tag_name != app.settings.skipped_update_tag && rel.asset.is_some()
+            })
+    });
+    let sig_missing = app
+        .update_check_result
+        .as_ref()
+        .is_some_and(|r| !r.signature_ready);
+    let progress_line = if app.update_downloading {
+        let pct = if app.update_progress.total_bytes > 0 {
+            ((app.update_progress.downloaded_bytes as f64 / app.update_progress.total_bytes as f64)
+                * 100.0)
+                .clamp(0.0, 100.0) as u32
+        } else {
+            0
+        };
+        Some(format!(
+            "{:?} · {}% ({} / {})",
+            app.update_progress.stage,
+            pct,
+            format_bytes(app.update_progress.downloaded_bytes.min(i64::MAX as u64) as i64),
+            format_bytes(app.update_progress.total_bytes.min(i64::MAX as u64) as i64)
+        ))
+    } else {
+        None
+    };
+
+    div()
+        .pt(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            surface_card(p, neu)
+                .rounded(px(16.0))
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.ink)
+                                        .child(if en {
+                                            "Software Updates"
+                                        } else {
+                                            "Pembaruan Aplikasi"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(font_mono())
+                                        .text_size(px(11.0))
+                                        .text_color(p.soft)
+                                        .child(format!(
+                                            "{} · {}",
+                                            app.install_kind.label(),
+                                            status_text
+                                        )),
+                                ),
+                        )
+                        .child(
+                            hard_key(
+                                "s06-upd-check",
+                                if app.update_checking {
+                                    if en { "Checking…" } else { "Mengecek…" }
+                                } else if en {
+                                    "Check now"
+                                } else {
+                                    "Cek sekarang"
+                                },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_for_updates(true, cx);
+                            })),
+                        ),
+                )
+                .child(hairline(p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Release Channel (strictly separated)"
+                                } else {
+                                    "Channel Rilis (terpisah ketat)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    hard_key("s06-ch-stable", "Stable", !is_beta, p, neu)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_update_channel(
+                                                banksal_core::updater::UpdateChannel::Stable,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    hard_key("s06-ch-beta", "Beta", is_beta, p, neu).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.request_update_channel(
+                                                banksal_core::updater::UpdateChannel::Beta,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(p.soft)
+                                .child(if en {
+                                    "Check automatically on startup"
+                                } else {
+                                    "Cek otomatis saat aplikasi dibuka"
+                                }),
+                        )
+                        .child(
+                            console_toggle(
+                                "s06-upd-auto",
+                                app.settings.auto_check_updates,
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.auto_check_updates =
+                                    !this.settings.auto_check_updates;
+                                this.save_settings();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when(sig_missing, |el| {
+                    el.child(
+                        div()
+                            .font_family(font_mono())
+                            .text_size(px(11.0))
+                            .text_color(p.warning)
+                            .child(if en {
+                                "minisign release public key is not yet embedded in this build; in-app install stays fail-closed until configured."
+                            } else {
+                                "Public key minisign belum ditanam pada build ini; install otomatis ditahan (fail-closed) sampai dikonfigurasi."
+                            }),
+                    )
+                })
+                .when_some(progress_line, |el, line| {
+                    el.child(
+                        div()
+                            .font_family(font_mono())
+                            .text_size(px(11.0))
+                            .text_color(p.accent)
+                            .child(line),
+                    )
+                })
+                .when_some(app.update_pkg_command.clone(), |el, cmd| {
+                    el.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(p.low)
+                            .border_1()
+                            .border_color(p.border_soft)
+                            .font_family(font_mono())
+                            .text_size(px(11.0))
+                            .text_color(p.ink)
+                            .child(cmd),
+                    )
+                })
+                .when(can_download || app.update_downloading, |el| {
+                    let dl_row = if app.update_downloading {
+                        hard_key_destructive(
+                            "s06-upd-cancel",
+                            if en { "Cancel" } else { "Batal" },
+                            p,
+                            neu,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_update_download(cx);
+                        }))
+                        .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                hard_key(
+                                    "s06-upd-install",
+                                    if en {
+                                        "Download, Verify & Install"
+                                    } else {
+                                        "Unduh, Verifikasi & Pasang"
+                                    },
+                                    true,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_update_download_and_install(cx);
+                                })),
+                            )
+                            .child(
+                                hard_key(
+                                    "s06-upd-skip",
+                                    if en { "Skip version" } else { "Lewati versi" },
+                                    false,
+                                    p,
+                                    neu,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.skip_current_update_tag(cx);
+                                })),
+                            )
+                            .into_any_element()
+                    };
+                    el.child(dl_row)
+                }),
+        )
+        .child(
+            surface_card(p, neu)
+                .rounded(px(16.0))
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(p.ink)
+                                .child(if en {
+                                    "Server announcement OS notifications"
+                                } else {
+                                    "Notifikasi OS pengumuman server"
+                                }),
+                        )
+                        .child(
+                            console_toggle(
+                                "s06-ann-notif",
+                                app.settings.announcement_notifications_enabled,
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.announcement_notifications_enabled =
+                                    !this.settings.announcement_notifications_enabled;
+                                this.save_settings();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(hairline(p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            hard_key(
+                                "s06-open-inbox",
+                                if en {
+                                    "Open Announcements"
+                                } else {
+                                    "Buka Pengumuman"
+                                },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_announcements(cx);
+                            })),
+                        )
+                        .child(
+                            hard_key(
+                                "s06-replay-guide",
+                                if en {
+                                    "Replay Welcome & Guide"
+                                } else {
+                                    "Ulangi Panduan Awal"
+                                },
+                                false,
+                                p,
+                                neu,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.replay_welcome_and_guides(cx);
+                            })),
                         ),
                 ),
         )
