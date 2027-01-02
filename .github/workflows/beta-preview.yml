@@ -47,16 +47,6 @@ on:
           - skip
           - x86_64 (.exe)
           - x86_64 (.exe + .zip)
-      macos_target:
-        description: "[macOS] Pilih arsitektur & .dmg"
-        required: true
-        default: "skip"
-        type: choice
-        options:
-          - skip
-          - arm64 Apple Silicon (.dmg)
-          - x86_64 Intel (.dmg)
-          - universal arm64+x86_64 (.dmg)
       android_target:
         description: "[Android] Target APK (Kotlin Compose + Rust Core)"
         required: true
@@ -113,8 +103,6 @@ jobs:
       run_linux: ${{ steps.resolve.outputs.run_linux }}
       run_windows: ${{ steps.resolve.outputs.run_windows }}
       win_zip: ${{ steps.resolve.outputs.win_zip }}
-      run_macos: ${{ steps.resolve.outputs.run_macos }}
-      macos_mode: ${{ steps.resolve.outputs.macos_mode }}
       run_mobile: ${{ steps.resolve.outputs.run_mobile }}
       run_tests: ${{ steps.resolve.outputs.run_tests }}
       summary: ${{ steps.resolve.outputs.summary }}
@@ -153,20 +141,11 @@ jobs:
           run_windows = win_choice != "skip"
           win_zip = "zip" in win_choice
 
-          mac_choice = """${{ inputs.macos_target }}""".strip()
-          run_macos = mac_choice != "skip"
-          if mac_choice.startswith("universal"):
-              macos_mode = "universal"
-          elif mac_choice.startswith("x86_64"):
-              macos_mode = "x86_64"
-          else:
-              macos_mode = "arm64"
-
           and_choice = """${{ inputs.android_target }}""".strip()
           run_mobile = and_choice != "skip"
 
-          if not (run_linux or run_windows or run_macos or run_mobile):
-              print("::error::Tidak ada target OS/ekstensi yang dipilih. Centang minimal satu ekstensi Linux atau pilih target Windows/macOS/Android.", file=sys.stderr)
+          if not (run_linux or run_windows or run_mobile):
+              print("::error::Tidak ada target OS/ekstensi yang dipilih. Centang minimal satu ekstensi Linux atau pilih target Windows/Android.", file=sys.stderr)
               sys.exit(1)
 
           selected = []
@@ -175,7 +154,6 @@ jobs:
           if fmt_rpm: selected.append("linux:rpm")
           if fmt_tar_gz: selected.append("linux:tar.gz")
           if run_windows: selected.append(f"windows:{'exe+zip' if win_zip else 'exe'}")
-          if run_macos: selected.append(f"macos:{macos_mode}.dmg")
           if run_mobile: selected.append("android:arm64-v8a.apk")
 
           strip_binary = "${{ inputs.cargo_profile }}" == "release (stripped)"
@@ -199,8 +177,6 @@ jobs:
               "run_linux": str(run_linux).lower(),
               "run_windows": str(run_windows).lower(),
               "win_zip": str(win_zip).lower(),
-              "run_macos": str(run_macos).lower(),
-              "macos_mode": macos_mode,
               "run_mobile": str(run_mobile).lower(),
               "run_tests": str(run_tests).lower(),
               "summary": ", ".join(selected),
@@ -373,88 +349,6 @@ jobs:
           name: banksal-beta-windows
           path: dist/
 
-  desktop-macos:
-    name: Desktop macOS (.dmg)
-    needs: plan
-    if: ${{ needs.plan.outputs.run_macos == 'true' }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Stamp application version into Cargo.toml
-        shell: python3 {0}
-        run: |
-          import pathlib, re
-          p = pathlib.Path("Cargo.toml")
-          txt = p.read_text(encoding="utf-8")
-          new_txt, count = re.subn(
-              r'(?m)^version = "[^"]+"',
-              'version = "${{ needs.plan.outputs.cargo_version }}"',
-              txt,
-              count=1,
-          )
-          assert count == 1, "Failed to update workspace version in Cargo.toml"
-          p.write_text(new_txt, encoding="utf-8")
-      - name: Build release binary & package .dmg
-        run: |
-          VER="${{ needs.plan.outputs.version }}"
-          MODE="${{ needs.plan.outputs.macos_mode }}"
-          mkdir -p dist dmg-staging/"BANKSAL Player.app"/Contents/MacOS dmg-staging/"BANKSAL Player.app"/Contents/Resources
-
-          if [ "${MODE}" = "universal" ]; then
-            cargo build --release -p banksal-desktop --target aarch64-apple-darwin
-            cargo build --release -p banksal-desktop --target x86_64-apple-darwin
-            lipo -create \
-              target/aarch64-apple-darwin/release/banksal-player \
-              target/x86_64-apple-darwin/release/banksal-player \
-              -output dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
-            DMG_SUFFIX="macos-universal"
-          elif [ "${MODE}" = "x86_64" ]; then
-            cargo build --release -p banksal-desktop --target x86_64-apple-darwin
-            cp target/x86_64-apple-darwin/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
-            DMG_SUFFIX="macos-x86_64"
-          else
-            cargo build --release -p banksal-desktop --target aarch64-apple-darwin
-            cp target/aarch64-apple-darwin/release/banksal-player dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
-            DMG_SUFFIX="macos-arm64"
-          fi
-
-          if [ "${{ needs.plan.outputs.strip_binary }}" = "true" ]; then
-            strip dmg-staging/"BANKSAL Player.app"/Contents/MacOS/banksal-player
-          fi
-
-          cat << EOF > dmg-staging/"BANKSAL Player.app"/Contents/Info.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key>
-            <string>banksal-player</string>
-            <key>CFBundleIdentifier</key>
-            <string>id.banksal.player</string>
-            <key>CFBundleName</key>
-            <string>BANKSAL Player</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${VER}</string>
-            <key>CFBundleVersion</key>
-            <string>${VER}</string>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-          ln -s /Applications dmg-staging/Applications
-          hdiutil create -volname "BANKSAL Player" -srcfolder dmg-staging -ov -format UDZO "dist/banksal-player-${VER}-${DMG_SUFFIX}.dmg"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: banksal-beta-macos
-          path: dist/
-
   mobile-android:
     name: Mobile Android (.apk Kotlin Compose + Rust Core)
     needs: plan
@@ -550,14 +444,13 @@ jobs:
 
   release-preview:
     name: Publish Beta Preview Release
-    needs: [plan, core-test, desktop-linux, desktop-windows, desktop-macos, mobile-android]
+    needs: [plan, core-test, desktop-linux, desktop-windows, mobile-android]
     if: |
       always() &&
       needs.plan.result == 'success' &&
       (needs.core-test.result == 'success' || needs.core-test.result == 'skipped') &&
       (needs.desktop-linux.result == 'success' || needs.desktop-linux.result == 'skipped') &&
       (needs.desktop-windows.result == 'success' || needs.desktop-windows.result == 'skipped') &&
-      (needs.desktop-macos.result == 'success' || needs.desktop-macos.result == 'skipped') &&
       (needs.mobile-android.result == 'success' || needs.mobile-android.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
