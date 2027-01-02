@@ -1122,11 +1122,23 @@ fn stream_range_into_cache(
         };
         let read_elapsed = read_started.elapsed();
 
-        let write_guard = acquire_write_budget(shared, n as u64);
+        let write_chunk = start_byte.saturating_add(written) / CHUNK_SIZE;
+        let read_chunk_now = shared.read_chunk.load(Ordering::Relaxed);
+        let prio_now = shared.priority_chunk.load(Ordering::Relaxed);
+        let chunk_is_demand = (is_demand && written < CHUNK_SIZE)
+            || (write_chunk >= read_chunk_now && write_chunk <= read_chunk_now.saturating_add(1))
+            || (prio_now >= 0 && write_chunk == prio_now as u64);
+
+        let exclude_chunk = if chunk_is_demand {
+            Some(write_chunk)
+        } else {
+            None
+        };
+        let write_guard = acquire_write_budget(shared, n as u64, chunk_is_demand, exclude_chunk);
         let allowed = if write_guard.fits {
             n
-        } else if is_demand && written < CHUNK_SIZE {
-            let demand_rem = CHUNK_SIZE.saturating_sub(written) as usize;
+        } else if chunk_is_demand {
+            let demand_rem = CHUNK_SIZE.saturating_sub(written % CHUNK_SIZE) as usize;
             let free_avail = write_guard.free_bytes_before as usize;
             n.min(demand_rem.max(free_avail))
         } else {
@@ -1442,7 +1454,7 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
         };
         let next_written = written + n as u64;
         // Reserve hanya delta byte baru `n` agar tidak tumpang tindih dengan uncommitted_bytes.
-        let write_guard = acquire_write_budget(shared, n as u64);
+        let write_guard = acquire_write_budget(shared, n as u64, true, None);
         if let Err(e) = write_at(shared, written, &buf[..n]) {
             drop(write_guard);
             shared.uncommitted_bytes.store(0, Ordering::Relaxed);
@@ -1916,12 +1928,14 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
 
                 let is_start_demand = from_priority || start_chunk <= read_chunk.saturating_add(1);
                 let batch_bytes = end_inclusive.saturating_sub(start_byte).saturating_add(1);
-                let (fits, free_bytes) = enforce_limit_with_reserve(
-                    &shared.acc_root,
-                    current_max_bytes(shared),
-                    Some(&shared.entry_dir),
+                let (fits, free_bytes) = enforce_limit_for_shared(
+                    shared,
                     batch_bytes,
-                    false,
+                    if is_start_demand {
+                        Some(start_chunk)
+                    } else {
+                        None
+                    },
                 );
                 if !fits {
                     if is_start_demand {
@@ -2336,19 +2350,113 @@ pub fn open_cached_source_with_auth_and_cancel(
     ))
 }
 
-fn acquire_write_budget<'a>(shared: &'a Shared, reserve_bytes: u64) -> ReserveGuard<'a> {
+/// Uncached bytes still needed for the immediate demand window (`read_chunk..=read_chunk+1`,
+/// plus any active `priority_chunk`) excluding `exclude_chunk` (the chunk currently being
+/// written by a demand worker), so background prefetch or multi-chunk demand spill cannot
+/// consume budget reserved for other uncached demand chunks and exceed `max_cache_bytes`.
+fn pending_demand_bytes(shared: &Shared, exclude_chunk: Option<u64>) -> u64 {
+    let read_chunk = shared.read_chunk.load(Ordering::Relaxed);
+    let prio = shared.priority_chunk.load(Ordering::Relaxed);
+    let m = match shared.meta.lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    let total = m.total_bytes;
+    let chunk_size = m.chunk_size.max(1);
+    let max_chunk = if total > 0 {
+        total.div_ceil(chunk_size).saturating_sub(1)
+    } else {
+        read_chunk.saturating_add(1)
+    };
+    let end_chunk = read_chunk.saturating_add(1).min(max_chunk);
+    let partials = shared.partial_chunks.lock().ok();
+    let chunk_need = |c: u64| -> u64 {
+        if exclude_chunk == Some(c) || m.chunks.contains(&c) {
+            return 0;
+        }
+        let chunk_start = c.saturating_mul(chunk_size);
+        if total > 0 && chunk_start >= total {
+            return 0;
+        }
+        let chunk_len = if total > 0 {
+            ((c + 1).saturating_mul(chunk_size))
+                .min(total)
+                .saturating_sub(chunk_start)
+        } else {
+            chunk_size
+        };
+        let partial = partials
+            .as_ref()
+            .and_then(|p| p.get(&c).copied())
+            .unwrap_or(0)
+            .min(chunk_len);
+        chunk_len.saturating_sub(partial)
+    };
+
+    let mut need = 0u64;
+    for c in read_chunk..=end_chunk {
+        need = need.saturating_add(chunk_need(c));
+    }
+    if prio >= 0 {
+        let p = prio as u64;
+        if p < read_chunk || p > end_chunk {
+            need = need.saturating_add(chunk_need(p));
+        }
+    }
+    need
+}
+
+fn enforce_limit_for_shared(
+    shared: &Shared,
+    batch_bytes: u64,
+    exclude_demand_chunk: Option<u64>,
+) -> (bool, u64) {
     let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    let (fits, free_bytes_before) = enforce_limit_locked(
+    let demand_reserve = pending_demand_bytes(shared, exclude_demand_chunk);
+    let (raw_fits, raw_free) = enforce_limit_locked(
         &shared.acc_root,
         current_max_bytes(shared),
         Some(&shared.entry_dir),
-        reserve_bytes,
+        batch_bytes.saturating_add(demand_reserve),
         false,
     );
-    shared.reserved_bytes.fetch_add(reserve_bytes, Ordering::SeqCst);
+    let free = raw_free.saturating_sub(demand_reserve);
+    (raw_fits && free >= batch_bytes, free)
+}
+
+fn acquire_write_budget<'a>(
+    shared: &'a Shared,
+    reserve_bytes: u64,
+    is_demand: bool,
+    exclude_demand_chunk: Option<u64>,
+) -> ReserveGuard<'a> {
+    let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let demand_reserve = if is_demand && exclude_demand_chunk.is_none() {
+        // Sequential single-writer path fills chunks in strict order with no out-of-order race.
+        0
+    } else {
+        pending_demand_bytes(shared, exclude_demand_chunk)
+    };
+    let (raw_fits, raw_free_before) = enforce_limit_locked(
+        &shared.acc_root,
+        current_max_bytes(shared),
+        Some(&shared.entry_dir),
+        reserve_bytes.saturating_add(demand_reserve),
+        false,
+    );
+    let free_bytes_before = raw_free_before.saturating_sub(demand_reserve);
+    let fits = raw_fits && free_bytes_before >= reserve_bytes;
+    let granted = if is_demand {
+        reserve_bytes
+    } else {
+        free_bytes_before.min(reserve_bytes)
+    };
+    if granted > 0 {
+        shared.reserved_bytes.fetch_add(granted, Ordering::SeqCst);
+    }
     ReserveGuard {
         shared,
-        bytes: reserve_bytes,
+        bytes: granted,
         fits,
         free_bytes_before,
     }
@@ -3100,6 +3208,106 @@ mod tests {
     }
 
     #[test]
+    fn prefetch_reserves_budget_for_delayed_demand_chunk() {
+        let payload = Arc::new(test_payload(3 * 1024 * 1024)); // 3 MiB = 12 chunks
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let payload_srv = payload.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut conns = Vec::new();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let p = payload_srv.clone();
+                        conns.push(thread::spawn(move || {
+                            let mut req = Vec::new();
+                            let mut buf = [0u8; 1024];
+                            loop {
+                                let n = match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                req.extend_from_slice(&buf[..n]);
+                                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&req);
+                            let range_hdr = text
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                                .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string());
+                            let total = p.len();
+                            if let Some(r) = range_hdr {
+                                let spec = r.trim_start_matches("bytes=");
+                                let mut parts = spec.split('-');
+                                let start: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                                let end: usize = parts
+                                    .next()
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(total - 1)
+                                    .min(total - 1);
+                                let body = &p[start..=end];
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.flush();
+                                // Tunda body probe (chunk 0) setelah header 206 terkirim agar
+                                // worker prefetch (chunk 4+) bangun dan berlomba mengisi kuota 1 MiB.
+                                if start == 0 {
+                                    thread::sleep(Duration::from_millis(180));
+                                }
+                                let _ = stream.write_all(body);
+                                let _ = stream.flush();
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for h in conns {
+                let _ = h.join();
+            }
+        });
+
+        let base = temp_dir("prefetch-delayed-demand");
+        let account = "akun-delayed-demand";
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 30,
+            max_cache_mb: 1,
+        };
+        let url = format!("http://{addr}/delayed-demand.flac");
+        let mut src =
+            open_cached_source(&url, &cfg, Some(200_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let head = read_n(&mut src, 1024);
+        assert_eq!(&head[..], &payload[..1024]);
+        thread::sleep(Duration::from_millis(600));
+        let stats = cache_stats(&base, account, 1);
+        assert!(
+            stats.bytes_used <= 1024 * 1024,
+            "prefetch tidak boleh menguras kuota chunk demand hingga melewati 1 MiB: {}",
+            stats.bytes_used
+        );
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn non_range_pauses_at_limit_and_evicts_oversized_on_drop() {
         let payload = test_payload(2 * 1024 * 1024); // 2 MiB
         let server = start_test_server(payload.clone(), false);
@@ -3234,7 +3442,7 @@ mod tests {
         }
 
         // Tambah 64 KiB baru: total = 512 + 256 + 192 + 64 = 1024 KiB (pas 1 MiB, tidak boleh evict).
-        let guard = acquire_write_budget(&sh, 64 * 1024);
+        let guard = acquire_write_budget(&sh, 64 * 1024, true, None);
         assert!(guard.fits);
         assert!(old.exists(), "entri valid tidak boleh dieviksi prematur karena double-counting");
         drop(guard);
