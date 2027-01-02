@@ -121,6 +121,7 @@ jobs:
           INPUT_CARGO_PROFILE: ${{ inputs.cargo_profile }}
           INPUT_RELEASE_CHANNEL: ${{ inputs.release_channel }}
           INPUT_RUN_CORE_TESTS: ${{ inputs.run_core_tests }}
+          INPUT_PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
         run: |
           import os, re, sys
 
@@ -128,19 +129,32 @@ jobs:
           if raw_ver.startswith(("v", "V")):
               raw_ver = raw_ver[1:]
 
-          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", raw_ver)
+          m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?", raw_ver)
           if not m:
-              print(f"::error::Invalid version format: '{raw_ver}'. Use semver such as 0.9.0-beta.1.", file=sys.stderr)
+              print(f"::error::Invalid version format: '{raw_ver}'. Use strict semver such as 0.9.0-beta.1.", file=sys.stderr)
               sys.exit(1)
 
           major, minor, patch, pre = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+          if minor >= 100 or patch >= 100:
+              print(f"::error::Minor ({minor}) and patch ({patch}) must be < 100 for Android versionCode allocation.", file=sys.stderr)
+              sys.exit(1)
+
+          publish_prerelease = os.environ["INPUT_PUBLISH_PRERELEASE"] == "true"
+          if publish_prerelease and not pre:
+              print(
+                  f"::error::Publishing a GitHub Pre-Release requires a prerelease suffix (for example, {major}.{minor}.{patch}-beta.1) so it cannot overwrite a stable v{major}.{minor}.{patch} release. Set publish_prerelease=false for artifact-only builds of bare X.Y.Z versions.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
           base_ver = f"{major}.{minor}.{patch}"
           full_ver = f"{base_ver}-{pre}" if pre else base_ver
           deb_ver = f"{base_ver}~{pre}-1" if pre else f"{base_ver}-1"
           rpm_rel = "0." + re.sub(r"[^0-9A-Za-z._]", ".", pre) if pre else "1"
           run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
           # Offset 20_000_000 stays above legacy cargo-apk2 versionCode (16_777_472).
-          ver_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100 + (run_num % 100)
+          # Slots 0..98 are reserved for previews; slot 99 is reserved for the stable X.Y.Z release.
+          ver_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100 + (run_num % 99)
 
           fmt_appimage = os.environ["INPUT_LINUX_APPIMAGE"] == "true"
           fmt_deb = os.environ["INPUT_LINUX_DEB"] == "true"
@@ -319,8 +333,9 @@ jobs:
           curl -fsSL -o appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool.AppImage
 
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps AppDir/usr/share/licenses/banksal-player
           cp target/release/banksal-player AppDir/usr/bin/banksal-player
+          cp LICENSE AppDir/usr/share/licenses/banksal-player/LICENSE
           cp packaging/linux/banksal-player.desktop AppDir/banksal-player.desktop
           cp packaging/linux/banksal-player.desktop AppDir/usr/share/applications/banksal-player.desktop
           cp packaging/linux/banksal-player.png AppDir/banksal-player.png
@@ -499,7 +514,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Collect built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
@@ -510,9 +525,20 @@ jobs:
           cd artifacts
           sha256sum -- * > SHA256SUMS.txt
           ls -lh
+      - name: Guard against overwriting stable tag namespace
+        if: ${{ inputs.publish_prerelease == true }}
+        shell: bash
+        env:
+          PREVIEW_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${PREVIEW_TAG}" != *-* ]]; then
+            echo "::error::Refusing to publish preview release under non-prerelease tag '${PREVIEW_TAG}'."
+            exit 1
+          fi
       - name: Publish GitHub Pre-Release
         if: ${{ inputs.publish_prerelease == true }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           name: "BANKSAL Player ${{ needs.plan.outputs.tag }} (${{ needs.plan.outputs.channel }})"
