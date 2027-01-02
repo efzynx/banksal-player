@@ -352,6 +352,12 @@ fn remove_active_if_same(entry_dir: &Path, shared: &Arc<Shared>) {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ActiveReservation {
+    /// Byte range `[start, end_excl)` covered by an active range write (`None` for sequential).
+    byte_range: Option<(u64, u64)>,
+}
+
 struct Shared {
     url: String,
     log_host: String,
@@ -376,6 +382,7 @@ struct Shared {
     priority_chunk: AtomicI64,
     preempt_ticket: AtomicI64,
     claim_seq: AtomicU64,
+    reservation_seq: AtomicU64,
     last_slow_abort_at: Mutex<Option<std::time::Instant>>,
     prefetch_chunks: AtomicU64,
     bytes_per_sec: AtomicU64,
@@ -384,6 +391,7 @@ struct Shared {
     reserved_bytes: AtomicU64,
     uncommitted_bytes: AtomicU64,
     partial_chunks: Mutex<HashMap<u64, u64>>,
+    active_reservations: Mutex<HashMap<u64, ActiveReservation>>,
     status: Arc<StreamCacheStatus>,
 }
 
@@ -445,27 +453,49 @@ impl Drop for RangeWriteGuard<'_> {
 
 struct ReserveGuard<'a> {
     shared: &'a Shared,
+    id: u64,
     bytes: u64,
+    allowed: usize,
+    #[cfg(test)]
     fits: bool,
-    free_bytes_before: u64,
+    released: bool,
+}
+
+impl ReserveGuard<'_> {
+    /// Releases this reservation while the caller already holds `evict_mutex()`, making
+    /// committed/partial updates and reservation release visible as one coherent transition.
+    fn release_locked(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if self.bytes == 0 {
+            return;
+        }
+        if let Ok(mut active) = self.shared.active_reservations.lock() {
+            active.remove(&self.id);
+        }
+        let mut cur = self.shared.reserved_bytes.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(self.bytes);
+            match self.shared.reserved_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(v) => cur = v,
+            }
+        }
+    }
 }
 
 impl Drop for ReserveGuard<'_> {
     fn drop(&mut self) {
-        if self.bytes > 0 {
-            let mut cur = self.shared.reserved_bytes.load(Ordering::Relaxed);
-            loop {
-                let next = cur.saturating_sub(self.bytes);
-                match self.shared.reserved_bytes.compare_exchange_weak(
-                    cur,
-                    next,
-                    Ordering::SeqCst,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => break,
-                    Err(v) => cur = v,
-                }
-            }
+        if !self.released && self.bytes > 0 {
+            let _evict = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            self.release_locked();
         }
     }
 }
@@ -1122,23 +1152,20 @@ fn stream_range_into_cache(
         };
         let read_elapsed = read_started.elapsed();
 
-        let write_guard = acquire_write_budget(shared, n as u64);
-        let allowed = if write_guard.fits {
-            n
-        } else if is_demand && written < CHUNK_SIZE {
-            let demand_rem = CHUNK_SIZE.saturating_sub(written) as usize;
-            let free_avail = write_guard.free_bytes_before as usize;
-            n.min(demand_rem.max(free_avail))
-        } else {
-            (write_guard.free_bytes_before as usize).min(n)
-        };
+        let offset = start_byte.saturating_add(written);
+        let mut write_guard = acquire_range_write_budget(
+            shared,
+            offset,
+            n as u64,
+            is_demand && written < CHUNK_SIZE,
+        );
+        let allowed = write_guard.allowed;
 
         if allowed == 0 {
             drop(write_guard);
             break;
         }
 
-        let offset = start_byte.saturating_add(written);
         if shared.range_mode_aborted.load(Ordering::SeqCst) {
             drop(write_guard);
             preempted = true;
@@ -1151,16 +1178,20 @@ fn stream_range_into_cache(
         written = written.saturating_add(allowed as u64);
 
         let (added_now, remaining_already_cached) = {
+            // Publish committed chunks, partial bytes, and reservation release as one atomic
+            // accounting transition under `evict_mutex()` (no I/O held under this lock).
+            let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
             let mut m = match shared.meta.lock() {
                 Ok(g) => g,
                 Err(_) => {
-                    drop(write_guard);
+                    write_guard.release_locked();
                     return Err(anyhow!("lock meta cache poisoned"));
                 }
             };
             if shared.range_mode_aborted.load(Ordering::SeqCst) || m.supports_range == Some(false) {
+                write_guard.release_locked();
                 drop(m);
-                drop(write_guard);
+                drop(_evict_guard);
                 preempted = true;
                 break;
             }
@@ -1196,6 +1227,7 @@ fn stream_range_into_cache(
                     }
                 }
             }
+            write_guard.release_locked();
             (added, rest_cached)
         };
         drop(write_guard);
@@ -1442,7 +1474,7 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
         };
         let next_written = written + n as u64;
         // Reserve hanya delta byte baru `n` agar tidak tumpang tindih dengan uncommitted_bytes.
-        let write_guard = acquire_write_budget(shared, n as u64);
+        let mut write_guard = acquire_sequential_write_budget(shared, n as u64);
         if let Err(e) = write_at(shared, written, &buf[..n]) {
             drop(write_guard);
             shared.uncommitted_bytes.store(0, Ordering::Relaxed);
@@ -1450,10 +1482,11 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
         }
         written = next_written;
         {
+            let _evict_guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
             let mut m = match shared.meta.lock() {
                 Ok(g) => g,
                 Err(_) => {
-                    drop(write_guard);
+                    write_guard.release_locked();
                     shared.uncommitted_bytes.store(0, Ordering::Relaxed);
                     return Err(anyhow!("lock meta cache poisoned"));
                 }
@@ -1465,6 +1498,7 @@ fn sequential_fill(shared: &Arc<Shared>, mut resp: Response) -> Result<()> {
             shared
                 .uncommitted_bytes
                 .store(written.saturating_sub(marked), Ordering::Relaxed);
+            write_guard.release_locked();
         }
         drop(write_guard);
         shared.cv.notify_all();
@@ -1915,34 +1949,15 @@ fn run_worker(shared: &Arc<Shared>, worker_id: usize, initial_seq: Option<Respon
                 };
 
                 let is_start_demand = from_priority || start_chunk <= read_chunk.saturating_add(1);
-                let batch_bytes = end_inclusive.saturating_sub(start_byte).saturating_add(1);
-                let (fits, free_bytes) = enforce_limit_with_reserve(
-                    &shared.acc_root,
-                    current_max_bytes(shared),
-                    Some(&shared.entry_dir),
-                    batch_bytes,
-                    false,
-                );
-                if !fits {
-                    if is_start_demand {
-                        // Batasi ke chunk yang benar-benar muat (minimal 1 chunk demand)
-                        // agar batch demand tidak ikut menarik 1–3 chunk prefetch melewati batas.
-                        let allowed_chunks = (free_bytes / CHUNK_SIZE).max(1);
-                        let capped_end = start_byte
-                            .saturating_add(allowed_chunks.saturating_mul(CHUNK_SIZE))
-                            .saturating_sub(1);
-                        end_inclusive = end_inclusive.min(capped_end);
-                        let new_end_excl = (end_inclusive / CHUNK_SIZE) + 1;
-                        in_flight_guard.shrink_to(new_end_excl);
-                    } else if free_bytes >= CHUNK_SIZE {
-                        let allowed_chunks = free_bytes / CHUNK_SIZE;
-                        let capped_end = start_byte
-                            .saturating_add(allowed_chunks.saturating_mul(CHUNK_SIZE))
-                            .saturating_sub(1);
-                        end_inclusive = end_inclusive.min(capped_end);
-                        let new_end_excl = (end_inclusive / CHUNK_SIZE) + 1;
-                        in_flight_guard.shrink_to(new_end_excl);
-                    } else {
+                match admit_range_batch(shared, start_byte, end_inclusive, is_start_demand) {
+                    Some(admitted_end) => {
+                        if admitted_end < end_inclusive {
+                            end_inclusive = admitted_end;
+                            let new_end_excl = (end_inclusive / CHUNK_SIZE) + 1;
+                            in_flight_guard.shrink_to(new_end_excl);
+                        }
+                    }
+                    None => {
                         drop(in_flight_guard);
                         shared.update_buffered_status();
                         let guard = match shared.meta.lock() {
@@ -2178,6 +2193,7 @@ fn create_shared(
         priority_chunk: AtomicI64::new(-1),
         preempt_ticket: AtomicI64::new(-1),
         claim_seq: AtomicU64::new(0),
+        reservation_seq: AtomicU64::new(0),
         last_slow_abort_at: Mutex::new(None),
         prefetch_chunks: AtomicU64::new(prefetch_chunks),
         bytes_per_sec: AtomicU64::new(bps),
@@ -2186,6 +2202,7 @@ fn create_shared(
         reserved_bytes: AtomicU64::new(0),
         uncommitted_bytes: AtomicU64::new(0),
         partial_chunks: Mutex::new(HashMap::new()),
+        active_reservations: Mutex::new(HashMap::new()),
         status,
     });
 
@@ -2336,21 +2353,251 @@ pub fn open_cached_source_with_auth_and_cancel(
     ))
 }
 
-fn acquire_write_budget<'a>(shared: &'a Shared, reserve_bytes: u64) -> ReserveGuard<'a> {
+/// Returns how many bytes in `[start, end_excl)` are not covered by any interval in `intervals`.
+fn uncovered_bytes_in_range(start: u64, end_excl: u64, intervals: &[(u64, u64)]) -> u64 {
+    if end_excl <= start {
+        return 0;
+    }
+    let mut clipped: Vec<(u64, u64)> = intervals
+        .iter()
+        .filter_map(|&(a, b)| {
+            let s = a.max(start);
+            let e = b.min(end_excl);
+            (e > s).then_some((s, e))
+        })
+        .collect();
+    if clipped.is_empty() {
+        return end_excl - start;
+    }
+    clipped.sort_unstable_by_key(|&(s, _)| s);
+    let mut covered = 0u64;
+    let mut cur_s = clipped[0].0;
+    let mut cur_e = clipped[0].1;
+    for (s, e) in clipped.into_iter().skip(1) {
+        if s <= cur_e {
+            cur_e = cur_e.max(e);
+        } else {
+            covered = covered.saturating_add(cur_e - cur_s);
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    covered = covered.saturating_add(cur_e - cur_s);
+    (end_excl - start).saturating_sub(covered)
+}
+
+/// Uncached, unreserved bytes still needed for the immediate demand window
+/// (`read_chunk..=read_chunk+1` plus any active `priority_chunk`) outside `candidate_range`.
+/// Must be called while holding `evict_mutex()` so committed, partial, and active reservation
+/// state is observed as a coherent snapshot.
+fn pending_demand_bytes_locked(
+    shared: &Shared,
+    read_chunk: u64,
+    prio: i64,
+    candidate_range: Option<(u64, u64)>,
+) -> u64 {
+    let m = match shared.meta.lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    let total = m.total_bytes;
+    let chunk_size = m.chunk_size.max(1);
+    let max_chunk = if total > 0 {
+        total.div_ceil(chunk_size).saturating_sub(1)
+    } else {
+        read_chunk.saturating_add(1)
+    };
+    let end_chunk = read_chunk.saturating_add(1).min(max_chunk);
+    let partials = shared.partial_chunks.lock().ok();
+    let active_ranges: Vec<(u64, u64)> = shared
+        .active_reservations
+        .lock()
+        .map(|res| res.values().filter_map(|r| r.byte_range).collect())
+        .unwrap_or_default();
+
+    let chunk_need = |c: u64| -> u64 {
+        if m.chunks.contains(&c) {
+            return 0;
+        }
+        let chunk_start = c.saturating_mul(chunk_size);
+        if total > 0 && chunk_start >= total {
+            return 0;
+        }
+        let chunk_end = if total > 0 {
+            ((c + 1).saturating_mul(chunk_size)).min(total)
+        } else {
+            (c + 1).saturating_mul(chunk_size)
+        };
+        if chunk_end <= chunk_start {
+            return 0;
+        }
+        let mut covered: Vec<(u64, u64)> = Vec::with_capacity(active_ranges.len() + 2);
+        if let Some(partial) = partials.as_ref().and_then(|p| p.get(&c).copied()) {
+            if partial > 0 {
+                covered.push((chunk_start, chunk_start.saturating_add(partial).min(chunk_end)));
+            }
+        }
+        for &(s, e) in &active_ranges {
+            if e > chunk_start && s < chunk_end {
+                covered.push((s, e));
+            }
+        }
+        if let Some((cs, ce)) = candidate_range {
+            if ce > chunk_start && cs < chunk_end {
+                covered.push((cs, ce));
+            }
+        }
+        uncovered_bytes_in_range(chunk_start, chunk_end, &covered)
+    };
+
+    let mut need = 0u64;
+    for c in read_chunk..=end_chunk {
+        need = need.saturating_add(chunk_need(c));
+    }
+    if prio >= 0 {
+        let p = prio as u64;
+        if p < read_chunk || p > end_chunk {
+            need = need.saturating_add(chunk_need(p));
+        }
+    }
+    need
+}
+
+/// Admits or trims a candidate Range batch `[start_byte, end_inclusive]` under `evict_mutex()`,
+/// charging the exact union of candidate bytes and remaining unreserved demand bytes so valid
+/// inactive entries are not evicted due to double-counting.
+fn admit_range_batch(
+    shared: &Shared,
+    start_byte: u64,
+    end_inclusive: u64,
+    is_start_demand: bool,
+) -> Option<u64> {
     let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    let (fits, free_bytes_before) = enforce_limit_locked(
+    let max_bytes = current_max_bytes(shared);
+    let read_chunk = shared.read_chunk.load(Ordering::Relaxed);
+    let prio = shared.priority_chunk.load(Ordering::Relaxed);
+    let end_excl = end_inclusive.saturating_add(1);
+    let batch_bytes = end_excl.saturating_sub(start_byte);
+    let demand_outside =
+        pending_demand_bytes_locked(shared, read_chunk, prio, Some((start_byte, end_excl)));
+    let (fits, raw_free) = enforce_limit_locked(
+        &shared.acc_root,
+        max_bytes,
+        Some(&shared.entry_dir),
+        batch_bytes.saturating_add(demand_outside),
+        false,
+    );
+    if fits {
+        return Some(end_inclusive);
+    }
+
+    let total_chunks = batch_bytes.div_ceil(CHUNK_SIZE).max(1);
+    for k in (1..=total_chunks).rev() {
+        let cand_end_excl = start_byte
+            .saturating_add(k.saturating_mul(CHUNK_SIZE))
+            .min(end_excl);
+        let cand_bytes = cand_end_excl.saturating_sub(start_byte);
+        let cand_demand_outside =
+            pending_demand_bytes_locked(shared, read_chunk, prio, Some((start_byte, cand_end_excl)));
+        if cand_bytes.saturating_add(cand_demand_outside) <= raw_free {
+            return Some(cand_end_excl.saturating_sub(1));
+        }
+    }
+
+    if is_start_demand {
+        let first_chunk_end = start_byte
+            .saturating_add(CHUNK_SIZE)
+            .min(end_excl)
+            .saturating_sub(1);
+        Some(first_chunk_end)
+    } else {
+        None
+    }
+}
+
+fn acquire_range_write_budget<'a>(
+    shared: &'a Shared,
+    offset: u64,
+    reserve_bytes: u64,
+    is_first_chunk_demand: bool,
+) -> ReserveGuard<'a> {
+    let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let read_chunk = shared.read_chunk.load(Ordering::Relaxed);
+    let prio = shared.priority_chunk.load(Ordering::Relaxed);
+    let write_chunk = offset / CHUNK_SIZE;
+    let chunk_is_demand = is_first_chunk_demand
+        || (write_chunk >= read_chunk && write_chunk <= read_chunk.saturating_add(1))
+        || (prio >= 0 && write_chunk == prio as u64);
+
+    let end_excl = offset.saturating_add(reserve_bytes);
+    let demand_outside =
+        pending_demand_bytes_locked(shared, read_chunk, prio, Some((offset, end_excl)));
+    let (raw_fits, raw_free_before) = enforce_limit_locked(
+        &shared.acc_root,
+        current_max_bytes(shared),
+        Some(&shared.entry_dir),
+        reserve_bytes.saturating_add(demand_outside),
+        false,
+    );
+    let free_after_demand = raw_free_before.saturating_sub(demand_outside);
+    let fits = raw_fits && free_after_demand >= reserve_bytes;
+    let allowed = if fits {
+        reserve_bytes
+    } else if chunk_is_demand {
+        let demand_rem = CHUNK_SIZE.saturating_sub(offset % CHUNK_SIZE);
+        reserve_bytes.min(demand_rem.max(free_after_demand))
+    } else {
+        free_after_demand.min(reserve_bytes)
+    };
+
+    let id = shared.reservation_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    if allowed > 0 {
+        if let Ok(mut active) = shared.active_reservations.lock() {
+            active.insert(
+                id,
+                ActiveReservation {
+                    byte_range: Some((offset, offset.saturating_add(allowed))),
+                },
+            );
+        }
+        shared.reserved_bytes.fetch_add(allowed, Ordering::SeqCst);
+    }
+    ReserveGuard {
+        shared,
+        id,
+        bytes: allowed,
+        allowed: allowed as usize,
+        #[cfg(test)]
+        fits,
+        released: false,
+    }
+}
+
+fn acquire_sequential_write_budget<'a>(shared: &'a Shared, reserve_bytes: u64) -> ReserveGuard<'a> {
+    let _guard = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let (fits, _) = enforce_limit_locked(
         &shared.acc_root,
         current_max_bytes(shared),
         Some(&shared.entry_dir),
         reserve_bytes,
         false,
     );
-    shared.reserved_bytes.fetch_add(reserve_bytes, Ordering::SeqCst);
+    let _ = fits;
+    let id = shared.reservation_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    if reserve_bytes > 0 {
+        if let Ok(mut active) = shared.active_reservations.lock() {
+            active.insert(id, ActiveReservation { byte_range: None });
+        }
+        shared.reserved_bytes.fetch_add(reserve_bytes, Ordering::SeqCst);
+    }
     ReserveGuard {
         shared,
+        id,
         bytes: reserve_bytes,
+        allowed: reserve_bytes as usize,
+        #[cfg(test)]
         fits,
-        free_bytes_before,
+        released: false,
     }
 }
 
@@ -3100,6 +3347,174 @@ mod tests {
     }
 
     #[test]
+    fn prefetch_reserves_budget_for_delayed_demand_chunk() {
+        let payload = Arc::new(test_payload(3 * 1024 * 1024)); // 3 MiB = 12 chunks
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let payload_srv = payload.clone();
+        let base = temp_dir("prefetch-delayed-demand");
+        let account = "akun-delayed-demand";
+        let base_srv = base.clone();
+        let prefetch_gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_srv = prefetch_gate.clone();
+        let observed_prefetch_before_probe = Arc::new(AtomicBool::new(false));
+        let observed_srv = observed_prefetch_before_probe.clone();
+
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut conns = Vec::new();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let p = payload_srv.clone();
+                        let gate = gate_srv.clone();
+                        let observed = observed_srv.clone();
+                        let base_chk = base_srv.clone();
+                        conns.push(thread::spawn(move || {
+                            let mut req = Vec::new();
+                            let mut buf = [0u8; 1024];
+                            loop {
+                                let n = match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                req.extend_from_slice(&buf[..n]);
+                                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&req);
+                            let range_hdr = text
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                                .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string());
+                            let total = p.len();
+                            if let Some(r) = range_hdr {
+                                let spec = r.trim_start_matches("bytes=");
+                                let mut parts = spec.split('-');
+                                let start: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                                let end: usize = parts
+                                    .next()
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(total - 1)
+                                    .min(total - 1);
+                                let body = &p[start..=end];
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.flush();
+                                if start == 0 {
+                                    // Hold probe body until a background prefetch worker has served
+                                    // chunks and committed its budget-capped writes (or timeout).
+                                    let (lock, cv) = &*gate;
+                                    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                                    let mut guard = lock.lock().unwrap();
+                                    while !*guard {
+                                        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                                        if rem.is_zero() {
+                                            break;
+                                        }
+                                        let (g, _) = cv.wait_timeout(guard, rem).unwrap();
+                                        guard = g;
+                                    }
+                                    if *guard {
+                                        let acc_root = account_dir(&base_chk, account);
+                                        let wait_commit = std::time::Instant::now() + Duration::from_secs(2);
+                                        while std::time::Instant::now() < wait_commit {
+                                            let used: u64 = active_sources_snapshot()
+                                                .into_iter()
+                                                .filter(|(_, sh)| sh.acc_root == acc_root)
+                                                .map(|(_, sh)| {
+                                                    sh.live_bytes
+                                                        .load(Ordering::Relaxed)
+                                                        .saturating_add(
+                                                            sh.uncommitted_bytes
+                                                                .load(Ordering::Relaxed),
+                                                        )
+                                                })
+                                                .sum();
+                                            if used >= 2 * CHUNK_SIZE {
+                                                observed.store(true, Ordering::SeqCst);
+                                                break;
+                                            }
+                                            thread::sleep(Duration::from_millis(10));
+                                        }
+                                    }
+                                    let _ = stream.write_all(body);
+                                    let _ = stream.flush();
+                                } else {
+                                    let _ = stream.write_all(body);
+                                    let _ = stream.flush();
+                                    let (lock, cv) = &*gate;
+                                    *lock.lock().unwrap() = true;
+                                    cv.notify_all();
+                                }
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for h in conns {
+                let _ = h.join();
+            }
+        });
+
+        let cfg = StreamCacheConfig {
+            base_dir: base.clone(),
+            account: account.into(),
+            prefetch_secs: 30,
+            max_cache_mb: 1,
+        };
+        let url = format!("http://{addr}/delayed-demand.flac");
+        let mut src =
+            open_cached_source(&url, &cfg, Some(200_000), Arc::new(StreamCacheStatus::default()))
+                .unwrap();
+        let head = read_n(&mut src, 1024);
+        assert_eq!(&head[..], &payload[..1024]);
+        assert!(
+            observed_prefetch_before_probe.load(Ordering::SeqCst),
+            "background prefetch worker must reach budget contention while probe body is blocked"
+        );
+        // Wait for both demand chunks (0 and 1) to commit while read_chunk remains 0.
+        let acc_root = account_dir(&base, account);
+        let settle = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < settle {
+            let demand_done = active_sources_snapshot()
+                .into_iter()
+                .filter(|(_, sh)| sh.acc_root == acc_root)
+                .any(|(_, sh)| {
+                    sh.meta
+                        .lock()
+                        .map(|m| m.chunks.contains(&0) && m.chunks.contains(&1))
+                        .unwrap_or(false)
+                });
+            if demand_done {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let stats = cache_stats(&base, account, 1);
+        assert!(
+            stats.bytes_used <= 1024 * 1024,
+            "prefetch tidak boleh menguras kuota chunk demand hingga melewati 1 MiB: {}",
+            stats.bytes_used
+        );
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn non_range_pauses_at_limit_and_evicts_oversized_on_drop() {
         let payload = test_payload(2 * 1024 * 1024); // 2 MiB
         let server = start_test_server(payload.clone(), false);
@@ -3218,6 +3633,7 @@ mod tests {
             priority_chunk: AtomicI64::new(-1),
             preempt_ticket: AtomicI64::new(-1),
             claim_seq: AtomicU64::new(0),
+            reservation_seq: AtomicU64::new(0),
             last_slow_abort_at: Mutex::new(None),
             prefetch_chunks: AtomicU64::new(4),
             bytes_per_sec: AtomicU64::new(150_000),
@@ -3226,6 +3642,7 @@ mod tests {
             reserved_bytes: AtomicU64::new(0),
             uncommitted_bytes: AtomicU64::new(192 * 1024),
             partial_chunks: Mutex::new(HashMap::new()),
+            active_reservations: Mutex::new(HashMap::new()),
             status: Arc::new(StreamCacheStatus::default()),
         });
         {
@@ -3234,10 +3651,183 @@ mod tests {
         }
 
         // Tambah 64 KiB baru: total = 512 + 256 + 192 + 64 = 1024 KiB (pas 1 MiB, tidak boleh evict).
-        let guard = acquire_write_budget(&sh, 64 * 1024);
+        let guard = acquire_sequential_write_budget(&sh, 64 * 1024);
         assert!(guard.fits);
         assert!(old.exists(), "entri valid tidak boleh dieviksi prematur karena double-counting");
         drop(guard);
+
+        remove_active_if_same(&active_dir, &sh);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn demand_batch_and_in_flight_reservation_do_not_double_charge_or_evict() {
+        let base = temp_dir("exact-fit-demand-union");
+        let account = "akun-exact-fit";
+        let root = account_dir(&base, account);
+        fs::create_dir_all(&root).unwrap();
+
+        // Inactive entry: 1 chunk = 256 KiB.
+        let inactive = root.join("inactive-entry");
+        fs::create_dir_all(&inactive).unwrap();
+        let mut inactive_chunks = BTreeSet::new();
+        inactive_chunks.insert(0);
+        let inactive_meta = CacheMeta {
+            version: 1,
+            total_bytes: 256 * 1024,
+            supports_range: Some(true),
+            completed: true,
+            chunk_size: CHUNK_SIZE,
+            chunks: inactive_chunks,
+            last_access: now_secs().saturating_sub(60),
+            bytes_per_sec: 150_000,
+            url_key: "inactive-entry".into(),
+            in_flight: HashMap::new(),
+        };
+        fs::write(inactive.join("meta.json"), serde_json::to_vec(&inactive_meta).unwrap()).unwrap();
+        fs::write(inactive.join("data.bin"), vec![0u8; 16]).unwrap();
+
+        // Active entry: chunk 2 cached (256 KiB); read cursor at chunk 0 (demand window 0..=1 = 512 KiB).
+        let active_dir = root.join("active-entry");
+        fs::create_dir_all(&active_dir).unwrap();
+        let data_path = active_dir.join("data.bin");
+        let meta_path = active_dir.join("meta.json");
+        let writer = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&data_path)
+            .unwrap();
+        let mut active_chunks = BTreeSet::new();
+        active_chunks.insert(2);
+        let active_meta = CacheMeta {
+            version: 1,
+            total_bytes: 2 * 1024 * 1024,
+            supports_range: Some(true),
+            completed: false,
+            chunk_size: CHUNK_SIZE,
+            chunks: active_chunks,
+            last_access: now_secs(),
+            bytes_per_sec: 150_000,
+            url_key: "active-entry".into(),
+            in_flight: HashMap::new(),
+        };
+        fs::write(&meta_path, serde_json::to_vec(&active_meta).unwrap()).unwrap();
+
+        let sh = Arc::new(Shared {
+            url: "http://127.0.0.1/exact".into(),
+            log_host: "127.0.0.1".into(),
+            log_route: "proxy",
+            auth_header: None,
+            acc_root: root.clone(),
+            entry_dir: active_dir.clone(),
+            meta_path,
+            meta: Mutex::new(active_meta),
+            cv: Condvar::new(),
+            writer: Mutex::new(writer),
+            error: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            range_mode_aborted: AtomicBool::new(false),
+            active_range_writers: AtomicUsize::new(0),
+            worker_running: AtomicBool::new(true),
+            active_workers: AtomicUsize::new(1),
+            consecutive_errors: AtomicUsize::new(0),
+            active_sources: AtomicUsize::new(1),
+            read_pos: AtomicU64::new(0),
+            read_chunk: AtomicU64::new(0),
+            priority_chunk: AtomicI64::new(-1),
+            preempt_ticket: AtomicI64::new(-1),
+            claim_seq: AtomicU64::new(0),
+            reservation_seq: AtomicU64::new(0),
+            last_slow_abort_at: Mutex::new(None),
+            prefetch_chunks: AtomicU64::new(4),
+            bytes_per_sec: AtomicU64::new(150_000),
+            max_cache_bytes: AtomicU64::new(1024 * 1024),
+            live_bytes: AtomicU64::new(256 * 1024),
+            reserved_bytes: AtomicU64::new(0),
+            uncommitted_bytes: AtomicU64::new(0),
+            partial_chunks: Mutex::new(HashMap::new()),
+            active_reservations: Mutex::new(HashMap::new()),
+            status: Arc::new(StreamCacheStatus::default()),
+        });
+        {
+            let reg = ACTIVE_SOURCES.get_or_init(|| Mutex::new(HashMap::new()));
+            reg.lock().unwrap().insert(active_dir.clone(), Arc::downgrade(&sh));
+        }
+
+        // 1) Overlapping two-chunk demand batch (chunks 0..=1 = 512 KiB): 256 + 256 + 512 = 1 MiB exact fit.
+        let admitted = admit_range_batch(&sh, 0, 2 * CHUNK_SIZE - 1, true);
+        assert_eq!(admitted, Some(2 * CHUNK_SIZE - 1));
+        assert!(inactive.exists(), "overlapping demand batch must not evict valid inactive entry");
+
+        // 2) Exact-fit prefetch write while a demand reservation is held:
+        // Move chunk 2 -> chunk 1 so chunk 1 is cached (256 KiB), chunk 0 is the only uncached demand
+        // chunk (256 KiB), inactive is 256 KiB, leaving exactly 256 KiB for chunk 3 prefetch.
+        {
+            let _evict = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = sh.meta.lock().unwrap();
+            m.chunks.clear();
+            m.chunks.insert(1);
+            sh.live_bytes.store(256 * 1024, Ordering::Relaxed);
+        }
+        let mut demand_guard = acquire_range_write_budget(&sh, 0, 64 * 1024, true);
+        assert!(demand_guard.fits);
+        assert_eq!(demand_guard.allowed, 64 * 1024);
+
+        let prefetch_guard = acquire_range_write_budget(&sh, 3 * CHUNK_SIZE, 256 * 1024, false);
+        assert!(prefetch_guard.fits);
+        assert_eq!(prefetch_guard.allowed, 256 * 1024);
+        assert!(inactive.exists(), "in-flight demand reservation must not be double-charged and evict inactive entry");
+
+        // 3) Atomic transition from reserved + partial -> completed chunk 0 under evict_mutex()
+        // while a competing prefetch thread probes budget concurrently with a full 1 MiB active cap
+        // (no evictable inactive entry): no torn snapshot may grant extra bytes.
+        let _ = fs::remove_dir_all(&inactive);
+        if let Ok(mut map) = inactive_bytes_map().lock() {
+            map.insert(root.clone(), 0);
+        }
+        {
+            let _evict = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = sh.meta.lock().unwrap();
+            m.chunks.insert(2);
+            sh.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
+        }
+        // Active budget now: chunk 1 (256K) + chunk 2 (256K) + chunk 3 prefetch_guard (256K)
+        // + chunk 0 demand (64K reserved + 192K remaining) = 1024 KiB protected active cap.
+        let sh_peer = sh.clone();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let barrier_peer = barrier.clone();
+        let peer = thread::spawn(move || {
+            barrier_peer.wait();
+            let mut max_extra = 0usize;
+            for _ in 0..64 {
+                let g = acquire_range_write_budget(&sh_peer, 4 * CHUNK_SIZE, 64 * 1024, false);
+                max_extra = max_extra.max(g.allowed);
+                drop(g);
+            }
+            max_extra
+        });
+        barrier.wait();
+        {
+            let _evict = evict_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = sh.meta.lock().unwrap();
+            let total = m.total_bytes;
+            sh.mark_chunks(&mut m, 0, CHUNK_SIZE, total);
+            sh.live_bytes.store(dir_chunks_bytes(&m), Ordering::Relaxed);
+            sh.record_partial_chunk(1, 0, &m.chunks);
+            demand_guard.release_locked();
+        }
+        drop(demand_guard);
+        let extra_granted = peer.join().unwrap();
+        assert_eq!(extra_granted, 0, "competing prefetch must never observe a torn commit snapshot");
+        drop(prefetch_guard);
+
+        // 4) Seek moves read_chunk to 5: stale chunk 3 write must not receive a demand override
+        // when budget is already full (active chunks 0..=2 = 768K + demand 5..=6 = 512K > 1 MiB).
+        sh.read_chunk.store(5, Ordering::Relaxed);
+        let stale_guard = acquire_range_write_budget(&sh, 3 * CHUNK_SIZE, 64 * 1024, false);
+        assert_eq!(stale_guard.allowed, 0);
+        drop(stale_guard);
 
         remove_active_if_same(&active_dir, &sh);
         let _ = fs::remove_dir_all(&base);
