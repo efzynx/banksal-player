@@ -8236,6 +8236,9 @@ impl BanksalApp {
                 media.set_playback(self.snap.status, self.snap.position_ms);
             }
         }
+        if self.tick_counter % 9000 == 0 && !self.announcements_loading && self.client.is_some() {
+            self.refresh_announcements_bg();
+        }
     }
 
     fn apply_bg_event(&mut self, ev: BgEvent, cx: &mut Context<Self>) {

@@ -170,16 +170,20 @@ jobs:
               return key
 
           existing_pre_tags = set()
+          issued_tag_slots = {}
+          max_issued_slot = -1
+          base_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100
           token = os.environ.get("GITHUB_TOKEN", "")
           repo = os.environ.get("GITHUB_REPOSITORY", "")
           if token and repo:
-              url = f"https://api.github.com/repos/{repo}/tags?per_page=100"
-              pages = 0
-              try:
-                  while url and pages < 10:
+              def fetch_pages(start_url):
+                  collected = []
+                  cur = start_url
+                  pages = 0
+                  while cur and pages < 10:
                       pages += 1
                       req = urllib.request.Request(
-                          url,
+                          cur,
                           headers={
                               "Authorization": f"Bearer {token}",
                               "Accept": "application/vnd.github+json",
@@ -188,11 +192,7 @@ jobs:
                           },
                       )
                       with urllib.request.urlopen(req, timeout=20) as resp:
-                          items = json.loads(resp.read().decode("utf-8"))
-                          for item in items:
-                              name = item.get("name", "")
-                              if name.startswith(f"v{base_ver}-"):
-                                  existing_pre_tags.add(name)
+                          collected.extend(json.loads(resp.read().decode("utf-8")))
                           link = resp.headers.get("Link", "")
                           next_url = ""
                           for part in link.split(","):
@@ -201,25 +201,47 @@ jobs:
                                   if lm:
                                       next_url = lm.group(1)
                                       break
-                          url = next_url
+                          cur = next_url
+                  return collected
+
+              try:
+                  for item in fetch_pages(f"https://api.github.com/repos/{repo}/tags?per_page=100"):
+                      name = item.get("name", "")
+                      if name.startswith(f"v{base_ver}-"):
+                          existing_pre_tags.add(name)
+                  for rel in fetch_pages(f"https://api.github.com/repos/{repo}/releases?per_page=100"):
+                      name = rel.get("tag_name", "")
+                      if not name.startswith(f"v{base_ver}-"):
+                          continue
+                      existing_pre_tags.add(name)
+                      body = rel.get("body") or ""
+                      cm = re.search(r"<!--\s*banksal-version-code:\s*(\d+)\s*-->", body)
+                      if cm:
+                          code = int(cm.group(1))
+                          slot_val = code - base_code
+                          if 0 <= slot_val < 99:
+                              issued_tag_slots[name] = slot_val
+                              if slot_val > max_issued_slot:
+                                  max_issued_slot = slot_val
               except Exception as exc:
                   if publish_prerelease:
-                      print(f"::error::Failed to query existing tags for monotonic versionCode allocation: {exc}", file=sys.stderr)
+                      print(f"::error::Failed to query existing tags/releases for monotonic versionCode allocation: {exc}", file=sys.stderr)
                       sys.exit(1)
-                  print(f"::warning::Could not query existing tags ({exc}); falling back to slot 0 for artifact-only build.", file=sys.stderr)
+                  print(f"::warning::Could not query existing tags/releases ({exc}); falling back to slot 0 for artifact-only build.", file=sys.stderr)
 
-          ordered_tags = sorted(existing_pre_tags, key=semver_pre_key)
-          if full_tag in ordered_tags:
-              slot = ordered_tags.index(full_tag)
+          if full_tag in issued_tag_slots:
+              slot = issued_tag_slots[full_tag]
+          elif max_issued_slot >= 0:
+              slot = max(max_issued_slot + 1, len(existing_pre_tags))
           else:
-              slot = len(ordered_tags)
+              slot = len(existing_pre_tags)
           if slot >= 99:
               print(f"::error::Exceeded 99 preview versionCode slots (0..98) for base version {base_ver}. Bump patch version before publishing more previews.", file=sys.stderr)
               sys.exit(1)
 
           # Offset 20_000_000 stays above legacy cargo-apk2 versionCode (16_777_472).
-          # Slots 0..98 are monotonically allocated per base X.Y.Z; slot 99 is reserved for stable X.Y.Z.
-          ver_code = 20000000 + major * 1000000 + minor * 10000 + patch * 100 + slot
+          # Slots 0..98 are monotonically allocated from issued release markers per base X.Y.Z; slot 99 is reserved for stable X.Y.Z.
+          ver_code = base_code + slot
 
           fmt_appimage = os.environ["INPUT_LINUX_APPIMAGE"] == "true"
           fmt_deb = os.environ["INPUT_LINUX_DEB"] == "true"
@@ -647,6 +669,7 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
+            <!-- banksal-version-code: ${{ needs.plan.outputs.version_code }} -->
             Preview build for **BANKSAL Player ${{ needs.plan.outputs.version }}** (`${{ needs.plan.outputs.channel }}`).
 
             - Selected targets: `${{ needs.plan.outputs.summary }}`
