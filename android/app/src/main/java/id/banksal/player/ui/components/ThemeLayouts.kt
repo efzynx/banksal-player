@@ -125,6 +125,8 @@ fun BanksalUpdatesAndGuideCard(
     var checkResult by remember { mutableStateOf<UpdateCheckResultDto?>(null) }
     var dlProgress by remember { mutableStateOf(UpdateProgressDto()) }
     var pendingSwitch by remember { mutableStateOf<String?>(null) }
+    var checkGen by remember { mutableStateOf(0) }
+    var cancelRequested by remember { mutableStateOf(false) }
 
     LaunchedEffect(downloading) {
         while (downloading) {
@@ -172,16 +174,23 @@ fun BanksalUpdatesAndGuideCard(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (downloading) {
+                        pendingSwitch = null
+                        return@TextButton
+                    }
                     pendingSwitch = null
                     checkResult = null
                     onUpdateSettings { it.copy(updateChannel = target, skippedUpdateTag = "") }
+                    val myGen = ++checkGen
                     scope.launch {
                         checking = true
                         val res = withContext(Dispatchers.IO) {
-                            BanksalNativeBridge.checkAppUpdate(target, true).getOrNull()
+                            BanksalNativeBridge.checkAppUpdate(target, true, BuildConfig.VERSION_NAME).getOrNull()
                         }
-                        checkResult = res
-                        checking = false
+                        if (myGen == checkGen) {
+                            checkResult = res
+                            checking = false
+                        }
                     }
                 }) {
                     Text(if (en) "Confirm" else "Lanjutkan", color = c.accent)
@@ -217,23 +226,27 @@ fun BanksalUpdatesAndGuideCard(
             PillChip(
                 label = "Stable",
                 active = settings.updateChannel != "beta",
-                onClick = { if (settings.updateChannel == "beta") pendingSwitch = "stable" },
+                onClick = { if (!downloading && settings.updateChannel == "beta") pendingSwitch = "stable" },
             )
             PillChip(
                 label = "Beta",
                 active = settings.updateChannel == "beta",
-                onClick = { if (settings.updateChannel != "beta") pendingSwitch = "beta" },
+                onClick = { if (!downloading && settings.updateChannel != "beta") pendingSwitch = "beta" },
             )
             OutlinedButton(
-                enabled = !checking && !downloading,
+                enabled = !downloading,
                 onClick = {
+                    val myGen = ++checkGen
+                    val targetCh = settings.updateChannel
                     scope.launch {
                         checking = true
                         val res = withContext(Dispatchers.IO) {
-                            BanksalNativeBridge.checkAppUpdate(settings.updateChannel, true).getOrNull()
+                            BanksalNativeBridge.checkAppUpdate(targetCh, true, BuildConfig.VERSION_NAME).getOrNull()
                         }
-                        checkResult = res
-                        checking = false
+                        if (myGen == checkGen) {
+                            checkResult = res
+                            checking = false
+                        }
                     }
                 },
             ) {
@@ -293,6 +306,7 @@ fun BanksalUpdatesAndGuideCard(
                         fontSize = 11.sp,
                     )
                     OutlinedButton(onClick = {
+                        cancelRequested = true
                         scope.launch(Dispatchers.IO) { BanksalNativeBridge.cancelAppUpdate() }
                     }) {
                         Text(if (en) "Cancel" else "Batal")
@@ -311,6 +325,8 @@ fun BanksalUpdatesAndGuideCard(
                                     runCatching { ctx.startActivity(AppUpdater.unknownSourcesSettingsIntent(ctx)) }
                                     return@Button
                                 }
+                                cancelRequested = false
+                                val activeCh = settings.updateChannel
                                 downloading = true
                                 scope.launch {
                                     val dest = AppUpdater.updatesDir(ctx).absolutePath
@@ -318,6 +334,9 @@ fun BanksalUpdatesAndGuideCard(
                                         BanksalNativeBridge.downloadAppUpdate(rel, dest)
                                     }
                                     downloading = false
+                                    if (cancelRequested || activeCh != settings.updateChannel) {
+                                        return@launch
+                                    }
                                     dl.onSuccess { path ->
                                         val apk = File(path)
                                         val verify = AppUpdater.verifyApkMatchesInstalledApp(ctx, apk)

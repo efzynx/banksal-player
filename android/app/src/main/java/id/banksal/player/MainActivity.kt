@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
     private var playbackServiceBound = false
+    private val openAnnouncementsRequest = mutableStateOf(false)
     private val taskServiceConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             playbackServiceBound = true
@@ -195,6 +196,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false) == true) {
             vm.setNowPlayingOpen(true)
         }
+        if (intent?.getBooleanExtra(AnnouncementPollJobService.EXTRA_OPEN_ANNOUNCEMENTS, false) == true) {
+            openAnnouncementsRequest.value = true
+        }
         setContent {
             val state by vm.ui.collectAsState()
             BanksalPlayerTheme(
@@ -205,7 +209,12 @@ class MainActivity : ComponentActivity() {
                 appTheme = state.settings.appTheme,
             ) {
                 SystemBarsSync()
-                BanksalRootApp(state = state, vm = vm)
+                BanksalRootApp(
+                    state = state,
+                    vm = vm,
+                    openAnnouncementsRequest = openAnnouncementsRequest.value,
+                    onConsumeAnnouncementsRequest = { openAnnouncementsRequest.value = false },
+                )
             }
         }
     }
@@ -243,6 +252,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_NOW_PLAYING, false)) {
             vm.setNowPlayingOpen(true)
+        }
+        if (intent.getBooleanExtra(AnnouncementPollJobService.EXTRA_OPEN_ANNOUNCEMENTS, false)) {
+            openAnnouncementsRequest.value = true
         }
     }
 
@@ -322,6 +334,8 @@ private fun ProfileAvatar(
 private fun BanksalRootApp(
     state: MainUiState,
     vm: MainViewModel,
+    openAnnouncementsRequest: Boolean = false,
+    onConsumeAnnouncementsRequest: () -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -350,6 +364,30 @@ private fun BanksalRootApp(
                 BanksalNativeBridge.listAnnouncements("android").getOrNull()
             }
             if (resp != null) announcements = resp.announcements
+        }
+    }
+    LaunchedEffect(openAnnouncementsRequest) {
+        if (openAnnouncementsRequest) {
+            announcementsOpen = true
+            refreshAnnouncements()
+            onConsumeAnnouncementsRequest()
+        }
+    }
+    LaunchedEffect(state.settings.autoCheckUpdates, state.settings.updateChannel) {
+        if (!state.settings.autoCheckUpdates) return@LaunchedEffect
+        val ch = state.settings.updateChannel
+        val res = withContext(Dispatchers.IO) {
+            BanksalNativeBridge.checkAppUpdate(ch, false, BuildConfig.VERSION_NAME).getOrNull()
+        }
+        if (res != null && res.status == "update_available") {
+            val tag = res.release?.tagName
+            if (!tag.isNullOrBlank() && tag != state.settings.skippedUpdateTag) {
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (str.isIndonesian) "Pembaruan tersedia: $tag" else "Update available: $tag",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
     var overlayStatus by remember { mutableStateOf<String?>(null) }

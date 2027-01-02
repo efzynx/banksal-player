@@ -5362,9 +5362,11 @@ mod android_jni {
         _cls: JClass<'_>,
         channel: JString<'_>,
         force: jni::sys::jboolean,
+        installed_version: JString<'_>,
     ) -> jstring {
         let ch = jstr(&mut env, channel);
-        ret_str(&env, op_check_app_update(&ch, force != 0))
+        let ver = jstr(&mut env, installed_version);
+        ret_str(&env, op_check_app_update(&ch, force != 0, &ver))
     }
 
     #[unsafe(no_mangle)]
@@ -5602,13 +5604,17 @@ fn update_progress_slot() -> &'static Mutex<banksal_core::updater::DownloadProgr
     SLOT.get_or_init(|| Mutex::new(banksal_core::updater::DownloadProgress::default()))
 }
 
-pub fn op_check_app_update(channel_raw: &str, force: bool) -> String {
+pub fn op_check_app_update(channel_raw: &str, force: bool, installed_version: &str) -> String {
     let core = match get_core() {
         Ok(c) => c,
         Err(e) => return err_json(e.to_string()),
     };
     let channel = banksal_core::updater::UpdateChannel::parse(channel_raw);
-    let current_ver = env!("CARGO_PKG_VERSION");
+    let current_ver = if installed_version.trim().is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        installed_version.trim()
+    };
     let res = core.rt.block_on(banksal_core::updater::check_for_update(
         &core.store,
         channel,

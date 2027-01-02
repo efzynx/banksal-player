@@ -822,6 +822,14 @@ fun NowPlayingSheet(
                                 onOpenQueue = { panel = NowPlayingPanel.QUEUE },
                                 onOpenPipeline = { showPipelineModal = true },
                                 onInspectTrack = onInspectTrack,
+                                shuffleOn = player.shuffleOn,
+                                repeatMode = player.repeatMode.ifBlank { if (player.repeatOn) "all" else "off" },
+                                muted = player.muted,
+                                volume = player.volume,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleRepeat = onToggleRepeat,
+                                onToggleMute = onToggleMute,
+                                onSetVolume = onSetVolume,
                             )
                         } else if (isAirwave) {
                             AirwaveNowPlayingBody(

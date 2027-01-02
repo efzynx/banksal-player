@@ -85,6 +85,14 @@ internal fun ChromaNowPlayingBody(
     onOpenQueue: () -> Unit,
     onOpenPipeline: () -> Unit,
     onInspectTrack: (PlayerTrack) -> Unit,
+    shuffleOn: Boolean = false,
+    repeatMode: String = "off",
+    muted: Boolean = false,
+    volume: Float = 1f,
+    onToggleShuffle: () -> Unit = {},
+    onToggleRepeat: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onSetVolume: (Float) -> Unit = {},
 ) {
     val c = BanksalTheme.colors
     val str = BanksalTheme.strings
@@ -342,6 +350,52 @@ internal fun ChromaNowPlayingBody(
                         onClick = onOpenQueue,
                     )
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = "Shuffle",
+                    tint = if (shuffleOn) chroma.pastelButton else c.soft,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(onClick = onToggleShuffle),
+                )
+                Icon(
+                    imageVector = if (repeatMode == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription = "Repeat",
+                    tint = if (repeatMode != "off") chroma.pastelButton else c.soft,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(onClick = onToggleRepeat),
+                )
+                Icon(
+                    imageVector = if (muted || volume <= 0.001f) {
+                        Icons.AutoMirrored.Rounded.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Rounded.VolumeUp
+                    },
+                    contentDescription = "Volume",
+                    tint = c.soft,
+                    modifier = Modifier
+                        .size(19.dp)
+                        .clickable(onClick = onToggleMute),
+                )
+                Slider(
+                    value = if (muted) 0f else volume.coerceIn(0f, 1f),
+                    onValueChange = onSetVolume,
+                    enabled = !snap.bitPerfectActive,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = chroma.pastelButton,
+                        activeTrackColor = chroma.pastelButton,
+                        inactiveTrackColor = chroma.outlineColor.copy(alpha = 0.34f),
+                    ),
+                )
             }
         }
     }

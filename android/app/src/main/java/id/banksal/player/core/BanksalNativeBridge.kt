@@ -183,7 +183,11 @@ object BanksalNativeBridge {
     @JvmStatic private external fun nativeBillingConfirm(orderId: String, payerNote: String): String
     @JvmStatic private external fun nativeBillingCancel(orderId: String): String
     @JvmStatic private external fun nativeQrMatrix(payload: String): String
-    @JvmStatic private external fun nativeCheckAppUpdate(channel: String, force: Boolean): String
+    @JvmStatic private external fun nativeCheckAppUpdate(
+        channel: String,
+        force: Boolean,
+        installedVersion: String,
+    ): String
     @JvmStatic private external fun nativeDownloadAppUpdate(releaseJson: String, destDir: String): String
     @JvmStatic private external fun nativeCancelAppUpdate(): String
     @JvmStatic private external fun nativeGetUpdateProgress(): String
@@ -537,8 +541,12 @@ object BanksalNativeBridge {
     fun encodeQrMatrix(payload: String): Result<QrMatrixPayload> =
         decode(nativeQrMatrix(payload))
 
-    fun checkAppUpdate(channel: String, force: Boolean): Result<UpdateCheckResultDto> =
-        decode(nativeCheckAppUpdate(channel, force))
+    fun checkAppUpdate(
+        channel: String,
+        force: Boolean,
+        installedVersion: String = id.banksal.player.BuildConfig.VERSION_NAME,
+    ): Result<UpdateCheckResultDto> =
+        decode(nativeCheckAppUpdate(channel, force, installedVersion))
 
     fun downloadAppUpdate(release: UpdateReleaseDto, destDir: String): Result<String> {
         val raw = json.encodeToString(UpdateReleaseDto.serializer(), release)

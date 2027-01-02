@@ -466,7 +466,11 @@ pub enum BgEvent {
         is_action: bool,
         conflict_active_order: Option<banksal_core::BillingOrder>,
     },
-    UpdateCheckFinished(banksal_core::updater::UpdateCheckResult),
+    UpdateCheckFinished {
+        gen: u64,
+        channel: banksal_core::updater::UpdateChannel,
+        result: banksal_core::updater::UpdateCheckResult,
+    },
     UpdateDownloadProgress(banksal_core::updater::DownloadProgress),
     UpdateDownloadFinished(Result<std::path::PathBuf, String>),
     AnnouncementsLoaded {
@@ -826,6 +830,7 @@ pub struct BanksalApp {
     pub should_quit: bool,
     pub install_kind: crate::updater_install::DesktopInstallKind,
     pub update_checking: bool,
+    pub update_check_gen: u64,
     pub update_check_result: Option<banksal_core::updater::UpdateCheckResult>,
     pub update_downloading: bool,
     pub update_progress: banksal_core::updater::DownloadProgress,
@@ -1300,6 +1305,7 @@ impl BanksalApp {
             should_quit: false,
             install_kind: crate::updater_install::detect_install_kind(),
             update_checking: false,
+            update_check_gen: 0,
             update_check_result: None,
             update_downloading: false,
             update_progress: banksal_core::updater::DownloadProgress::default(),
@@ -9088,7 +9094,16 @@ impl BanksalApp {
                     }
                 }
             }
-            BgEvent::UpdateCheckFinished(res) => {
+            BgEvent::UpdateCheckFinished {
+                gen,
+                channel,
+                result: res,
+            } => {
+                let active_channel =
+                    banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
+                if gen != self.update_check_gen || channel != active_channel {
+                    return;
+                }
                 self.update_checking = false;
                 let en = self.is_english();
                 if res.status == banksal_core::updater::UpdateCheckStatus::UpdateAvailable {
@@ -9109,6 +9124,10 @@ impl BanksalApp {
             }
             BgEvent::UpdateDownloadFinished(res) => {
                 self.update_downloading = false;
+                if self.update_cancel_flag.load(Ordering::SeqCst) {
+                    self.update_progress.stage = banksal_core::updater::DownloadStage::Idle;
+                    return;
+                }
                 let en = self.is_english();
                 match res {
                     Ok(path) => {
@@ -9169,15 +9188,17 @@ impl BanksalApp {
                                 .has_notified_announcement(&account_id, ann.id, ann.updated_at)
                                 .unwrap_or(false);
                             if !already {
-                                crate::updater_install::send_os_notification(
+                                let posted = crate::updater_install::send_os_notification(
                                     ann.localized_title(en),
                                     ann.localized_body(en),
                                 );
-                                let _ = self.store.mark_announcement_notified(
-                                    &account_id,
-                                    ann.id,
-                                    ann.updated_at,
-                                );
+                                if posted {
+                                    let _ = self.store.mark_announcement_notified(
+                                        &account_id,
+                                        ann.id,
+                                        ann.updated_at,
+                                    );
+                                }
                             }
                         }
                     }
@@ -9194,6 +9215,14 @@ impl BanksalApp {
         target: banksal_core::updater::UpdateChannel,
         cx: &mut Context<Self>,
     ) {
+        if self.update_downloading {
+            self.show_toast(if self.is_english() {
+                "Cancel the active download before switching channels."
+            } else {
+                "Batalkan unduhan aktif sebelum mengganti channel."
+            });
+            return;
+        }
         let cur = banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
         if cur == target {
             return;
@@ -9207,6 +9236,10 @@ impl BanksalApp {
         target: banksal_core::updater::UpdateChannel,
         cx: &mut Context<Self>,
     ) {
+        if self.update_downloading {
+            self.pending_channel_switch = None;
+            return;
+        }
         self.pending_channel_switch = None;
         self.settings.update_channel = target.as_str().to_string();
         self.settings.skipped_update_tag.clear();
@@ -9217,15 +9250,16 @@ impl BanksalApp {
     }
 
     pub fn check_for_updates(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.update_checking {
-            return;
-        }
+        self.update_check_gen = self.update_check_gen.wrapping_add(1);
+        let gen = self.update_check_gen;
         self.update_checking = true;
         let store = self.store.clone();
         let tx = self.bg_tx.clone();
         let channel = banksal_core::updater::UpdateChannel::parse(&self.settings.update_channel);
         let target = self.install_kind.to_platform_target();
-        let current_ver = env!("CARGO_PKG_VERSION").to_string();
+        let current_ver = option_env!("BANKSAL_PREVIEW_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_string();
         self.rt.spawn(async move {
             let res = banksal_core::updater::check_for_update(
                 &store,
@@ -9235,7 +9269,11 @@ impl BanksalApp {
                 force,
             )
             .await;
-            let _ = tx.send(BgEvent::UpdateCheckFinished(res));
+            let _ = tx.send(BgEvent::UpdateCheckFinished {
+                gen,
+                channel,
+                result: res,
+            });
         });
         cx.notify();
     }

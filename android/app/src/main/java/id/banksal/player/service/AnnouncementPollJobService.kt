@@ -21,6 +21,8 @@ import id.banksal.player.R
 import id.banksal.player.core.AnnouncementDto
 import id.banksal.player.core.BanksalNativeBridge
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Battery-friendly periodic background check for server announcements using
@@ -28,26 +30,45 @@ import java.util.concurrent.Executors
  */
 class AnnouncementPollJobService : JobService() {
     private val executor = Executors.newSingleThreadExecutor()
+    @Volatile private var activeTask: Future<*>? = null
+    @Volatile private var activeStopFlag: AtomicBoolean? = null
 
     override fun onStartJob(params: JobParameters?): Boolean {
-        executor.execute {
+        val stopFlag = AtomicBoolean(false)
+        activeStopFlag = stopFlag
+        activeTask?.cancel(true)
+        activeTask = executor.submit {
             try {
-                pollAndNotify(applicationContext)
+                if (!stopFlag.get()) {
+                    pollAndNotify(applicationContext)
+                }
             } finally {
-                jobFinished(params, false)
+                if (!stopFlag.get()) {
+                    jobFinished(params, false)
+                }
             }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
-        executor.shutdownNow()
+        activeStopFlag?.set(true)
+        activeTask?.cancel(true)
+        activeTask = null
         return true
+    }
+
+    override fun onDestroy() {
+        activeStopFlag?.set(true)
+        activeTask?.cancel(true)
+        executor.shutdownNow()
+        super.onDestroy()
     }
 
     companion object {
         private const val JOB_ID = 44019
         const val CHANNEL_ID = "announcements"
+        const val EXTRA_OPEN_ANNOUNCEMENTS = "open_announcements"
         private const val PERIOD_MS = 30L * 60L * 1000L
 
         fun schedule(context: Context) {
@@ -80,14 +101,29 @@ class AnnouncementPollJobService : JobService() {
             nm.createNotificationChannel(ch)
         }
 
-        fun pollAndNotify(context: Context) {
+        private fun canPostToChannel(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val granted = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.POST_NOTIFICATIONS,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) return
+                if (!granted) return false
             }
+            val nmCompat = NotificationManagerCompat.from(context)
+            if (!nmCompat.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+                val ch = nm.getNotificationChannel(CHANNEL_ID)
+                if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        fun pollAndNotify(context: Context) {
+            ensureChannel(context)
+            if (!canPostToChannel(context)) return
 
             val init = BanksalNativeBridge.init(context).getOrNull() ?: return
             val acct = init.account ?: return
@@ -95,23 +131,21 @@ class AnnouncementPollJobService : JobService() {
             val en = init.settings.language.equals("en", ignoreCase = true)
             val resp = BanksalNativeBridge.listAnnouncements("android").getOrNull() ?: return
 
-            ensureChannel(context)
             resp.announcements.forEach { ann ->
                 if (ann.isRead || ann.isDismissed) return@forEach
                 val already = BanksalNativeBridge
                     .hasNotifiedAnnouncement(acct.id, ann.id, ann.updatedAt)
                     .getOrDefault(false)
-                if (!already) {
-                    showNotification(context, ann, en)
+                if (!already && showNotification(context, ann, en)) {
                     BanksalNativeBridge.markAnnouncementNotified(acct.id, ann.id, ann.updatedAt)
                 }
             }
         }
 
-        private fun showNotification(context: Context, ann: AnnouncementDto, en: Boolean) {
+        private fun showNotification(context: Context, ann: AnnouncementDto, en: Boolean): Boolean {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_announcements", true)
+                putExtra(EXTRA_OPEN_ANNOUNCEMENTS, true)
             }
             val pi = PendingIntent.getActivity(
                 context,
@@ -136,10 +170,10 @@ class AnnouncementPollJobService : JobService() {
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
-            runCatching {
+            return runCatching {
                 NotificationManagerCompat.from(context)
                     .notify((ann.id % Int.MAX_VALUE).toInt(), notif)
-            }
+            }.isSuccess
         }
     }
 }

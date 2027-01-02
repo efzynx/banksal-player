@@ -266,12 +266,12 @@ impl Render for BanksalApp {
 
 fn main() {
     crash::install_panic_hook();
-    updater_install::cleanup_stale_update_artifacts();
     let _instance_guard = match single_instance::acquire() {
         single_instance::AcquireResult::Primary(guard) => Some(guard),
         single_instance::AcquireResult::Secondary => return,
         single_instance::AcquireResult::Unavailable => None,
     };
+    updater_install::cleanup_stale_update_artifacts();
 
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)

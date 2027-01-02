@@ -21,7 +21,7 @@ use crate::cache::LocalStore;
 
 pub const GITHUB_REPO: &str = "efzynx/banksal-player";
 pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/efzynx/banksal-player/releases?per_page=30";
+    "https://api.github.com/repos/efzynx/banksal-player/releases?per_page=100";
 pub const UPDATE_CACHE_TTL_SECS: i64 = 6 * 60 * 60;
 pub const MANUAL_CHECK_MIN_INTERVAL_SECS: i64 = 15;
 pub const MAX_CHECKSUM_BYTES: u64 = 1024 * 1024;
@@ -309,7 +309,7 @@ pub fn parse_beta_tag(tag: &str) -> Option<SemVer> {
     Some(parsed)
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
@@ -317,7 +317,7 @@ pub struct GitHubReleaseAsset {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubRelease {
     pub tag_name: String,
     #[serde(default)]
@@ -430,7 +430,10 @@ pub fn select_latest_release(
                 if rel.prerelease {
                     continue;
                 }
-                parse_stable_tag(&rel.tag_name)?
+                match parse_stable_tag(&rel.tag_name) {
+                    Some(v) => v,
+                    None => continue,
+                }
             }
             UpdateChannel::Beta => {
                 if !rel.prerelease {
@@ -659,7 +662,33 @@ pub fn parse_sha256sums(content: &str, expected_filename: &str) -> Result<String
     })
 }
 
-fn build_updater_client() -> Result<Client, UpdaterError> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedReleaseFeed {
+    #[serde(default)]
+    etag: Option<String>,
+    checked_at: i64,
+    releases: Vec<GitHubRelease>,
+}
+
+fn parse_next_link_url(link_header: &str) -> Option<String> {
+    for part in link_header.split(',') {
+        let mut segs = part.split(';');
+        let raw_url = segs.next()?.trim();
+        let is_next = segs.any(|attr| attr.trim().eq_ignore_ascii_case("rel=\"next\""));
+        if !is_next {
+            continue;
+        }
+        let trimmed = raw_url.trim_start_matches('<').trim_end_matches('>');
+        if let Ok(u) = Url::parse(trimmed) {
+            if u.scheme() == "https" && u.host_str() == Some("api.github.com") {
+                return Some(u.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_updater_client(total_timeout: Option<Duration>) -> Result<Client, UpdaterError> {
     let policy = RedirectPolicy::custom(|attempt| {
         if attempt.previous().len() >= 6 {
             return attempt.error("too many redirects");
@@ -675,12 +704,14 @@ fn build_updater_client() -> Result<Client, UpdaterError> {
             attempt.error("redirect host blocked")
         }
     });
-    Client::builder()
+    let mut b = Client::builder()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(UpdaterError::Network)
+        .read_timeout(Duration::from_secs(30));
+    if let Some(t) = total_timeout {
+        b = b.timeout(t);
+    }
+    b.build().map_err(UpdaterError::Network)
 }
 
 fn now_epoch() -> i64 {
@@ -698,18 +729,24 @@ pub async fn check_for_update(
     force: bool,
 ) -> UpdateCheckResult {
     let now = now_epoch();
-    let cached_result: Option<UpdateCheckResult> = store
+    let cached_feed: Option<CachedReleaseFeed> = store
         .get_setting_value(channel.cache_key())
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok());
 
-    if let Some(cached) = &cached_result {
-        let age = now.saturating_sub(cached.checked_at);
+    if let Some(feed) = &cached_feed {
+        let age = now.saturating_sub(feed.checked_at);
         if !force && age < UPDATE_CACHE_TTL_SECS {
-            let mut res = cached.clone();
-            res.from_cache = true;
-            return res;
+            let latest = select_latest_release(&feed.releases, channel, target, GITHUB_REPO);
+            return evaluate_release_status(
+                channel,
+                current_version,
+                latest,
+                feed.checked_at,
+                true,
+                target,
+            );
         }
     }
 
@@ -721,24 +758,34 @@ pub async fn check_for_update(
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(0);
         if now.saturating_sub(last_attempt) < MANUAL_CHECK_MIN_INTERVAL_SECS {
-            if let Some(mut cached) = cached_result {
-                cached.from_cache = true;
-                return cached;
+            if let Some(feed) = &cached_feed {
+                let latest = select_latest_release(&feed.releases, channel, target, GITHUB_REPO);
+                return evaluate_release_status(
+                    channel,
+                    current_version,
+                    latest,
+                    feed.checked_at,
+                    true,
+                    target,
+                );
             }
         }
     }
 
     let _ = store.set_setting_value(channel.last_attempt_key(), &now.to_string());
-    let client = match build_updater_client() {
+    let client = match build_updater_client(Some(Duration::from_secs(30))) {
         Ok(c) => c,
         Err(e) => {
+            let cached_rel = cached_feed
+                .as_ref()
+                .and_then(|f| select_latest_release(&f.releases, channel, target, GITHUB_REPO));
             return UpdateCheckResult {
                 status: UpdateCheckStatus::Error,
                 channel,
                 current_version: current_version.to_string(),
                 current_is_prerelease: SemVer::parse(current_version)
                     .is_some_and(|v| v.is_prerelease()),
-                release: cached_result.and_then(|c| c.release),
+                release: cached_rel,
                 checked_at: now,
                 from_cache: false,
                 can_install_in_place: false,
@@ -748,117 +795,165 @@ pub async fn check_for_update(
         }
     };
 
-    let mut req = client
-        .get(RELEASES_API_URL)
-        .header(USER_AGENT, format!("banksal-player/{current_version}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let mut all_releases: Vec<GitHubRelease> = Vec::new();
+    let mut next_url = Some(RELEASES_API_URL.to_string());
+    let mut next_etag = cached_feed.as_ref().and_then(|f| f.etag.clone());
+    let mut page = 0usize;
 
-    if let Ok(Some(etag)) = store.get_setting_value(channel.etag_key()) {
-        if !etag.trim().is_empty() {
-            req = req.header(IF_NONE_MATCH, etag.trim());
+    while let Some(url) = next_url.take() {
+        if page >= 5 {
+            break;
         }
-    }
+        let mut req = client
+            .get(&url)
+            .header(USER_AGENT, format!("banksal-player/{current_version}"))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
 
-    let resp = match req.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            return UpdateCheckResult {
-                status: UpdateCheckStatus::Error,
-                channel,
-                current_version: current_version.to_string(),
-                current_is_prerelease: SemVer::parse(current_version)
-                    .is_some_and(|v| v.is_prerelease()),
-                release: cached_result.and_then(|c| c.release),
-                checked_at: now,
-                from_cache: false,
-                can_install_in_place: false,
-                signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
-                message: e.to_string(),
-            };
-        }
-    };
-
-    let status = resp.status();
-    if status == StatusCode::NOT_MODIFIED {
-        if let Some(mut cached) = cached_result {
-            cached.checked_at = now;
-            cached.from_cache = true;
-            if let Ok(json) = serde_json::to_string(&cached) {
-                let _ = store.set_setting_value(channel.cache_key(), &json);
+        if page == 0 {
+            if let Some(etag) = cached_feed.as_ref().and_then(|f| f.etag.as_deref()) {
+                if !etag.trim().is_empty() {
+                    req = req.header(IF_NONE_MATCH, etag.trim());
+                }
             }
-            return cached;
         }
-    }
 
-    let rate_limited = status == StatusCode::TOO_MANY_REQUESTS
-        || (status == StatusCode::FORBIDDEN
-            && resp
-                .headers()
-                .get("x-ratelimit-remaining")
-                .and_then(|v| v.to_str().ok())
-                == Some("0"));
-    if rate_limited {
-        return UpdateCheckResult {
-            status: UpdateCheckStatus::RateLimited,
-            channel,
-            current_version: current_version.to_string(),
-            current_is_prerelease: SemVer::parse(current_version)
-                .is_some_and(|v| v.is_prerelease()),
-            release: cached_result.and_then(|c| c.release),
-            checked_at: now,
-            from_cache: true,
-            can_install_in_place: false,
-            signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
-            message: "GitHub API rate limit reached".to_string(),
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let cached_rel = cached_feed.as_ref().and_then(|f| {
+                    select_latest_release(&f.releases, channel, target, GITHUB_REPO)
+                });
+                return UpdateCheckResult {
+                    status: UpdateCheckStatus::Error,
+                    channel,
+                    current_version: current_version.to_string(),
+                    current_is_prerelease: SemVer::parse(current_version)
+                        .is_some_and(|v| v.is_prerelease()),
+                    release: cached_rel,
+                    checked_at: now,
+                    from_cache: false,
+                    can_install_in_place: false,
+                    signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
+                    message: e.to_string(),
+                };
+            }
         };
-    }
 
-    if !status.is_success() {
-        return UpdateCheckResult {
-            status: UpdateCheckStatus::Error,
-            channel,
-            current_version: current_version.to_string(),
-            current_is_prerelease: SemVer::parse(current_version)
-                .is_some_and(|v| v.is_prerelease()),
-            release: cached_result.and_then(|c| c.release),
-            checked_at: now,
-            from_cache: false,
-            can_install_in_place: false,
-            signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
-            message: format!("HTTP {status}"),
-        };
-    }
+        let status = resp.status();
+        if page == 0 && status == StatusCode::NOT_MODIFIED {
+            if let Some(mut feed) = cached_feed {
+                feed.checked_at = now;
+                if let Ok(json) = serde_json::to_string(&feed) {
+                    let _ = store.set_setting_value(channel.cache_key(), &json);
+                }
+                let latest = select_latest_release(&feed.releases, channel, target, GITHUB_REPO);
+                return evaluate_release_status(
+                    channel,
+                    current_version,
+                    latest,
+                    now,
+                    true,
+                    target,
+                );
+            }
+            next_url = Some(RELEASES_API_URL.to_string());
+            page += 1;
+            continue;
+        }
 
-    if let Some(etag) = resp.headers().get(ETAG).and_then(|v| v.to_str().ok()) {
-        let _ = store.set_setting_value(channel.etag_key(), etag);
-    }
+        let rate_limited = status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::FORBIDDEN
+                && resp
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok())
+                    == Some("0"));
+        if rate_limited {
+            let cached_rel = cached_feed
+                .as_ref()
+                .and_then(|f| select_latest_release(&f.releases, channel, target, GITHUB_REPO));
+            return UpdateCheckResult {
+                status: UpdateCheckStatus::RateLimited,
+                channel,
+                current_version: current_version.to_string(),
+                current_is_prerelease: SemVer::parse(current_version)
+                    .is_some_and(|v| v.is_prerelease()),
+                release: cached_rel,
+                checked_at: now,
+                from_cache: true,
+                can_install_in_place: false,
+                signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
+                message: "GitHub API rate limit reached".to_string(),
+            };
+        }
 
-    let releases: Vec<GitHubRelease> = match resp.json().await {
-        Ok(list) => list,
-        Err(e) => {
+        if !status.is_success() {
+            let cached_rel = cached_feed
+                .as_ref()
+                .and_then(|f| select_latest_release(&f.releases, channel, target, GITHUB_REPO));
             return UpdateCheckResult {
                 status: UpdateCheckStatus::Error,
                 channel,
                 current_version: current_version.to_string(),
                 current_is_prerelease: SemVer::parse(current_version)
                     .is_some_and(|v| v.is_prerelease()),
-                release: None,
+                release: cached_rel,
                 checked_at: now,
                 from_cache: false,
                 can_install_in_place: false,
                 signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
-                message: e.to_string(),
+                message: format!("HTTP {status}"),
             };
         }
-    };
 
-    let latest = select_latest_release(&releases, channel, target, GITHUB_REPO);
-    let result = evaluate_release_status(channel, current_version, latest, now, false, target);
-    if let Ok(json) = serde_json::to_string(&result) {
+        if page == 0 {
+            next_etag = resp
+                .headers()
+                .get(ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string());
+        }
+        let link_header = resp
+            .headers()
+            .get("link")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
+        let releases: Vec<GitHubRelease> = match resp.json().await {
+            Ok(list) => list,
+            Err(e) => {
+                return UpdateCheckResult {
+                    status: UpdateCheckStatus::Error,
+                    channel,
+                    current_version: current_version.to_string(),
+                    current_is_prerelease: SemVer::parse(current_version)
+                        .is_some_and(|v| v.is_prerelease()),
+                    release: None,
+                    checked_at: now,
+                    from_cache: false,
+                    can_install_in_place: false,
+                    signature_ready: !RELEASE_MINISIGN_PUBLIC_KEY.trim().is_empty(),
+                    message: e.to_string(),
+                };
+            }
+        };
+
+        all_releases.extend(releases);
+        next_url = link_header.as_deref().and_then(parse_next_link_url);
+        page += 1;
+    }
+
+    let feed = CachedReleaseFeed {
+        etag: next_etag,
+        checked_at: now,
+        releases: all_releases,
+    };
+    if let Ok(json) = serde_json::to_string(&feed) {
         let _ = store.set_setting_value(channel.cache_key(), &json);
     }
-    result
+    let latest = select_latest_release(&feed.releases, channel, target, GITHUB_REPO);
+    evaluate_release_status(channel, current_version, latest, now, false, target)
 }
 
 async fn fetch_bounded_bytes(
@@ -946,7 +1041,8 @@ where
     let sig_url = validate_release_url(sig_raw, repo, CHECKSUMS_SIG_FILENAME)?;
 
     let ua = format!("banksal-player/{current_version}");
-    let client = build_updater_client()?;
+    let meta_client = build_updater_client(Some(Duration::from_secs(30)))?;
+    let download_client = build_updater_client(None)?;
 
     on_progress(DownloadProgress {
         stage: DownloadStage::FetchingMetadata,
@@ -959,8 +1055,8 @@ where
         return Err(UpdaterError::Cancelled);
     }
 
-    let sums_bytes = fetch_bounded_bytes(&client, &sums_url, MAX_CHECKSUM_BYTES, &ua).await?;
-    let sig_bytes = fetch_bounded_bytes(&client, &sig_url, MAX_SIGNATURE_BYTES, &ua).await?;
+    let sums_bytes = fetch_bounded_bytes(&meta_client, &sums_url, MAX_CHECKSUM_BYTES, &ua).await?;
+    let sig_bytes = fetch_bounded_bytes(&meta_client, &sig_url, MAX_SIGNATURE_BYTES, &ua).await?;
     let sig_text = std::str::from_utf8(&sig_bytes)
         .map_err(|_| UpdaterError::InvalidSignature("signature file is not valid UTF-8".into()))?;
 
@@ -984,7 +1080,7 @@ where
     let part_path = dest_dir.join(format!("{}.part", asset.name));
     let _ = fs::remove_file(&part_path);
 
-    let resp = client
+    let resp = download_client
         .get(asset_url)
         .header(USER_AGENT, &ua)
         .send()
@@ -1054,6 +1150,10 @@ where
             expected: expected_hex,
             actual: encode_hex_lower(actual_digest.as_ref()),
         });
+    }
+    if cancel_flag.load(AtomicOrdering::SeqCst) {
+        let _ = fs::remove_file(&part_path);
+        return Err(UpdaterError::Cancelled);
     }
 
     fs::rename(&part_path, &final_path)?;
@@ -1407,6 +1507,18 @@ mod tests {
             UpdateCheckStatus::InstalledNewerThanChannel
         );
         assert!(!eval_back_to_stable.can_install_in_place);
+
+        let with_odd_stable = vec![
+            fake_release("nightly", false, false, "banksal-player-1.0.0-linux-x86_64.AppImage"),
+            fake_release("v1.2.0", false, false, "banksal-player-1.2.0-linux-x86_64.AppImage"),
+        ];
+        let stable_res = select_latest_release(
+            &with_odd_stable,
+            UpdateChannel::Stable,
+            PlatformTarget::LinuxAppImage,
+            GITHUB_REPO,
+        );
+        assert_eq!(stable_res.unwrap().tag_name, "v1.2.0");
     }
 
     #[test]

@@ -165,8 +165,12 @@ open class BanksalBridge {
         updateAlbumArtist,
         trackNo,
     )
-    open fun checkAppUpdate(channel: String, force: Boolean): Result<UpdateCheckResultDto> =
-        BanksalNativeBridge.checkAppUpdate(channel, force)
+    open fun checkAppUpdate(
+        channel: String,
+        force: Boolean,
+        installedVersion: String = id.banksal.player.BuildConfig.VERSION_NAME,
+    ): Result<UpdateCheckResultDto> =
+        BanksalNativeBridge.checkAppUpdate(channel, force, installedVersion)
     open fun downloadAppUpdate(release: UpdateReleaseDto, destDir: String): Result<String> =
         BanksalNativeBridge.downloadAppUpdate(release, destDir)
     open fun cancelAppUpdate(): Result<Boolean> = BanksalNativeBridge.cancelAppUpdate()
